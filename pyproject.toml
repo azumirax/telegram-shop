@@ -1,0 +1,18 @@
+[project]
+name = "telegram-shop"
+version = "0.1.0"
+requires-python = "==3.12.*"
+dependencies = [
+  "fastapi<1", "uvicorn<1", "pydantic-settings<3",
+  "sqlalchemy[asyncio]>=2,<3", "asyncpg<1", "alembic<2", "redis>=6,<9",
+]
+
+[dependency-groups]
+dev = ["pytest", "httpx", "ruff", "mypy"]
+
+[tool.mypy]
+strict = true
+plugins = ["pydantic.mypy"]
+
+[tool.ruff.lint]
+extend-select = ["I", "ASYNC"]

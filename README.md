@@ -1,6 +1,6 @@
 # فروشگاه فارسی تلگرام
 
-[ادامه کار](HANDOFF.md) · [قواعد توسعه](AGENTS.md) · [معماری](ARCHITECTURE.md) · [تنظیمات](SETTINGS.md) · [رابط کاربری](UI_GUIDELINES.md) · [آزمون‌ها](TESTING.md) · [امنیت](SECURITY.md) · [نقشه راه](ROADMAP.md)
+[ادامه کار](HANDOFF.md) · [قواعد توسعه](AGENTS.md) · [معماری](ARCHITECTURE.md) · [تنظیمات](SETTINGS.md) · [رابط کاربری](UI_GUIDELINES.md) · [آزمون‌ها](TESTING.md) · [امنیت](SECURITY.md) · [نقشه راه](ROADMAP.md) · [نصب و استقرار](deploy/README.md)
 
 ## وضعیت و تصمیم‌های ۲۴ دسامبر ۲۰۲۶
 
