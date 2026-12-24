@@ -142,11 +142,19 @@ class Dialog(BaseModel):
     reset: bool = False
     hint: str = ""
     previous_input: int = 0
+    recovery: str = ""
     undo: dict[str, Button] | None = None
 
     @property
     def editing(self) -> bool:
-        return self.page not in (*CUSTOMER, "home", "manage", "denied", "panel")
+        return self.page not in (
+            *CUSTOMER,
+            "home",
+            "manage",
+            "denied",
+            "panel",
+            "unavailable",
+        )
 
     @property
     def is_message(self) -> bool:
@@ -169,6 +177,14 @@ class Dialog(BaseModel):
         self.target = self.reason = ""
         self.reset = False
         self.hint = ""
+
+    def saved(self) -> None:
+        self.page = "saved"
+        self.draft = None
+        self.trail = ["home", "manage", "appearance"]
+        self.reason = self.hint = ""
+        self.reset = False
+        self.undo = None
 
     def back(self) -> None:
         if self.page in {"icon", "layout"} and self.draft and self.undo:
@@ -251,6 +267,11 @@ class Dialog(BaseModel):
         command, _, value = action.partition(":")
         if command in {"home", "manage"}:
             self.start(command)
+        elif command == "retry":
+            b = app.buttons.get(self.recovery)
+            self.start(
+                self.recovery if b and b.group == "main" and b.visible else "home"
+            )
         elif command == "back":
             if self.reset:
                 self.cancel(app)

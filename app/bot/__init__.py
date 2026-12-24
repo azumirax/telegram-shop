@@ -13,15 +13,15 @@ from redis.asyncio import Redis
 from redis.exceptions import RedisError
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.appearance import Appearance
+from app.appearance import CUSTOMER, Appearance
 from app.bot.dialog import Dialog, can_edit, can_open_web, labels, staff
 from app.bot.telegram import display, remove
-from app.bot.views import render
+from app.bot.views import render, unavailable
 from app.shop import ConflictError, Shop, Snapshot
 
 logger = logging.getLogger(__name__)
 STALE = "این دکمه قدیمیه. از منوی تازه استفاده کن."
-UNAVAILABLE = "فعلاً اتصال برقرار نیست. کمی بعد دوباره تلاش کن."
+UNAVAILABLE = "فعلاً اتصال برقرار نیست. کمی بعد /start رو بفرست."
 INVALID = {
     "title": "یک عنوان کوتاه و غیرتکراری بفرست.",
     "icon": "فقط یک ایموجی معمولی یا پرمیوم بفرست.",
@@ -153,11 +153,7 @@ class Worker:
         except (SQLAlchemyError, OSError, TimeoutError):
             logger.warning("Appearance commit result pending")
         else:
-            d.page = "saved"
-            d.draft = None
-            d.trail = ["home", "manage", "appearance"]
-            d.reason = ""
-            d.hint = ""
+            d.saved()
         return snap
 
     async def _process(
@@ -168,7 +164,23 @@ class Worker:
             d = Dialog.model_validate_json(raw) if raw else Dialog()
         except ValidationError:
             d = Dialog()
-        snap = await self.shop.snapshot()
+        try:
+            snap = await self.shop.snapshot()
+        except (SQLAlchemyError, OSError):
+            # Only a public read can be retried. No cached privilege authorizes a write.
+            if isinstance(event, CallbackQuery):
+                await _answer(bot, event, UNAVAILABLE)
+            else:
+                selection = d.previous_labels.get(event.text or "", "")
+                if selection in CUSTOMER:
+                    d.start("unavailable")
+                    d.recovery = selection
+                    d.nonce = secrets.token_urlsafe(9)
+                    d.active = await display(bot, actor, unavailable(), d)
+                    await self._remember(key, d)
+                else:
+                    await bot.send_message(actor, UNAVAILABLE)
+            return
         previous = d.model_copy(deep=True)
         stale = d.revision >= 0 and d.revision != snap.revision
         temporary = False
@@ -178,8 +190,7 @@ class Worker:
             d.start("denied")
         elif d.page == "uncertain" and stale:
             if d.draft == snap.appearance:
-                d.page = "saved"
-                d.draft = None
+                d.saved()
                 d.hint = "نتیجه بررسی شد. این تغییر در تنظیمات فعلی ثبت شده."
             else:
                 d.start("appearance")
@@ -230,6 +241,20 @@ class Worker:
             )
         if isinstance(event, Message):
             d.previous_input = event.message_id
+        await self._show(bot, actor, name, key, d, previous, snap)
+        if temporary and isinstance(event, Message):
+            await remove(bot, actor, event.message_id)
+
+    async def _show(
+        self,
+        bot: Bot,
+        actor: int,
+        name: str,
+        key: str,
+        d: Dialog,
+        previous: Dialog,
+        snap: Snapshot,
+    ) -> None:
         d.nonce = secrets.token_urlsafe(9)
         d.revision = snap.revision
         manager = staff(snap, actor)
@@ -256,8 +281,6 @@ class Worker:
         if not home:
             d.active = await display(bot, actor, view, d)
             await self._remember(key, d)
-        if temporary and isinstance(event, Message):
-            await remove(bot, actor, event.message_id)
 
 
 async def run(shop: Shop, cache: Redis, token: str, panel_url: str) -> None:

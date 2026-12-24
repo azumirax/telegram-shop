@@ -67,8 +67,11 @@ class Store:
         )
         self.calls = 0
         self.unknown = False
+        self.offline = False
 
     async def snapshot(self) -> Snapshot:
+        if self.offline:
+            raise TimeoutError
         return self.snap
 
     async def change_appearance(
@@ -483,5 +486,39 @@ def test_old_label_and_stale_revision_do_not_replay() -> None:
         c.store.snap = replace(c.store.snap, revision=3)
         await c.clicks("save")
         assert c.store.calls == 0 and c.dialog.page == "appearance"
+
+    asyncio.run(scenario())
+
+
+def test_read_outage_only_retries_public_page() -> None:
+    async def scenario() -> None:
+        c = ChatApp(CUSTOMER_ID)
+        await c.say("/start")
+        c.store.offline = True
+        await c.say(BUTTONS["services"].label)
+        assert c.dialog.page == "unavailable"
+        c.store.offline = False
+        await c.clicks("retry")
+        assert c.dialog.page == "services" and c.store.calls == 0
+
+    asyncio.run(scenario())
+
+
+def test_premium_button_explicit_rejection_uses_unicode() -> None:
+    async def scenario() -> None:
+        c = ChatApp(CUSTOMER_ID)
+        b = c.store.snap.appearance.buttons["guide"]
+        b.custom_emoji_id = "123"
+        c.bot.fail = "CUSTOM_EMOJI_ID_INVALID"
+        await c.say("/start")
+        rich, plain = [m.reply_markup for m in c.bot.sent]
+        assert isinstance(rich, ReplyKeyboardMarkup) and isinstance(
+            plain, ReplyKeyboardMarkup
+        )
+        assert rich.keyboard[3][0].icon_custom_emoji_id == "123"
+        assert plain.keyboard[3][0].text == b.label
+        assert plain.keyboard[3][0].icon_custom_emoji_id is None
+        await c.say(b.title)
+        assert c.dialog.page == "guide"
 
     asyncio.run(scenario())

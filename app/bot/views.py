@@ -261,6 +261,16 @@ def _editor(d: Dialog, app: Appearance, shop_name: str) -> View:
     return _button_editor(d, app, draft)
 
 
+def unavailable() -> View:
+    return View(
+        "<b>این بخش باز نشد</b>\nچند لحظهٔ دیگه دوباره امتحان کن یا به منوی اصلی برگرد.",
+        [
+            [Option("retry", "تلاش دوباره", "primary")],
+            [Option("home", "بازگشت به منوی اصلی")],
+        ],
+    )
+
+
 def render(d: Dialog, shop: "Snapshot", actor: int, name: str, panel_url: str) -> View:
     app = shop.appearance
     page = d.page
@@ -337,6 +347,8 @@ def render(d: Dialog, shop: "Snapshot", actor: int, name: str, panel_url: str) -
             "<b>پنل وب فروشگاه</b>\nپنل فقط از مسیر خصوصی فروشگاه در دسترسه. برای ورود از اتصال امنی که مالک در اختیارت گذاشته استفاده کن.",
             [_controls(app, "back")],
         )
+    elif page == "unavailable":
+        view = unavailable()
     elif page == "uncertain":
         view = View(
             "<b>نتیجهٔ ذخیره هنوز مشخص نیست</b>\nدرخواست دوباره ارسال نمی‌شه. نتیجهٔ همین تغییر رو بررسی کن.",
