@@ -127,7 +127,7 @@ def test_panel() -> None:
         assert sql("SELECT version_num FROM alembic_version") == "0001"
         assert sql("SELECT to_regclass('shop.settings') IS NULL") == "t"
         assert saved_state("phase2_saved") == before
-    assert sql("SELECT version_num FROM alembic_version") == "0004"
+    assert sql("SELECT version_num FROM alembic_version") == "0005"
     assert sql("SELECT to_regnamespace('phase2_saved') IS NULL") == "t"
     assert saved_state("shop") == before
 
@@ -157,3 +157,13 @@ def test_customer_verification() -> None:
         sql("SELECT verified_at IS NOT NULL FROM shop.customers WHERE user_id=91001")
         == "t"
     )
+
+
+def test_wallet() -> None:
+    run_probe("wallet")
+    query = "SELECT jsonb_agg(j ORDER BY id) FROM {}.journal j"
+    before = sql(query.format("shop"))
+    with downgraded("0003"):
+        assert sql(query.format("phase3_saved")) == before
+    assert sql(query.format("shop")) == before
+    assert sql("SELECT count(*) FROM shop.deposit_events WHERE state='settled'") == "6"
