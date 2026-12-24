@@ -1,24 +1,25 @@
-# Codex engineering rules
+# دستورالعمل توسعه فروشگاه تلگرام
 
-Read README.md, HANDOFF.md and SETTINGS.md at the start of every task. Answer the owner in clear Persian. Preserve the distinction between approved requirements, observations and proposals. Current authorization covers documentation and research only. Obtain explicit owner approval for design and implementation before starting those phases.
+## اختیار و مسئولیت
+ابتدا [وضعیت تحویل](HANDOFF.md)، [نیازمندی‌ها](README.md)، [تنظیمات](SETTINGS.md) و سند مرتبط با کار را بخوان. شاخه و تغییرات محلی را بررسی کن و کار دیگران را حفظ کن. تصمیم قطعی، پیشنهاد و مشاهده را از هم جدا نگه دار. پاسخ، مستندات و گزارش‌ها فارسی، ساده و شفاف باشند. شناسه‌های کد انگلیسی باشند.
 
-## Change boundaries
+- راهکار ساده، امن و قابل نگهداری را انتخاب کن. برای نیاز فرضی معماری، وابستگی یا فرایند تازه نساز. تصمیم فنی روزمره، رفع باگ، بهینه‌سازی، بازآرایی ضروری، تست، مستندسازی و استقرار آزمایشی در محدوده کار مصوب با توست. تغییر جانبی ضروری را محدود نگه دار و دلیل و اثرش را گزارش کن.
+- ابهام مؤثر یا تعارض را مطرح کن. درباره قابلیت جدید تأییدنشده، مزایا و معایب را توضیح بده و پیش از اجرا تأیید بگیر. برای تغییر مهم امنیت، دسترسی، امور مالی، منطق تجاری، تجربه کاربری یا معماری اصلی با مالک مشورت کن. عملیات مخرب، برگشت‌ناپذیر و انتشار عملیاتی تأیید صریح می‌خواهند.
+- در نسخه اول یک مالک با دسترسی کامل و یک مدیر با مجوزهای تعیین‌شده توسط مالک داریم. مجوز هر عمل را در سرور بررسی کن.
+- از الگوها و بخش‌های مجاز PGClockBot در مدیریت منو، آیکون، رنگ، Rich، تنظیمات، ناوبری، دسترسی، تراکنش، خطا و تست استفاده کن. مجوزها و اعلان‌های لازم را حفظ کن. وابستگی‌های فروش کانفیگ و PasarGuard را وارد نکن. طراحی و متن فروشگاه مستقل باشد.
 
-- Deliver one reviewable feature at a time. Inspect the current branch and working tree first. Preserve unrelated work. Keep main stable and use a focused feature branch for implementation.
-- Build independently. Keep Telegram and web handlers thin. Share use cases, authorization checks and business rules across both. Isolate provider adapters and persistence. Avoid speculative infrastructure.
-- All changeable product behavior belongs in the web panel. Include settings, validation, permissions, history, tests and docs in the same change. Never hardcode operational values in handlers.
-- Keep user messages Persian, natural and free of diacritics. Check RTL, mixed addresses and numbers, rich message fallback, button colors, back navigation and stale buttons. Show a realistic preview for approval before finalizing each screen.
+## چرخه تغییر و Git
+۱. محدوده، معیار پذیرش، ریسک و راه برگشت را مشخص کن. برای تغییر تعاملی، پیش‌نمایش واقعی مسیر عادی، خطاها و دکمه‌ها را پیش از پیاده‌سازی برای نظر مالک ارائه کن.
+۲. هر قابلیت را در شاخه feature/* و اصلاح را در fix/* با کامیت‌های کوچک و پشتیبان خصوصی برای کار محلی منتشرنشده پیش ببر. main را پایدار نگه دار.
+۳. تست اولیه بگیر، نسخه مشخص را در محیط آزمایشی مجزا مستقر کن و سلامت، مسیر واقعی و دوبار کلیک را طبق [آزمون‌ها](TESTING.md) بررسی کن. برای رابط تلگرام یا وب، مسیر بررسی و نتیجه مورد انتظار را به مالک بده. بازخورد را رفع و نسخه اصلاحی را دوباره آزمایش کن. پیش از ادغام نهایی تغییر تعاملی، پذیرش مالک را بگیر. تغییر داخلی بدون اثر کاربری به بازبینی دستی تلگرام نیاز ندارد.
+۴. پس از تست‌های مرتبط، Push و Merge عادی و کم‌ریسک بدون تأیید مجدد مجازند. در تعارض پیچیده، احتمال از دست رفتن داده یا ریسک مهم مشورت کن. تاریخچه مشترک را خودسرانه بازنویسی نکن. نتیجه CI موجود را بررسی کن.
+۵. فقط مستندات متأثر و وضعیت تحویل را به‌روز کن. تغییر، نسخه، آزمون موفق، شکست، موارد آزمایش‌نشده، وضعیت استقرار و Git و گام بعد را مختصر بگو. بدون شواهد، موفقیت، دسترسی یا تأیید را اعلام نکن.
 
-## Money and trust
+## مهندسی و کار موازی
+- قواعد مشترک را در سرویس‌های دامنه نگه دار. ورودی وب و تلگرام فقط داده را اعتبارسنجی، دسترسی را کنترل و سرویس را فراخوانی کنند. تنظیمات عملیاتی را در کد ثابت نکن. اعتبارسنجی، مجوز، تاریخچه، تست و مستندات هر تنظیم همراه آن تحویل شوند.
+- تابع‌ها کوچک، دارای مسئولیت مشخص و Type Hint باشند. کد تکراری یا مرده، خطای بلعیده‌شده و عملیات مسدودکننده در مسیر Async ایجاد نکن. ضرورت، مجوز و سازگاری وابستگی جدید را بررسی و نسخه‌ها را قفل کن. تغییر ساختار داده را سازگار با نسخه قبل طراحی و ارتقا را روی داده موقت آزمایش کن.
+- پیش از کار موازی، قرارداد API، مدل داده، مالک فایل‌ها و مسئول Migration را روشن کن. عامل اصلی هماهنگی، بازبینی و ادغام را بر عهده دارد. ربات، بک‌اند، پنل و آزمون را در صورت استقلال بین عامل‌ها تقسیم کن. هر عامل تغییرات خودش را تست کند. پس از ادغام تست یکپارچه بگیر. برای کار کوچک تقسیم مصنوعی ایجاد نکن.
+- [امنیت و حسابداری](SECURITY.md) و [قواعد رابط](UI_GUIDELINES.md) را رعایت کن. رزرو و محدودیت‌ها اتمیک باشند. درخواست تکراری یا نتیجه نامعلوم نباید به برداشت، پرداخت یا تحویل دوباره منجر شود. اسرار، اطلاعات شخصی و دسترسی آزمایش را وارد Git یا CI عمومی نکن.
 
-- Use integer monetary units, explicit rial/toman conversion and nanoTON. Document rounding. Record immutable ledger entries and corrections. Enforce database uniqueness and atomic balance, reservation and limit checks across concurrent requests.
-- Treat every callback, provider notification and worker retry as repeatable. Verify provider results independently. Persist a unique operation reference before external effects. Reconcile unknown outcomes before retrying or refunding. Never pay twice.
-- Recheck permissions and membership server-side on every user action. Continue settling already accepted obligations. Never trust a client-supplied price, role or receipt image as proof of payment.
-- Keep credentials, deployment addresses, personal data, OTPs, wallet keys and real receipts out of Git, CI, issues, screenshots and logs. Use synthetic fixtures. Public CI uses standard GitHub-hosted runners, minimal read permissions and no staging access. Never execute untrusted PR code on the bot host.
-
-## Done means verified
-
-1. Record scope, acceptance criteria, risk and rollback. Make migrations backward compatible and test upgrades on disposable data.
-2. Run formatting, lint, type checks, unit and integration tests as available. Add regression tests for failures, concurrent clicks, timeouts, permission denial and recovery. Report missing checks honestly.
-3. Deploy the reviewed revision only to isolated staging after implementation approval. Verify health, then give the owner the exact Telegram steps and expected outcomes. Fix feedback and repeat. Do not merge to main before owner acceptance. Production is separate.
-4. Update HANDOFF.md with revision, tests, unresolved issues and next action. Update the relevant decision document with date, reason and impact. Never claim a deployment or approval without evidence.
+## بررسی عملی
+برای هر مسیر کاربری، در صورت دسترسی از حساب آزمایشی مشخص‌شده در محیط خصوصی و Telegram Web استفاده کن. بررسی مسیر ربات مرجع برای شناخت فرایند مجاز است. عکس و ویدئوی آزمایشی تعیین‌شده در Saved Messages همان حساب قرار دارند. فقط همین دو فایل برای مراحل مرتبط مجازند. پیش از تأیید نهایی احراز هویت توقف کن، حتی اگر ارسال فایل آخر خودِ تأیید باشد. انتقال آزمایشی در محدوده موجودی و بودجه اختصاص‌یافته به آزمایش مجاز است. آزمایش حساس و تراکنشی را فقط روی سرور آزمایشی تعیین‌شده انجام بده.
