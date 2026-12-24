@@ -27,6 +27,8 @@ class Settings(BaseSettings):
     manager_hash: SecretStr = SecretStr("")
     panel_origin: str = "http://127.0.0.1:8765"
     bot_token: SecretStr = SecretStr("")
+    sms_api_key: SecretStr = SecretStr("")
+    phone_secret: SecretStr = SecretStr("")
     bot_username: str = Field(default="", pattern=r"^(?:[A-Za-z][A-Za-z0-9_]{4,31})?$")
 
     def shop(self, engine: AsyncEngine) -> Shop | None:

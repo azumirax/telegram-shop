@@ -4,6 +4,7 @@ version = "0.1.0"
 requires-python = "==3.12.*"
 dependencies = [
   "fastapi<1",
+  "httpx<1",
   "uvicorn<1",
   "pydantic-settings<3",
   "sqlalchemy[asyncio]>=2,<3",
@@ -14,7 +15,7 @@ dependencies = [
 ]
 
 [dependency-groups]
-dev = ["pytest", "httpx", "ruff", "mypy"]
+dev = ["pytest", "ruff", "mypy"]
 
 [tool.mypy]
 strict = true

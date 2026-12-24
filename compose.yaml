@@ -91,6 +91,8 @@ services:
     environment:
       <<: *staff
       SHOP_BOT_TOKEN: ${SHOP_BOT_TOKEN:-}
+      SHOP_SMS_API_KEY: ${SHOP_SMS_API_KEY:-}
+      SHOP_PHONE_SECRET: ${SHOP_PHONE_SECRET:-}
     networks: [default, edge]
     restart: unless-stopped
     depends_on:
