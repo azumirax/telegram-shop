@@ -1,9 +1,13 @@
 """Exercise the real aiogram dispatcher without a network, database or credentials."""
 
 import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import cast
+from unittest.mock import AsyncMock
+from uuid import UUID
 
 import pytest
 from aiogram import Bot, Dispatcher
@@ -14,24 +18,39 @@ from aiogram.methods import (
     EditMessageReplyMarkup,
     EditMessageText,
     SendMessage,
+    SendRichMessage,
     TelegramMethod,
 )
 from aiogram.types import (
     CallbackQuery,
     Chat,
+    Contact,
     InlineKeyboardMarkup,
+    InputRichBlockDetails,
+    InputRichBlockDivider,
+    InputRichBlockSectionHeading,
+    InputRichBlockTable,
     Message,
     MessageEntity,
+    PhotoSize,
     ReplyKeyboardMarkup,
     Update,
     User,
 )
+from pydantic import SecretStr
 from redis.asyncio import Redis
+from sqlalchemy.ext.asyncio import AsyncConnection
 
+from app import wallet
 from app.access import AccessPolicy, Permission
 from app.appearance import BUTTONS, CUSTOMER, Appearance
 from app.bot import Worker
+from app.bot.customer import Card
 from app.bot.dialog import Dialog
+from app.bot.telegram import rich
+from app.customers import CustomerAction, Customers, MembershipRequired, Profile
+from app.phone import PhoneResult, PhoneVerification, SmsPolicy
+from app.rules import Channel, Method, Policy, Rules
 from app.shop import ConflictError, Shop, Snapshot
 
 OWNER, MANAGER, CUSTOMER_ID = 101, 102, 103
@@ -69,6 +88,11 @@ class Store:
         self.calls = 0
         self.unknown = False
         self.offline = False
+        self.policy = Policy(1, Rules())
+        self.joined = True
+        self.checks = 0
+        self.verified = False
+        self.pending: list[wallet.Deposit] = []
 
     async def snapshot(self) -> Snapshot:
         if self.offline:
@@ -90,6 +114,38 @@ class Store:
         return self.snap
 
 
+@pytest.fixture(autouse=True)
+def customer_store(monkeypatch: pytest.MonkeyPatch) -> None:
+    @asynccontextmanager
+    async def action(self: Customers, uid: int) -> AsyncIterator[CustomerAction]:
+        store = cast(Store, self.shop)
+        store.checks += 1
+        if not store.joined:
+            raise MembershipRequired(
+                (Channel(chat_id=-55, title="فروشگاه", url="https://t.me/example"),),
+                unavailable=False,
+            )
+        now = datetime.now(UTC)
+        profile = Profile(
+            uid,
+            now,
+            "1234" if store.verified else None,
+            now if store.verified else None,
+            None,
+        )
+        yield CustomerAction(cast(AsyncConnection, store), profile, store.policy)
+
+    async def statement(a: CustomerAction) -> wallet.Statement:
+        return wallet.Statement(0, 0, 0, 0, 250000)
+
+    async def recent(a: CustomerAction) -> list[wallet.Deposit]:
+        return cast(Store, a.db).pending
+
+    monkeypatch.setattr(Customers, "action", action)
+    monkeypatch.setattr(wallet, "statement", statement)
+    monkeypatch.setattr(wallet, "recent", recent)
+
+
 class FakeBot(Bot):
     def __init__(self) -> None:
         super().__init__("999:dummy")
@@ -106,11 +162,21 @@ class FakeBot(Bot):
     async def __call__[T](
         self, method: TelegramMethod[T], request_timeout: int | None = None
     ) -> T:
+        if isinstance(method, SendRichMessage) or (
+            isinstance(method, EditMessageText) and method.rich_message is not None
+        ):
+            raise TelegramBadRequest(
+                method=cast(TelegramMethod[object], method),
+                message="Bad Request: rich messages are not supported",
+            )
         if isinstance(method, AnswerCallbackQuery):
             self.answered.append(method)
         elif isinstance(method, EditMessageReplyMarkup):
-            assert method.message_id and method.reply_markup is None
-            self.disabled.append(method.message_id)
+            assert method.message_id
+            if method.reply_markup is None:
+                self.disabled.append(method.message_id)
+            else:
+                self.inline = method.reply_markup
         elif isinstance(method, DeleteMessage):
             self.deleted.append(method.message_id)
             if self.fail_delete:
@@ -160,6 +226,7 @@ class ChatApp:
 
     def restart(self) -> None:
         worker = Worker(cast(Shop, self.store), cast(Redis, self.cache), "")
+        self.worker = worker
         self.dp = Dispatcher(disable_fsm=True)
         self.dp.message.register(worker.handle)
         self.dp.callback_query.register(worker.handle)
@@ -248,7 +315,8 @@ def test_real_back_deleted_message_and_restart() -> None:
         c = ChatApp(CUSTOMER_ID)
         await c.say(BUTTONS["account"].label)
         original = c.dialog.active
-        await c.clicks("topup")
+        assert "topup" not in c.actions()
+        await c.clicks("history")
         assert c.dialog.active == original
         c.restart()
         c.bot.fail = "message to edit not found"
@@ -446,7 +514,7 @@ def test_wire_order_rtl_and_protected_recovery() -> None:
         assert c.bot.inline
         assert [b.text for b in c.bot.inline.inline_keyboard[0]] == [
             BUTTONS["orders"].label,
-            BUTTONS["topup"].label,
+            BUTTONS["history"].label,
         ]
 
     asyncio.run(scenario())
@@ -611,7 +679,7 @@ def test_keyboard_switch_sends_last_and_retires_only_superseded_bot_menus() -> N
         await c.feed(stale)
         assert c.dialog.page == "account"
         c.bot.fail_delete = False
-        await c.clicks("topup", "back")
+        await c.clicks("history", "back")
         assert c.dialog.page == "account" and c.dialog.active == note.message_id + 1
         old = c.dialog.active
         await asyncio.gather(
@@ -643,7 +711,7 @@ def test_failed_keyboard_send_preserves_active_menu_and_nonce() -> None:
         await c.feed(choice)
         assert not c.bot.deleted and c.dialog == previous
         assert len(c.bot.sent) == 3
-        await c.clicks("topup", "back")
+        await c.clicks("history", "back")
         assert c.dialog.page == "account"
 
     asyncio.run(scenario())
@@ -688,6 +756,258 @@ def test_keyboard_replaces_stale_draft_after_settings_change() -> None:
         assert c.dialog.page == "services" and not c.dialog.draft
         assert c.store.calls == 0 and c.bot.sent[-1].text.endswith(
             "هنوز خدمتی برای سفارش در دسترس نیست."
+        )
+
+    asyncio.run(scenario())
+
+
+def test_membership_guard_rechecks_callbacks_and_hides_customer_keyboard() -> None:
+    async def scenario() -> None:
+        c = ChatApp(CUSTOMER_ID)
+        await c.say(BUTTONS["account"].label)
+        prev = c.tap("history")
+        c.store.joined = False
+        await c.feed(prev)
+        assert c.dialog.page == "join" and not c.dialog.anchor
+        assert set(c.actions()) == {"check_join"}
+        at = c.dialog.active
+        await c.clicks("check_join")
+        assert c.dialog.page == "join" and c.dialog.active == at
+        for txt in ("/appearance", BUTTONS["topup"].label, "/start"):
+            await c.say(txt)
+            assert c.dialog.page == "join" and not c.dialog.anchor
+        c.store.joined = True
+        await c.clicks("check_join")
+        assert c.dialog.page == "home" and c.dialog.anchor
+        assert c.store.checks == 7
+
+    asyncio.run(scenario())
+
+
+def enable_charges(c: ChatApp) -> None:
+    c.store.policy = Policy(
+        2,
+        Rules(
+            sms=SmsPolicy(template_id=1234),
+            phone_limit=650000,
+            full_limit=3000000,
+            methods=(Method.CARD,),
+            minimum=50000,
+            maximum=500000,
+            invoice_minutes=15,
+            support="https://t.me/support_example",
+        ),
+    )
+    c.worker.customer.card = Card(SecretStr("0" * 16), SecretStr("نمونه"))
+
+
+def test_private_contact_and_sms_return_to_charge() -> None:
+    async def scenario() -> None:
+        c = ChatApp(CUSTOMER_ID)
+        enable_charges(c)
+        phone = AsyncMock(spec=PhoneVerification)
+        phone.request.return_value = PhoneResult.SENT
+        c.worker.customer.phone = phone
+        await c.say(BUTTONS["topup"].label)
+        await c.clicks("verify_phone")
+        assert c.dialog.page == "contact" and not c.dialog.anchor
+        kb = c.bot.sent[-1].reply_markup
+        assert isinstance(kb, ReplyKeyboardMarkup) and kb.keyboard[0][0].request_contact
+        before = len(c.bot.sent)
+        await c.say(BUTTONS["cancel"].label)
+        assert len(c.bot.sent) == before + 1
+        assert c.dialog.page == "topup" and c.dialog.keyboard_shown
+        await c.clicks("verify_phone")
+        mobile = "0912000" + "1234"
+        await c.say(mobile)
+        assert c.dialog.page == "contact"
+        phone.request.assert_not_awaited()
+        update = c.update("")
+        assert update.message
+        contact = Contact(user_id=CUSTOMER_ID, phone_number=mobile, first_name="نمونه")
+        await c.feed(
+            update.model_copy(
+                update={
+                    "message": update.message.model_copy(
+                        update={"text": None, "contact": contact}
+                    )
+                }
+            )
+        )
+        assert c.dialog.page == "otp"
+        challenge = c.dialog.challenge
+        assert challenge == update.message.message_id
+        phone.confirm.return_value = PhoneResult.WRONG_CODE
+        await c.say("wrong")
+        assert c.dialog.page == "otp"
+        c.store.verified = True
+        phone.confirm.return_value = PhoneResult.VERIFIED
+        await c.say("test-code")
+        phone.confirm.assert_awaited_with(CUSTOMER_ID, challenge, "test-code")
+        assert c.dialog.page == "topup" and "card" in c.actions()
+        assert "test-code" not in str(c.cache.data) and mobile not in str(c.cache.data)
+
+    asyncio.run(scenario())
+
+
+def test_disabled_and_changed_charge_configuration() -> None:
+    async def scenario() -> None:
+        c = ChatApp(CUSTOMER_ID)
+        c.store.verified = True
+        await c.say(BUTTONS["topup"].label)
+        assert set(c.actions()) == {"home"}
+        enable_charges(c)
+        await c.say(BUTTONS["topup"].label)
+        assert "gateway" not in c.actions()
+        await c.clicks("card")
+        for text in ("۱,۰۰", "۳.۴", "-100000", "۱", "ok"):
+            await c.say(text)
+            assert c.dialog.page == "amount" and not c.dialog.deposit
+        await c.say("۲۵۱٬۰۰۰")
+        assert set(c.actions()) == {"cancel"}
+        assert "پشتیبانی" not in (c.bot.edits[-1].text or "")
+        assert c.dialog.page == "amount"
+        await c.say("۲۰۰٬۰۰۰")
+        assert c.dialog.page == "quote"
+        await c.clicks("edit_amount")
+        await c.say("250000")
+        assert c.dialog.page == "quote" and c.dialog.amount == 250000
+        c.store.policy = replace(c.store.policy, revision=3)
+        await c.clicks("get_card")
+        assert c.dialog.page == "topup" and not c.dialog.deposit
+
+    asyncio.run(scenario())
+
+
+def test_invoice_replay_receipt_and_tracking(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def scenario() -> None:
+        c = ChatApp(CUSTOMER_ID)
+        enable_charges(c)
+        c.store.verified = True
+        await c.say(BUTTONS["topup"].label)
+        await c.clicks("card")
+        await c.say("۲۰۰۰۰۰")
+        key = c.dialog.deposit
+        assert key
+        now = datetime.now(UTC)
+        record = wallet.Deposit(
+            key, CUSTOMER_ID, Method.CARD, 200000, wallet.State.OPEN, now, now, None
+        )
+        issue = AsyncMock(return_value=record)
+        lookup = AsyncMock(return_value=record)
+
+        async def submit(action: CustomerAction, ref: UUID, mid: int) -> wallet.State:
+            assert ref == key
+            lookup.return_value = replace(
+                record, state=wallet.State.REVIEW, receipt_message=mid
+            )
+            return wallet.State.REVIEW
+
+        post = AsyncMock(side_effect=submit)
+        monkeypatch.setattr(wallet, "invoice", issue)
+        monkeypatch.setattr(wallet, "get_deposit", lookup)
+        monkeypatch.setattr(wallet, "submit_receipt", post)
+        c.bot.fail = "network"
+        await c.clicks("get_card")
+        assert c.dialog.page == "quote" and c.dialog.deposit == key
+        first, second = c.tap("get_card"), c.tap("get_card")
+        await asyncio.gather(c.feed(first), c.feed(second))
+        assert issue.await_count == 2
+        assert all(call.args[1] == key for call in issue.await_args_list)
+        assert c.dialog.page == "payment" and "unpaid" in c.actions()
+        await c.clicks("unpaid", "back")
+        await c.say("not a photo")
+        post.assert_not_awaited()
+        update = c.update("")
+        assert update.message
+        photo = PhotoSize(file_id="photo", file_unique_id="fake", width=100, height=100)
+        event = update.model_copy(
+            update={
+                "message": update.message.model_copy(
+                    update={"text": None, "photo": [photo]}
+                )
+            }
+        )
+        await c.feed(event)
+        await c.feed(event)
+        assert "track" in c.actions()
+        await c.clicks("track", "home")
+        post.assert_awaited_once()
+        assert update.message.message_id not in c.bot.deleted
+        assert "0" * 16 not in str(c.cache.data)
+
+    asyncio.run(scenario())
+
+
+def test_rejoin_recovers_payment_menu_without_replaying_confirm(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def scenario() -> None:
+        c = ChatApp(CUSTOMER_ID)
+        enable_charges(c)
+        c.store.verified = True
+        issue = AsyncMock()
+        monkeypatch.setattr(wallet, "invoice", issue)
+        await c.say(BUTTONS["topup"].label)
+        await c.clicks("card")
+        await c.say("200000")
+        assert c.dialog.page == "quote"
+        c.store.joined = False
+        stale = c.tap("get_card")
+        await c.clicks("get_card")
+        assert c.dialog.page == "join"
+        c.store.joined = True
+        await c.clicks("check_join")
+        assert c.dialog.page == "topup" and c.dialog.keyboard_shown
+        assert "card" in c.actions() and not c.dialog.deposit
+        await c.feed(stale)
+        issue.assert_not_awaited()
+
+    asyncio.run(scenario())
+
+
+def test_rich_account_contains_daily_details_and_no_charge_shortcut() -> None:
+    async def scenario() -> None:
+        c = ChatApp(CUSTOMER_ID)
+        enable_charges(c)
+        c.store.verified = True
+        d = Dialog()
+        d.start("account")
+        view = await c.worker.customer.render(
+            c.bot, CUSTOMER_ID, "سارا", d, c.store.snap, "", None
+        )
+        assert view and view.blocks
+        message = rich(view, "token")
+        assert message.is_rtl and message.blocks
+        assert [type(x) for x in message.blocks[:5]] == [
+            InputRichBlockSectionHeading,
+            InputRichBlockTable,
+            InputRichBlockDivider,
+            InputRichBlockTable,
+            InputRichBlockDetails,
+        ]
+        assert (
+            view.accepts("history")
+            and view.accepts("orders")
+            and not view.accepts("topup")
+        )
+        for text in ("سارا", "۶۵۰٬۰۰۰", "۲۵۰٬۰۰۰", "1234"):
+            assert text in view.text and text in message.model_dump_json()
+
+    asyncio.run(scenario())
+
+
+def test_no_support_redirect_when_support_unconfigured() -> None:
+    async def scenario() -> None:
+        c = ChatApp(CUSTOMER_ID)
+        await c.say(BUTTONS["support"].label)
+        assert "فعال نشده" in c.bot.sent[-1].text
+        assert set(c.actions()) == {"home"}
+        enable_charges(c)
+        await c.say(BUTTONS["support"].label)
+        assert (
+            c.bot.inline
+            and c.bot.inline.inline_keyboard[0][0].url == c.store.policy.rules.support
         )
 
     asyncio.run(scenario())

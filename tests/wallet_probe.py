@@ -14,6 +14,8 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.customers import Customers, MembershipRequired
 from app.gateway import Result, Verification, dispatch, reconcile, unresolved
+from app.notifications import process
+from app.operations import Report, report
 from app.rules import Channel, Method, Rules, change_policy
 from app.shop import ConflictError, Shop
 from app.wallet import (
@@ -22,9 +24,11 @@ from app.wallet import (
     LimitExceeded,
     State,
     Statement,
+    cancel_invoice,
     get_deposit,
     invoice,
     manual_credit,
+    recent,
     review,
     statement,
     submit_receipt,
@@ -77,6 +81,7 @@ async def exercise(engine: AsyncEngine) -> None:
     rules = Rules(
         phone_limit=650_000,
         full_limit=900_000,
+        notify_owner=True,
         methods=tuple(Method),
         minimum=1,
         maximum=1_000_000,
@@ -143,7 +148,7 @@ async def exercise(engine: AsyncEngine) -> None:
     ) == {State.SETTLED}
     with fails(ConflictError):
         await manual(A, key, "TEST001", 401_000)
-    assert await balance(A) == Statement(400_000, 400_000, 400_000, 0, 250_000)
+    assert await balance(A) == Statement(400_000, 400_000, 400_000, 0, 250_000, 400_000)
     with fails(LimitExceeded):
         await open_invoice(A, 251_000)
     pair = await asyncio.gather(
@@ -172,11 +177,28 @@ async def exercise(engine: AsyncEngine) -> None:
     }
     with fails(ConflictError):
         await decide(record, None)
-    assert await balance(A) == Statement(600_000, 600_000, 600_000, 0, 50_000)
+    assert await balance(A) == Statement(600_000, 600_000, 600_000, 0, 50_000, 600_000)
     last = await open_invoice(A, 50_000)
     with fails(ConflictError):
         await submit(last, 101)
     assert await submit(last, 102) == State.REVIEW
+    replies = AsyncMock(spec=Bot)
+    replies.send_rich_message.side_effect = TimeoutError
+    assert await process(shop, replies)
+    replies.send_rich_message.side_effect = None
+    while await process(shop, replies):
+        pass
+    assert replies.copy_message.await_count == 1
+    assert replies.copy_message.await_args.kwargs["message_id"] == 102
+    assert replies.copy_message.await_args.kwargs["chat_id"] == OWNER
+    assert replies.send_rich_message.await_count == 2
+    async with engine.connect() as db:
+        assert (
+            await db.scalar(
+                text("SELECT count(*) FROM shop.notifications WHERE state='unknown'")
+            )
+            == 1
+        )
     assert await decide(last, None) == State.REJECTED
     assert (await balance(A)).remaining == 50_000
 
@@ -200,8 +222,22 @@ async def exercise(engine: AsyncEngine) -> None:
         async with api.action(B) as action:
             assert (await get_deposit(action, expired.id)).state is State.EXPIRED
     assert await balance(B) == before
+    cancelled = await open_invoice(B, 1)
+    async with api.action(B) as action:
+        assert (await recent(action))[0].id == cancelled.id
+        assert await cancel_invoice(action, cancelled.id) == State.REJECTED
+    assert await balance(B) == before
     await provider_checks(engine, api)
-    assert await balance(D) == Statement(100_000, 100_000, 100_000, 0, 800_000)
+    assert await balance(D) == Statement(100_000, 100_000, 100_000, 0, 800_000, 100_000)
+
+    for kind in Report:
+        with fails(PermissionError):
+            await report(shop, MANAGER, kind, 1, 1)
+        data = await report(shop, OWNER, kind, 1, 1)
+        assert data["items"] and "phone_digest" not in str(data)
+    listed = await report(shop, OWNER, Report.CUSTOMERS, 1, 10, str(A))
+    assert listed["total"] == 1 and isinstance(listed["items"], list)
+    assert listed["items"][0]["remaining"] == 50_000
 
     # Existing commitments settle even if membership or the settings change.
     pending = await open_invoice(A, 50_000)
@@ -213,7 +249,7 @@ async def exercise(engine: AsyncEngine) -> None:
         await balance(A)
     assert await decide(pending, "FINAL001") == State.SETTLED
     await change_policy(shop, OWNER, 2, Rules(), "restore")
-    assert await balance(A) == Statement(650_000, 650_000, 650_000, 0, 0)
+    assert await balance(A) == Statement(650_000, 650_000, 650_000, 0, 0, 650_000)
 
     async with engine.connect() as db:
         assert await db.scalar(text("SELECT count(*) FROM shop.journal")) == 6

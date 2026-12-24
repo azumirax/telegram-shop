@@ -18,6 +18,8 @@ _GRANT_LABELS = {
 }
 _COLORS = {"primary": "آبی", "success": "سبز", "danger": "قرمز", "default": "پیش‌فرض"}
 _GROUPS = {
+    "identity": "عضویت و حساب",
+    "payments": "افزایش موجودی",
     "main": "مشتری",
     "admin": "پنل",
     "editor": "ویرایش",

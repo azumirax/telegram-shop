@@ -125,6 +125,26 @@ def _buttons() -> dict[str, Button]:
             [("home", "بازگشت به منوی اصلی", "")],
             [("back", "بازگشت", ""), ("cancel", "انصراف", "")],
         ],
+        "identity": [
+            [("check_join", "بررسی عضویت", "")],
+            [("verify_phone", "تایید شماره", "📱")],
+            [("send_contact", "ارسال شماره من", "📱")],
+            [("resend_code", "ارسال دوباره کد", "")],
+            [("retry", "تلاش دوباره", "")],
+            [("history", "گردش کیف پول", "🧾")],
+            [("upgrade", "ارتقای سطح", "⬆️")],
+            [("contact_support", "ارتباط با پشتیبانی", "🎧")],
+        ],
+        "payments": [
+            [("card", "کارت به کارت", "💳")],
+            [("gateway", "بزن به کارت", "🏦")],
+            [("get_card", "دریافت شماره کارت", "")],
+            [("edit_amount", "ویرایش مبلغ", "")],
+            [("unpaid", "هنوز پرداخت نکردم", "")],
+            [("cancel_invoice", "لغو فاکتور", "")],
+            [("pay_gateway", "پرداخت در درگاه", "")],
+            [("track", "پیگیری پرداخت", "")],
+        ],
         "editor": [
             [("title", "عنوان", ""), ("color", "رنگ", ""), ("icon", "آیکون", "")],
             [("layout", "چینش", ""), ("group", "گروه منو", "")],
@@ -132,6 +152,28 @@ def _buttons() -> dict[str, Button]:
             [("preview", "پیش‌نمایش", "")],
         ],
     }
+    colors: dict[str, Color] = {
+        "get_card": "success",
+        "cancel_invoice": "danger",
+    }
+    for key in (
+        "services",
+        "account",
+        "topup",
+        "appearance",
+        "preview",
+        "check_join",
+        "verify_phone",
+        "send_contact",
+        "resend_code",
+        "retry",
+        "upgrade",
+        "card",
+        "gateway",
+        "pay_gateway",
+        "track",
+    ):
+        colors[key] = "primary"
     return {
         key: Button(
             title=title,
@@ -139,9 +181,7 @@ def _buttons() -> dict[str, Button]:
             group=group,
             row=r,
             position=i,
-            color="primary"
-            if key in {"services", "account", "topup", "appearance", "preview"}
-            else "default",
+            color=colors.get(key, "default"),
         )
         for group, rows in groups.items()
         for r, row in enumerate(rows, 1)
@@ -163,21 +203,19 @@ MESSAGES = {
         "<b>سلام {first_name}، به فروشگاه {shop_name} خوش اومدی!</b> 👋\nیکی از گزینه‌های پایین رو انتخاب کن."
     ),
     "services": _message("هنوز خدمتی برای سفارش در دسترس نیست."),
-    "account": _message(
-        "نمایش اطلاعات حساب و موجودی هنوز فعال نیست.\nبرای دیدن وضعیت هر بخش، روی دکمه‌اش بزن."
-    ),
+    "account": _message("👤 حساب کاربری"),
     "topup": _message(
         "در حال حاضر امکان افزایش موجودی وجود نداره و فروشگاه پرداختی نمی‌پذیره."
     ),
     "orders": _message(
         "هنوز امکان ثبت سفارش وجود نداره. وقتی خرید فعال بشه، سفارش‌ها و وضعیت هر کدوم رو اینجا می‌بینی."
     ),
-    "support": _message("امکان ارسال درخواست پشتیبانی هنوز فعال نشده."),
+    "support": _message("برای پیگیری پرداخت یا تغییر شماره با پشتیبانی در تماس باش."),
     "invite": _message(
         "دعوت دوستان هنوز فعال نیست. وقتی فعال بشه، لینک دعوتت رو از همین‌جا می‌گیری."
     ),
     "guide": _message(
-        "از «حساب کاربری» می‌تونی به افزایش موجودی و سفارش‌هات برسی.\nبرای رفتن به بخش دیگه از دکمه‌های پایین استفاده کن. با «بازگشت» هم به صفحه قبل می‌رسی."
+        "برای شارژ کیف پول، از کیبورد پایین «افزایش موجودی» رو بزن.\nبرای رفتن به بخش دیگه از دکمه‌های پایین استفاده کن. با «بازگشت» هم به صفحه قبل می‌رسی."
     ),
 }
 
@@ -189,6 +227,15 @@ class Appearance(Model):
     messages: dict[str, Message] = Field(
         default_factory=lambda: {k: m.model_copy() for k, m in MESSAGES.items()}
     )
+
+    @field_validator("buttons")
+    @classmethod
+    def extend_legacy_buttons(cls, value: dict[str, Button]) -> dict[str, Button]:
+        # تنظیمات ذخیره شده و پیش‌نویس باز فاز دوم گروه‌های تازه را ندارند.
+        for key, default in BUTTONS.items():
+            if default.group in {"identity", "payments"} and key not in value:
+                value[key] = default.model_copy()
+        return value
 
     @model_validator(mode="after")
     def validate_catalog(self) -> Self:

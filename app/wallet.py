@@ -8,7 +8,7 @@ from enum import StrEnum
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import text
+from sqlalchemy import RowMapping, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.customers import CustomerAction, Profile, locked_profile
@@ -56,6 +56,7 @@ class Statement:
     settled_total: int
     reserved: int
     remaining: int
+    credited_today: int = 0
 
     @property
     def matches(self) -> bool:
@@ -103,8 +104,15 @@ async def _event(
 ) -> None:
     await db.execute(
         text("""
-        INSERT INTO shop.deposit_events(deposit_id,state,actor_id,reason)
-        VALUES (:id,:state,:actor,:reason)
+        WITH event AS (
+            INSERT INTO shop.deposit_events(deposit_id,state,actor_id,reason)
+            VALUES (:id,:state,:actor,:reason) RETURNING id,state,actor_id
+        )
+        INSERT INTO shop.notifications(event_id)
+        SELECT e.id FROM event e JOIN shop.deposits d ON d.id=:id
+        WHERE e.state='settled' OR (e.state='rejected' AND d.receipt_message IS NOT NULL)
+            OR (e.state='review' AND
+                (SELECT value->>'notify_owner' FROM shop.rules WHERE singleton)='true')
     """),
         {
             "id": key,
@@ -155,12 +163,57 @@ async def _statement(action: CustomerAction, now: datetime) -> Statement:
         0, _limit(action.profile, rules) - int(row.credited) - int(row.held)
     )
     return Statement(
-        row.balance, int(row.journal), int(row.settled), int(row.held), remaining
+        row.balance,
+        int(row.journal),
+        int(row.settled),
+        int(row.held),
+        remaining,
+        int(row.credited),
     )
 
 
 async def statement(action: CustomerAction) -> Statement:
     return await _statement(action, await _now(action.db))
+
+
+def _deposit(row: RowMapping) -> Deposit:
+    return Deposit(
+        row["id"],
+        row["user_id"],
+        Method(row["method"]),
+        row["amount"],
+        State(row["state"]),
+        row["created_at"],
+        row["expires_at"],
+        row["receipt_message"],
+    )
+
+
+async def recent(action: CustomerAction) -> list[Deposit]:
+    uid = action.profile.user_id
+    await _expire(action.db, uid, await _now(action.db))
+    rows = await action.db.execute(
+        text("""
+        SELECT id,user_id,method,amount,state,created_at,expires_at,receipt_message
+        FROM shop.deposits WHERE user_id=:uid
+        ORDER BY (state IN ('open','review','sending','unknown')) DESC,created_at DESC LIMIT 10
+    """),
+        {"uid": uid},
+    )
+    return [_deposit(row) for row in rows.mappings()]
+
+
+async def cancel_invoice(action: CustomerAction, key: UUID) -> State:
+    record = await get_deposit(action, key)
+    if record.method is not Method.CARD:
+        raise PermissionError
+    if record.state is not State.OPEN:
+        return record.state
+    await action.db.execute(
+        text("UPDATE shop.deposits SET state='rejected' WHERE id=:key"), {"key": key}
+    )
+    await _event(action.db, key, State.REJECTED, record.user_id, "customer_cancelled")
+    return State.REJECTED
 
 
 async def find_deposit(db: AsyncConnection, key: UUID, uid: int) -> Deposit | None:
@@ -175,16 +228,7 @@ async def find_deposit(db: AsyncConnection, key: UUID, uid: int) -> Deposit | No
     ).one_or_none()
     if not row:
         return None
-    return Deposit(
-        row.id,
-        row.user_id,
-        Method(row.method),
-        row.amount,
-        State(row.state),
-        row.created_at,
-        row.expires_at,
-        row.receipt_message,
-    )
+    return _deposit(row._mapping)
 
 
 async def get_deposit(action: CustomerAction, key: UUID) -> Deposit:

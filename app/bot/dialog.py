@@ -3,6 +3,7 @@
 from collections.abc import Iterable
 from itertools import groupby
 from typing import TYPE_CHECKING
+from uuid import UUID
 
 from aiogram.types import Message as Incoming
 from pydantic import BaseModel, Field
@@ -15,6 +16,8 @@ if TYPE_CHECKING:
 
 GROUPS = {
     "main": "منوی اصلی مشتری‌ها",
+    "identity": "عضویت و حساب",
+    "payments": "افزایش موجودی",
     "management": "دکمه مدیریت",
     "admin": "منوی مدیریت",
     "shared": "دکمه‌های مشترک",
@@ -23,7 +26,7 @@ GROUPS = {
 COLORS = {"default": "پیش‌فرض", "primary": "آبی", "success": "سبز", "danger": "قرمز"}
 LINKS = {
     "guide": ["account"],
-    "account": ["topup", "orders"],
+    "account": ["orders"],
     "orders": ["services"],
 }
 
@@ -129,9 +132,25 @@ def move(app: Appearance, key: str, group: str, row: int, position: int) -> None
             app.buttons[item].position = index
 
 
+CUSTOMER_PAGES = {
+    *CUSTOMER,
+    "home",
+    "join",
+    "contact",
+    "otp",
+    "phone_error",
+    "history",
+    "amount",
+    "quote",
+    "payment",
+    "unpaid",
+}
+
+
 class Dialog(BaseModel):
     revision: int = -1
     anchor: int = 0
+    keyboard_shown: bool = False
     active: int = 0
     nonce: str = ""
     previous_labels: dict[str, str] = Field(default_factory=dict)
@@ -145,13 +164,17 @@ class Dialog(BaseModel):
     hint: str = ""
     previous_input: int = 0
     recovery: str = ""
+    issued: list[str] = Field(default_factory=list)
+    policy_revision: int = -1
+    challenge: int = 0
+    deposit: UUID | None = None
+    amount: int = 0
     undo: dict[str, Button] | None = None
 
     @property
     def editing(self) -> bool:
         return self.page not in (
-            *CUSTOMER,
-            "home",
+            *CUSTOMER_PAGES,
             "manage",
             "denied",
             "panel",
@@ -173,6 +196,8 @@ class Dialog(BaseModel):
 
     def start(self, page: str = "home") -> None:
         self.page = page
+        self.deposit = None
+        self.amount = self.challenge = 0
         self.trail = [] if page == "home" else ["home"]
         self.draft = None
         self.undo = None

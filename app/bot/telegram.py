@@ -15,36 +15,57 @@ from aiogram.exceptions import (
 from aiogram.types import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
+    InputRichBlockButtons,
+    InputRichMessage,
     KeyboardButton,
     LinkPreviewOptions,
     ReplyKeyboardMarkup,
+    ReplyKeyboardRemove,
+    RichMessageButton,
+    RichTextCustomEmoji,
+    RichTextUnion,
 )
 
-from app.appearance import Appearance
+from app.appearance import Appearance, Button
 from app.bot.dialog import Dialog, keyboard
-from app.bot.views import View
+from app.bot.views import Option, View
+
+
+def _key(b: Button, simple: bool, *, contact: bool = False) -> KeyboardButton:
+    icon = None if simple else b.custom_emoji_id or None
+    return KeyboardButton(
+        text=b.title if icon else b.label,
+        icon_custom_emoji_id=icon,
+        style=None if simple or b.color == "default" else b.color,
+        request_contact=True if contact else None,
+    )
 
 
 def reply(
     app: Appearance, manager: bool, simple: bool, *, editor: bool = False
 ) -> ReplyKeyboardMarkup:
-    buttons = []
-    for row in keyboard(app, manager, editor=editor):
-        line = []
-        # Telegram wire arrays run left-to-right. Domain position 1 is the right edge.
-        for key in reversed(row):
-            b = app.buttons[key]
-            icon = None if simple else b.custom_emoji_id or None
-            line.append(
-                KeyboardButton(
-                    text=b.title if icon else b.label,
-                    icon_custom_emoji_id=icon,
-                    style=None if simple or b.color == "default" else b.color,
-                )
-            )
-        buttons.append(line)
+    # Telegram wire arrays run left-to-right. Domain position 1 is the right edge.
+    buttons = [
+        [_key(app.buttons[key], simple) for key in reversed(row)]
+        for row in keyboard(app, manager, editor=editor)
+    ]
     return ReplyKeyboardMarkup(
         keyboard=buttons, is_persistent=True, resize_keyboard=True
+    )
+
+
+def _contact(
+    app: Appearance, simple: bool
+) -> ReplyKeyboardMarkup | ReplyKeyboardRemove:
+    keys = [
+        [_key(app.buttons[key], simple, contact=key == "send_contact")]
+        for key in ("send_contact", "cancel")
+        if app.buttons[key].visible
+    ]
+    if not keys:
+        return ReplyKeyboardRemove()
+    return ReplyKeyboardMarkup(
+        keyboard=keys, resize_keyboard=True, one_time_keyboard=True
     )
 
 
@@ -65,6 +86,73 @@ def inline(view: View, nonce: str, simple: bool) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=lines)
 
 
+def _rich_button(item: Option, nonce: str) -> RichMessageButton:
+    title: RichTextUnion = item.title
+    if item.custom:
+        title = [
+            RichTextCustomEmoji(
+                custom_emoji_id=item.custom,
+                alternative_text=item.fallback.removesuffix(item.title).strip(),
+            ),
+            " " + item.title,
+        ]
+    return RichMessageButton(
+        text=title,
+        callback_data=None if item.url else nonce + ":" + item.action,
+        url=item.url or None,
+        style=None if item.color == "default" else item.color,
+    )
+
+
+def rich(view: View, nonce: str) -> InputRichMessage:
+    blocks = list(view.blocks or [])
+    for row in view.keys:
+        if row:
+            blocks.append(
+                InputRichBlockButtons(
+                    buttons=[_rich_button(item, nonce) for item in reversed(row)],
+                    align="center",
+                )
+            )
+    return InputRichMessage(blocks=blocks, is_rtl=True, skip_entity_detection=True)
+
+
+def _unsupported(reason: str, *, using_rich: bool) -> bool:
+    if using_rich:
+        normalized = reason.replace("_", " ")
+        feature = ("rich message", "rich text", "rich block", "sendrichmessage")
+        unsupported = (
+            "not supported",
+            "unsupported",
+            "invalid",
+            "can't parse",
+            "not found",
+        )
+        if (
+            reason == "not found"
+            or "message text is empty" in reason
+            or (
+                any(name in normalized for name in feature)
+                and any(error in normalized for error in unsupported)
+            )
+        ):
+            return True
+    return any(
+        fragment in reason
+        for fragment in (
+            "parse entities",
+            "custom emoji",
+            "custom_emoji",
+            "customemoji",
+            "button_style",
+            "button_icon_invalid",
+            "button style",
+            "emoji_invalid",
+            "unsupported start tag",
+        )
+    )
+
+
 async def display(
     bot: Bot,
     actor: int,
@@ -80,22 +168,45 @@ async def display(
     simple = False
     delayed = False
     while True:
+        using_rich = view.blocks is not None and not simple
         text = (
             (view.plain or unescape(re.sub("<[^>]+>", "", view.text)))
             if simple
             else view.text
         )
-        markup = inline(view, d.nonce, simple)
+        markup: ReplyKeyboardMarkup | ReplyKeyboardRemove | InlineKeyboardMarkup | None
+        if view.hide_keyboard:
+            markup = ReplyKeyboardRemove()
+        elif view.contact:
+            if anchor is None:
+                raise ValueError("Contact requests need an appearance")
+            markup = _contact(anchor, simple)
+        elif anchor is not None:
+            markup = reply(anchor, manager, simple, editor=editor)
+        else:
+            markup = None if using_rich else inline(view, d.nonce, simple)
         mode = None if simple else "HTML"
         options = LinkPreviewOptions(is_disabled=True)
         try:
+            if using_rich:
+                page = rich(view, d.nonce)
+                if message:
+                    await bot.edit_message_text(
+                        chat_id=actor,
+                        message_id=message,
+                        rich_message=page,
+                        parse_mode=None,
+                    )
+                    return message
+                sent = await bot.send_rich_message(actor, page, reply_markup=markup)
+                return sent.message_id
             if message:
                 await bot.edit_message_text(
                     text,
                     chat_id=actor,
                     message_id=message,
                     parse_mode=mode,
-                    reply_markup=markup,
+                    reply_markup=inline(view, d.nonce, simple),
                     link_preview_options=options,
                 )
                 return message
@@ -103,12 +214,10 @@ async def display(
                 actor,
                 text,
                 parse_mode=mode,
-                reply_markup=markup
-                if anchor is None
-                else reply(anchor, manager, simple, editor=editor),
+                reply_markup=markup,
                 link_preview_options=options,
             )
-            return sent.message_id
+            break
         except TelegramRetryAfter as err:
             if delayed or err.retry_after > 5:
                 raise
@@ -127,23 +236,20 @@ async def display(
                 )
             ):
                 message = 0
-            elif not simple and any(
-                fragment in reason
-                for fragment in (
-                    "parse entities",
-                    "custom emoji",
-                    "custom_emoji",
-                    "customemoji",
-                    "button_style",
-                    "button_icon_invalid",
-                    "button style",
-                    "emoji_invalid",
-                    "unsupported start tag",
-                )
-            ):
+            elif not simple and _unsupported(reason, using_rich=using_rich):
                 simple = True
             else:
                 raise
+
+    # Legacy clients accept only one markup per send. Remove or restore the
+    # keyboard first, then attach inline actions to that same message.
+    if (view.hide_keyboard or anchor is not None) and view.keys:
+        await bot.edit_message_reply_markup(
+            chat_id=actor,
+            message_id=sent.message_id,
+            reply_markup=inline(view, d.nonce, simple),
+        )
+    return sent.message_id
 
 
 async def remove(

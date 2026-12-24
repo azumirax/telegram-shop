@@ -126,8 +126,13 @@ def test_panel() -> None:
     with downgraded("0001"):
         assert sql("SELECT version_num FROM alembic_version") == "0001"
         assert sql("SELECT to_regclass('shop.settings') IS NULL") == "t"
-        assert saved_state("phase2_saved") == before
-    assert sql("SELECT version_num FROM alembic_version") == "0005"
+        assert (
+            sql("""SELECT count(*) FROM phase2_saved.settings,
+                   jsonb_each(appearance->'buttons')
+                   WHERE value->>'group' IN ('identity','payments')""")
+            == "0"
+        )
+    assert sql("SELECT version_num FROM alembic_version") == "0006"
     assert sql("SELECT to_regnamespace('phase2_saved') IS NULL") == "t"
     assert saved_state("shop") == before
 

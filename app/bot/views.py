@@ -4,6 +4,8 @@ from dataclasses import dataclass, field
 from html import escape as esc
 from typing import TYPE_CHECKING
 
+from aiogram.types import InputRichBlockParagraph, InputRichBlockUnion
+
 from app.access import Role
 from app.appearance import BUTTONS, CUSTOMER, MESSAGE_LABELS, Appearance, Button
 from app.bot.dialog import (
@@ -38,6 +40,16 @@ class View:
     text: str
     keys: list[list[Option]] = field(default_factory=list)
     plain: str = ""
+    blocks: list[InputRichBlockUnion] | None = None
+    contact: bool = False
+    hide_keyboard: bool = False
+
+    def notice(self, hint: str) -> None:
+        self.text = esc(hint) + "\n\n" + self.text
+        if self.plain:
+            self.plain = hint + "\n\n" + self.plain
+        if self.blocks is not None:
+            self.blocks.insert(0, InputRichBlockParagraph(text=hint))
 
     def accepts(self, action: str) -> bool:
         return any(
@@ -384,8 +396,6 @@ def render(d: Dialog, shop: "Snapshot", actor: int, name: str, panel_url: str) -
                 else _controls(app, "back")
             )
     if d.hint:
-        view.text = esc(d.hint) + "\n\n" + view.text
-        if view.plain:
-            view.plain = d.hint + "\n\n" + view.plain
+        view.notice(d.hint)
     view.keys = [line for line in view.keys if line]
     return view

@@ -2,10 +2,13 @@ import asyncio
 import logging
 from urllib.parse import urlsplit
 
+import httpx
 from redis.asyncio import Redis
 
 from app.bot import run
+from app.bot.customer import Card
 from app.config import Settings
+from app.phone import PhoneVerification, SmsIr
 
 
 async def main() -> None:
@@ -18,13 +21,35 @@ async def main() -> None:
             raise RuntimeError("Missing bot configuration")
         origin = settings.panel_origin
         panel_url = origin + "/admin/" if urlsplit(origin).scheme == "https" else ""
-        async with Redis(
-            host="redis",
-            password=settings.redis_password.get_secret_value(),
-            max_connections=5,
-            socket_timeout=settings.timeout,
-        ) as cache:
-            await run(shop, cache, token, panel_url)
+        async with (
+            Redis(
+                host="redis",
+                password=settings.redis_password.get_secret_value(),
+                max_connections=5,
+                socket_timeout=settings.timeout,
+            ) as cache,
+            httpx.AsyncClient() as client,
+        ):
+            phone = None
+            if (
+                settings.sms_api_key.get_secret_value()
+                and settings.phone_secret.get_secret_value()
+                and settings.data_key.get_secret_value()
+            ):
+                phone = PhoneVerification(
+                    engine,
+                    settings.phone_secret,
+                    SmsIr(settings.sms_api_key, client),
+                    settings.data_key,
+                )
+            await run(
+                shop,
+                cache,
+                token,
+                panel_url,
+                phone=phone,
+                card=Card(settings.card_number, settings.card_holder),
+            )
     finally:
         await engine.dispose()
 

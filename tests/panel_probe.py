@@ -94,6 +94,7 @@ async def concurrent_changes(settings: Settings, tag: str) -> Snapshot:
 def exercise(settings: Settings, tag: str) -> None:
     owner, manager = Browser(), Browser()
     owner.call("session", expected=401)
+    owner.call("customers", expected=401)
     initial = owner.login("owner", "syntheticOwnerTest")
     assert initial["role"] == "owner" and initial["manager"]["grants"] == []
     limited = manager.login("manager", "syntheticManagerTest")
@@ -109,6 +110,26 @@ def exercise(settings: Settings, tag: str) -> None:
     owner.call("grants", update)
     assert sorted(manager.call("session")["permissions"]) == sorted(grants)
 
+    for path in (
+        "rules",
+        "customers",
+        "journal",
+        "reconciliation",
+        "deposits",
+        "rules/history",
+    ):
+        manager.call(path, expected=403)
+        assert owner.call(path)
+    rules = owner.call("rules")
+    assert rules["rules"]["phone_limit"] == 650_000
+    assert rules["rules"]["full_limit"] == 10_000_000
+    policy = {**rules, "confirmed": True, "reason": tag}
+    manager.call("rules", policy, 403)
+    owner.csrf = manager.csrf
+    owner.call("rules", policy, 403)
+    owner.csrf = initial["csrf"]
+    owner.call("rules", {**policy, "confirmed": False}, 422)
+    owner.call("customers?size=999", expected=422)
     edited = asyncio.run(concurrent_changes(settings, tag))
     state = manager.call("session")
     assert state["revision"] == edited.revision

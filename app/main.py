@@ -17,8 +17,10 @@ from starlette.responses import Response
 
 from app.auth import Auth
 from app.config import Settings
+from app.finance_api import router as finance_router
 from app.panel import router
 from app.shop import ConflictError
+from app.wallet import DuplicateTransfer, LimitExceeded
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -52,6 +54,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(lifespan=lifespan, openapi_url=None)
 app.include_router(router)
+app.include_router(finance_router)
 assets = Path(__file__).resolve().parent.parent / "frontend" / "dist"
 if assets.is_dir():
     app.mount("/admin", StaticFiles(directory=assets, html=True), name="admin")
@@ -73,7 +76,14 @@ async def handle_errors(
                 return JSONResponse({"detail": "invalid_size"}, status_code=413)
         result = await call_next(request)
     except (ValueError, PermissionError, ConflictError, SQLAlchemyError) as error:
-        if isinstance(error, ConflictError):
+        if isinstance(error, DuplicateTransfer):
+            result = JSONResponse({"detail": "duplicate_transfer"}, status_code=409)
+        elif isinstance(error, LimitExceeded):
+            result = JSONResponse(
+                {"detail": "limit_exceeded", "remaining": error.remaining},
+                status_code=422,
+            )
+        elif isinstance(error, ConflictError):
             result = JSONResponse({"detail": "stale"}, status_code=409)
         elif isinstance(error, PermissionError):
             result = JSONResponse({"detail": "forbidden"}, status_code=403)
@@ -102,7 +112,7 @@ async def live() -> dict[str, str]:
 async def check_database(engine: AsyncEngine) -> bool:
     async with engine.connect() as conn:
         return bool(
-            await conn.scalar(text("SELECT version_num FROM alembic_version")) == "0005"
+            await conn.scalar(text("SELECT version_num FROM alembic_version")) == "0006"
         )
 
 
