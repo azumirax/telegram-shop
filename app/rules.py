@@ -1,0 +1,139 @@
+"""سیاست مشترک پنل، ربات و سرویس مالی، مستقل از نشست و وضعیت گفتگو."""
+
+import json
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Annotated, Self
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncConnection
+
+from app.access import Role
+from app.phone import SmsPolicy
+from app.shop import ConflictError, Shop, _clean
+
+
+class Method(StrEnum):
+    CARD = "card"
+    GATEWAY = "gateway"
+    MANUAL = "manual"
+
+
+Amount = Annotated[int, Field(gt=0, le=10**15)]
+TelegramLink = Annotated[
+    str,
+    Field(
+        pattern=r"^https://t\.me/(?:[A-Za-z][A-Za-z0-9_]{4,31}|\+[A-Za-z0-9_-]{8,100})$"
+    ),
+]
+
+
+class RuleModel(BaseModel):
+    model_config = ConfigDict(
+        strict=True, frozen=True, extra="forbid", hide_input_in_errors=True
+    )
+
+
+class Channel(RuleModel):
+    chat_id: int = Field(lt=0, gt=-(2**52))
+    title: str = Field(min_length=1, max_length=40)
+    url: TelegramLink
+    active: bool = True
+
+    @model_validator(mode="after")
+    def valid_title(self) -> Self:
+        if _clean(self.title, 1, 40) != self.title:
+            raise ValueError("Invalid title")
+        return self
+
+
+class Rules(RuleModel):
+    channels: tuple[Channel, ...] = Field(default=(), max_length=10)
+    sms: SmsPolicy = SmsPolicy()
+    support: TelegramLink | None = None
+    phone_limit: Amount | None = None
+    full_limit: Amount | None = None
+    day_start_minutes: int = Field(default=0, ge=0, lt=1440)
+    methods: tuple[Method, ...] = ()
+    minimum: Amount | None = None
+    maximum: Amount | None = None
+    invoice_minutes: int | None = Field(default=None, ge=1, le=1440)
+    notify_owner: bool = False
+
+    @model_validator(mode="after")
+    def check_rules(self) -> Self:
+        if len({c.chat_id for c in self.channels}) != len(self.channels):
+            raise ValueError("Duplicate channel")
+        if len(set(self.methods)) != len(self.methods):
+            raise ValueError("Duplicate payment method")
+        if self.minimum and self.maximum and self.minimum > self.maximum:
+            raise ValueError("Invalid amount range")
+        if self.methods and not all((self.minimum, self.maximum, self.invoice_minutes)):
+            raise ValueError("Missing payment limits")
+        return self
+
+    def audit(self) -> dict[str, object]:
+        # Never copy invitation URLs or support handles to the activity log.
+        result = self.model_dump(mode="json", exclude={"channels", "support"})
+        result["channels"] = [
+            {"title": c.title, "active": c.active} for c in self.channels
+        ]
+        result["support"] = self.support is not None
+        return result
+
+
+@dataclass(frozen=True)
+class Policy:
+    revision: int
+    rules: Rules
+
+
+async def load_policy(db: AsyncConnection, *, write: bool = False) -> Policy:
+    lock = " FOR UPDATE" if write else " FOR SHARE"
+    row = (
+        await db.execute(
+            text("SELECT revision, value FROM shop.rules WHERE singleton" + lock)
+        )
+    ).one()
+    return Policy(row.revision, Rules.model_validate_json(json.dumps(row.value)))
+
+
+async def owner_only(shop: Shop, db: AsyncConnection, actor: int) -> None:
+    if (await shop.lock_policy(db)).role_for(actor) is not Role.OWNER:
+        raise PermissionError
+
+
+async def change_policy(
+    shop: Shop, actor: int, revision: int, rules: Rules, reason: str
+) -> Policy:
+    async with shop.engine.begin() as db:
+        await owner_only(shop, db, actor)
+        current = await load_policy(db, write=True)
+        if current.revision != revision:
+            raise ConflictError
+        rules = Rules.model_validate(rules.model_dump())
+        if current.rules == rules:
+            raise ValueError("Unchanged rules")
+        reason = _clean(reason, 1, 160)
+        updated = Policy(revision + 1, rules)
+        await db.execute(
+            text("""
+            UPDATE shop.rules SET revision=:revision,value=CAST(:data AS jsonb) WHERE singleton
+        """),
+            {"revision": updated.revision, "data": rules.model_dump_json()},
+        )
+        await db.execute(
+            text("""
+            INSERT INTO shop.rule_changes (revision,actor_id,reason,previous,current_value)
+            VALUES (:revision,:actor,:reason,CAST(:before AS jsonb),CAST(:after AS jsonb))
+        """),
+            {
+                "revision": updated.revision,
+                "actor": actor,
+                "reason": reason,
+                "before": json.dumps(current.rules.audit()),
+                "after": json.dumps(rules.audit()),
+            },
+        )
+        return updated

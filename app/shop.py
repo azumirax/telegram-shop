@@ -4,7 +4,7 @@ import re
 from dataclasses import dataclass, replace
 
 from sqlalchemy import RowMapping, text
-from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.access import AccessPolicy, Permission, Role
 from app.appearance import MESSAGE_LABELS, Appearance, Button
@@ -110,6 +110,10 @@ class Shop:
             self._owner_name,
             self._manager_name,
         )
+
+    async def lock_policy(self, db: AsyncConnection) -> AccessPolicy:
+        row = (await db.execute(text(_READ + " FOR SHARE"))).mappings().one()
+        return self._snapshot(row).policy
 
     async def snapshot(self) -> Snapshot:
         async with self.engine.connect() as db:
