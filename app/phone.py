@@ -14,6 +14,8 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
+from app.private_data import PrivateData
+
 
 class SmsPolicy(BaseModel):
     model_config = ConfigDict(frozen=True, strict=True, extra="forbid")
@@ -135,10 +137,24 @@ async def _locked_unverified(db: AsyncConnection, user_id: int) -> bool:
     return bool(row)
 
 
+async def _discard(db: AsyncConnection, user_id: int, message_id: int) -> None:
+    # محدودیت ارسال مجدد حتی پس از انصراف برقرار می‌ماند.
+    await db.execute(
+        text("""
+            UPDATE shop.phone_challenges SET code_digest=NULL, phone_encrypted=NULL
+            WHERE user_id=:uid AND message_id=:mid
+        """),
+        {"uid": user_id, "mid": message_id},
+    )
+
+
 class PhoneVerification:
-    def __init__(self, engine: AsyncEngine, secret: SecretStr, sender: SmsIr):
-        if len(secret.get_secret_value()) < 32:
+    def __init__(
+        self, engine: AsyncEngine, secret: SecretStr, sender: SmsIr, data_key: SecretStr
+    ):
+        if len(secret.get_secret_value()) < 32 or secret == data_key:
             raise ValueError("Invalid verification secret")
+        self._data = PrivateData(data_key)
         self._engine = engine
         self._secret = secret
         self._sender = sender
@@ -168,7 +184,8 @@ class PhoneVerification:
             await db.execute(
                 text("""
                     UPDATE shop.phone_challenges SET state=:outcome,
-                        code_digest=CASE WHEN :rejected THEN NULL ELSE code_digest END
+                        code_digest=CASE WHEN :rejected THEN NULL ELSE code_digest END,
+                        phone_encrypted=CASE WHEN :rejected THEN NULL ELSE phone_encrypted END
                     WHERE user_id=:uid AND message_id=:mid AND state='sending'
                 """),
                 {
@@ -228,7 +245,7 @@ class PhoneVerification:
                 return PhoneResult.LIMITED
             await db.execute(
                 text("""
-                    UPDATE shop.phone_challenges SET code_digest=NULL,state='closed'
+                    UPDATE shop.phone_challenges SET code_digest=NULL,phone_encrypted=NULL,state='closed'
                     WHERE user_id=:uid AND code_digest IS NOT NULL
                 """),
                 {"uid": uid},
@@ -236,15 +253,18 @@ class PhoneVerification:
             await db.execute(
                 text("""
                     INSERT INTO shop.phone_challenges
-                        (user_id,message_id,phone_digest,phone_suffix,code_digest,
+                        (user_id,message_id,phone_digest,phone_suffix,phone_encrypted,code_digest,
                          created_at,expires_at,resend_at,attempts_left,state)
-                    VALUES (:uid,:mid,:phone,:suffix,:code,:now,:expires,:resend,:attempts,'sending')
+                    VALUES (:uid,:mid,:phone,:suffix,:encrypted,:code,:now,:expires,:resend,:attempts,'sending')
                 """),
                 {
                     "uid": uid,
                     "mid": mid,
                     "phone": phone,
                     "suffix": mobile[-4:],
+                    "encrypted": self._data.encrypt(
+                        mobile, purpose=f"phone_otp:{mid}", user_id=uid
+                    ),
                     "code": self._digest(f"otp:{uid}:{mid}:{code}"),
                     "now": now,
                     "expires": now + timedelta(seconds=policy.ttl_seconds),
@@ -263,7 +283,7 @@ class PhoneVerification:
             row = (
                 await db.execute(
                     text("""
-                        SELECT phone_digest,phone_suffix,code_digest,expires_at,attempts_left
+                        SELECT phone_digest,phone_encrypted,code_digest,expires_at,attempts_left
                         FROM shop.phone_challenges
                         WHERE user_id=:uid AND message_id=:mid FOR UPDATE
                     """),
@@ -274,10 +294,11 @@ class PhoneVerification:
                 return PhoneResult.EXPIRED
             if not row.attempts_left:
                 return PhoneResult.EXHAUSTED
-            if row.code_digest is None:
+            if row.code_digest is None or row.phone_encrypted is None:
                 return PhoneResult.EXPIRED
             now = await _lock_mobile(db, row.phone_digest)
             if row.expires_at <= now:
+                await _discard(db, user_id, message_id)
                 return PhoneResult.EXPIRED
             code = code.strip().translate(_DIGITS)
             if not re.fullmatch("[0-9]{6}", code) or not hmac.compare_digest(
@@ -286,7 +307,8 @@ class PhoneVerification:
                 await db.execute(
                     text("""
                         UPDATE shop.phone_challenges SET attempts_left=attempts_left-1,
-                           code_digest=CASE WHEN attempts_left=1 THEN NULL ELSE code_digest END
+                           code_digest=CASE WHEN attempts_left=1 THEN NULL ELSE code_digest END,
+                           phone_encrypted=CASE WHEN attempts_left=1 THEN NULL ELSE phone_encrypted END
                         WHERE user_id=:uid AND message_id=:mid
                     """),
                     params,
@@ -297,9 +319,17 @@ class PhoneVerification:
                     else PhoneResult.WRONG_CODE
                 )
 
+            mobile = self._data.decrypt(
+                row.phone_encrypted, purpose=f"phone_otp:{message_id}", user_id=user_id
+            )
+            if not hmac.compare_digest(
+                self._digest("mobile:" + mobile), row.phone_digest
+            ):
+                raise ValueError("Invalid phone record")
             linked = await db.scalar(
                 text("""
-                    UPDATE shop.customers SET phone_digest=:phone, phone_suffix=:suffix, verified_at=:now
+                    UPDATE shop.customers SET phone_digest=:phone, phone_suffix=:suffix,
+                        phone_encrypted=:encrypted, verified_at=:now
                     WHERE user_id=:uid AND NOT EXISTS (
                         SELECT 1 FROM shop.customers WHERE phone_digest=:phone
                     ) RETURNING user_id
@@ -307,13 +337,16 @@ class PhoneVerification:
                 {
                     "uid": user_id,
                     "phone": row.phone_digest,
-                    "suffix": row.phone_suffix,
+                    "suffix": mobile[-4:],
+                    "encrypted": self._data.encrypt(
+                        mobile, purpose="phone", user_id=user_id
+                    ),
                     "now": now,
                 },
             )
             await db.execute(
                 text("""
-                    UPDATE shop.phone_challenges SET state=:state,code_digest=NULL
+                    UPDATE shop.phone_challenges SET state=:state,code_digest=NULL,phone_encrypted=NULL
                     WHERE user_id=:uid AND message_id=:mid
                 """),
                 {**params, "state": "verified" if linked else "closed"},
@@ -321,26 +354,20 @@ class PhoneVerification:
             return PhoneResult.VERIFIED if linked else PhoneResult.NUMBER_IN_USE
 
     async def cancel(self, user_id: int, message_id: int) -> None:
-        # محدودیت ارسال مجدد حتی پس از انصراف برقرار می‌ماند.
         async with self._engine.begin() as db:
-            await db.execute(
-                text("""
-                    UPDATE shop.phone_challenges SET code_digest=NULL
-                    WHERE user_id=:uid AND message_id=:mid
-                """),
-                {"uid": user_id, "mid": message_id},
-            )
+            await _discard(db, user_id, message_id)
 
-    async def purge_expired(self) -> None:
-        async with self._engine.begin() as db:
-            await db.execute(
-                text("""
-                UPDATE shop.phone_challenges SET code_digest=NULL
-                WHERE expires_at<=now() AND code_digest IS NOT NULL
-            """)
-            )
-            await db.execute(
-                text("""
-                DELETE FROM shop.phone_challenges WHERE created_at<=now()-interval '1 hour'
-            """)
-            )
+
+async def purge_expired(engine: AsyncEngine) -> None:
+    async with engine.begin() as db:
+        await db.execute(
+            text("""
+            UPDATE shop.phone_challenges SET code_digest=NULL,phone_encrypted=NULL
+            WHERE expires_at<=now() AND (code_digest IS NOT NULL OR phone_encrypted IS NOT NULL)
+        """)
+        )
+        await db.execute(
+            text("""
+            DELETE FROM shop.phone_challenges WHERE created_at<=now()-interval '1 hour'
+        """)
+        )

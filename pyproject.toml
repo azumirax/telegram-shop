@@ -5,6 +5,7 @@ requires-python = "==3.12.*"
 dependencies = [
   "fastapi<1",
   "httpx<1",
+  "cryptography>=46,<50",
   "uvicorn<1",
   "pydantic-settings<3",
   "sqlalchemy[asyncio]>=2,<3",

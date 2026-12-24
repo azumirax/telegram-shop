@@ -49,13 +49,15 @@ class Channel(RuleModel):
 
 
 class Rules(RuleModel):
-    channels: tuple[Channel, ...] = Field(default=(), max_length=10)
+    channels: tuple[Channel, ...] = Field(default=(), max_length=10, strict=False)
     sms: SmsPolicy = SmsPolicy()
     support: TelegramLink | None = None
-    phone_limit: Amount | None = None
-    full_limit: Amount | None = None
+    phone_limit: Amount = 650_000
+    full_limit: Amount = 10_000_000
     day_start_minutes: int = Field(default=0, ge=0, lt=1440)
-    methods: tuple[Method, ...] = ()
+    methods: tuple[Annotated[Method, Field(strict=False)], ...] = Field(
+        default=(), strict=False, max_length=3
+    )
     minimum: Amount | None = None
     maximum: Amount | None = None
     invoice_minutes: int | None = Field(default=None, ge=1, le=1440)

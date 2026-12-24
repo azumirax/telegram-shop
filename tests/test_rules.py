@@ -17,7 +17,7 @@ OFF = FIRST.model_copy(update={"active": False})
 def test_default_rules_and_roundtrip() -> None:
     defaults = Rules()
     assert not defaults.methods and defaults.sms.template_id is None
-    assert defaults.phone_limit is None and defaults.full_limit is None
+    assert defaults.phone_limit == 650_000 and defaults.full_limit == 10_000_000
     rules = Rules(
         channels=(SECOND, FIRST),
         methods=(Method.CARD,),

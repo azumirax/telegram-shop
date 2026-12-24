@@ -8,6 +8,28 @@ from aiogram.types import Message
 from pydantic import SecretStr, ValidationError
 
 from app.phone import PhoneResult, SmsIr, SmsPolicy, own_mobile
+from app.private_data import PrivateData
+
+
+@pytest.mark.parametrize("key", ["", "a" * 63, "x" * 64, "ab " * 32])
+def test_invalid_private_data_key(key: str) -> None:
+    with pytest.raises(ValueError, match="^Invalid data encryption key$"):
+        PrivateData(SecretStr(key))
+
+
+def test_encryption_preserves_context_and_uses_fresh_nonces() -> None:
+    secret = SecretStr("ab" * 32)
+    data = PrivateData(secret)
+    mobile = "+989" + "0" * 9
+    first = data.encrypt(mobile, purpose="phone", user_id=1)
+    second = data.encrypt(mobile, purpose="phone", user_id=1)
+    assert first != second and mobile.encode() not in first
+    assert PrivateData(secret).decrypt(first, purpose="phone", user_id=1) == mobile
+    for purpose, uid in (("phone_otp:1", 1), ("phone", 2)):
+        with pytest.raises(ValueError, match="^Invalid encrypted data$"):
+            data.decrypt(first, purpose=purpose, user_id=uid)
+    with pytest.raises(ValueError, match="^Invalid encrypted data$"):
+        data.decrypt(first[:-1], purpose="phone", user_id=1)
 
 
 def _message(phone: str = "09" + "0" * 9, /, **changes: object) -> Message:

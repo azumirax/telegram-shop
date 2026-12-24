@@ -11,7 +11,8 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.phone import PhoneResult as Result
-from app.phone import PhoneVerification, SmsIr, SmsPolicy
+from app.phone import PhoneVerification, SmsIr, SmsPolicy, purge_expired
+from app.private_data import PrivateData
 
 
 def _contact(uid: int, number: int, mid: int) -> Message:
@@ -68,8 +69,10 @@ async def exercise(engine: AsyncEngine) -> None:
         )
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(send)) as client:
+        key = SecretStr("ab" * 32)
+        private = PrivateData(key)
         service = PhoneVerification(
-            engine, SecretStr("fake" * 8), SmsIr(SecretStr("test"), client)
+            engine, SecretStr("fake" * 8), SmsIr(SecretStr("test"), client), key
         )
         policy = SmsPolicy(template_id=1, max_attempts=2)
 
@@ -89,8 +92,18 @@ async def exercise(engine: AsyncEngine) -> None:
         async with engine.connect() as db:
             assert await db.scalar(
                 text(
-                    "SELECT verified_at IS NULL FROM shop.customers WHERE user_id=91001"
+                    "SELECT verified_at IS NULL AND phone_encrypted IS NULL FROM shop.customers WHERE user_id=91001"
                 )
+            )
+            pending = await db.scalar(
+                text(
+                    "SELECT phone_encrypted FROM shop.phone_challenges WHERE user_id=91001"
+                )
+            )
+            mobile = f"+989{1:09}"
+            assert isinstance(pending, bytes) and mobile.encode() not in pending
+            assert (
+                private.decrypt(pending, purpose="phone_otp:1", user_id=91001) == mobile
             )
         assert await service.confirm(91002, 1, codes[0]) is Result.EXPIRED
         code = codes[0].translate(str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹"))
@@ -99,6 +112,12 @@ async def exercise(engine: AsyncEngine) -> None:
                 service.confirm(91001, 1, code), service.confirm(91001, 1, code)
             )
         ) == {Result.VERIFIED, Result.ALREADY_VERIFIED}
+        async with engine.connect() as db:
+            verified = await db.scalar(
+                text("SELECT phone_encrypted FROM shop.customers WHERE user_id=91001")
+            )
+            assert isinstance(verified, bytes) and verified != pending
+            assert private.decrypt(verified, purpose="phone", user_id=91001) == mobile
         assert await submit(91001, 2, 2) is Result.ALREADY_VERIFIED
         assert await submit(91002, 1) is Result.NUMBER_IN_USE
 
@@ -153,8 +172,26 @@ async def exercise(engine: AsyncEngine) -> None:
         await _elapse(engine, 91009, 130)
         assert await service.confirm(91009, 1, codes[-1]) is Result.EXPIRED
         assert len(codes) == 9
+        async with engine.connect() as db:
+            assert not await db.scalar(
+                text("""
+                SELECT count(*) FROM shop.phone_challenges
+                WHERE user_id BETWEEN 91001 AND 91009
+                  AND (phone_encrypted IS NOT NULL OR code_digest IS NOT NULL)
+            """)
+            )
+        assert await submit(91009, 9, 2) is Result.SENT
+        await _elapse(engine, 91009, 130)
+        await purge_expired(engine)
+        async with engine.connect() as db:
+            assert await db.scalar(
+                text("""
+                SELECT phone_encrypted IS NULL AND code_digest IS NULL
+                FROM shop.phone_challenges WHERE user_id=91009 AND message_id=2
+            """)
+            )
         await _elapse(engine, 91009, 3600)
-        await service.purge_expired()
+        await purge_expired(engine)
         async with engine.connect() as db:
             assert not await db.scalar(
                 text("SELECT count(*) FROM shop.phone_challenges WHERE user_id=91009")
