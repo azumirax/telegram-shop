@@ -3,11 +3,19 @@ x-app: &app
   read_only: true
   security_opt: ["no-new-privileges:true"]
   cap_drop: [ALL]
-  environment:
+  environment: &runtime
     SHOP_ENVIRONMENT: ${SHOP_ENVIRONMENT:?}
     SHOP_DB_PASSWORD: ${SHOP_DB_PASSWORD:?}
     SHOP_REDIS_PASSWORD: ${SHOP_REDIS_PASSWORD:?}
     SHOP_TIMEOUT: ${SHOP_TIMEOUT:-3}
+
+x-staff: &staff
+  <<: *runtime
+  SHOP_OWNER_ID: ${SHOP_OWNER_ID:-0}
+  SHOP_MANAGER_ID: ${SHOP_MANAGER_ID:-0}
+  SHOP_OWNER_NAME: ${SHOP_OWNER_NAME:-مالک}
+  SHOP_MANAGER_NAME: ${SHOP_MANAGER_NAME:-مدیر}
+  SHOP_PANEL_ORIGIN: ${SHOP_PANEL_ORIGIN:-http://127.0.0.1:8765}
 
 x-health: &health
   interval: 10s
@@ -56,6 +64,16 @@ services:
 
   api:
     <<: *app
+    environment:
+      <<: *staff
+      SHOP_OWNER_USERNAME: ${SHOP_OWNER_USERNAME:-}
+      SHOP_MANAGER_USERNAME: ${SHOP_MANAGER_USERNAME:-}
+      SHOP_OWNER_HASH: ${SHOP_OWNER_HASH:-}
+      SHOP_MANAGER_HASH: ${SHOP_MANAGER_HASH:-}
+      SHOP_BOT_USERNAME: ${SHOP_BOT_USERNAME:-}
+    ports:
+      - "127.0.0.1:${SHOP_PANEL_PORT:-8765}:8000"
+    networks: [default, edge]
     restart: unless-stopped
     depends_on:
       migrate:
@@ -66,9 +84,23 @@ services:
       <<: *health
       test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/ready', timeout=4)"]
 
+  bot:
+    <<: *app
+    profiles: [telegram]
+    command: ["python", "-m", "app.bot"]
+    environment:
+      <<: *staff
+      SHOP_BOT_TOKEN: ${SHOP_BOT_TOKEN:-}
+    networks: [default, edge]
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+
 volumes:
   postgres:
   redis:
 networks:
   default:
     internal: true
+  edge: {}

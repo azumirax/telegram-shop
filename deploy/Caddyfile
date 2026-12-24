@@ -1,0 +1,44 @@
+{
+	admin off
+	persist_config off
+	https_port 8443
+	auto_https disable_redirects
+	servers {
+		protocols h1 h2
+		strict_sni_host
+	}
+	log {
+		exclude http.log.access http.log.error
+	}
+}
+
+{$SHOP_PANEL_ORIGIN} {
+	tls {
+		issuer acme {
+			disable_http_challenge
+		}
+	}
+	header Strict-Transport-Security "max-age=86400"
+	request_body {
+		max_size 8192
+	}
+
+	@read {
+		method GET HEAD
+		path /admin/ /admin/assets/* /api/session /api/history
+	}
+	@write {
+		method POST
+		path /api/login /api/logout /api/settings /api/grants
+	}
+
+	handle @read {
+		reverse_proxy api:8000
+	}
+	handle @write {
+		reverse_proxy api:8000
+	}
+	handle {
+		respond 404
+	}
+}

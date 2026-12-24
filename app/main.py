@@ -2,16 +2,23 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 from redis.asyncio import Redis
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine
 from starlette.middleware.base import RequestResponseEndpoint
 from starlette.responses import Response
 
+from app.auth import Auth
 from app.config import Settings
+from app.panel import router
+from app.shop import ConflictError
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -30,6 +37,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             app.state.engine = engine
             app.state.cache = cache
             app.state.timeout = settings.timeout
+            app.state.shop = settings.shop(engine)
+            app.state.auth = Auth(cache, settings.accounts(), settings.panel_origin)
+            app.state.bot_url = (
+                f"https://t.me/{settings.bot_username}?start=appearance"
+                if settings.bot_username
+                else ""
+            )
             logger.info("startup environment=%s", settings.environment)
             yield
     finally:
@@ -37,6 +51,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(lifespan=lifespan, openapi_url=None)
+app.include_router(router)
+assets = Path(__file__).resolve().parent.parent / "frontend" / "dist"
+if assets.is_dir():
+    app.mount("/admin", StaticFiles(directory=assets, html=True), name="admin")
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid_input(request: Request, exc: Exception) -> JSONResponse:
+    return JSONResponse({"detail": "invalid_input"}, status_code=422)
 
 
 @app.middleware("http")
@@ -44,10 +67,31 @@ async def handle_errors(
     request: Request, call_next: RequestResponseEndpoint
 ) -> Response:
     try:
-        return await call_next(request)
+        if request.url.path.startswith("/api/") and request.method == "POST":
+            length = request.headers.get("content-length", "")
+            if not length.isdecimal() or len(length) > 5 or int(length) > 8192:
+                return JSONResponse({"detail": "invalid_size"}, status_code=413)
+        result = await call_next(request)
+    except (ValueError, PermissionError, ConflictError, SQLAlchemyError) as error:
+        if isinstance(error, ConflictError):
+            result = JSONResponse({"detail": "stale"}, status_code=409)
+        elif isinstance(error, PermissionError):
+            result = JSONResponse({"detail": "forbidden"}, status_code=403)
+        elif isinstance(error, ValueError):
+            result = JSONResponse({"detail": "invalid_input"}, status_code=422)
+        else:
+            logger.error("database_unavailable")
+            result = JSONResponse({"detail": "unavailable"}, status_code=503)
     except Exception as exc:  # noqa: BLE001 - مرز ثبت امن خطا
         logger.error("request_failed type=%s", type(exc).__name__)
-        return JSONResponse({"status": "error"}, status_code=500)
+        result = JSONResponse({"status": "error"}, status_code=500)
+    result.headers["Cache-Control"] = "no-store"
+    result.headers["X-Content-Type-Options"] = "nosniff"
+    result.headers["Referrer-Policy"] = "no-referrer"
+    result.headers["Content-Security-Policy"] = (
+        "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'"
+    )
+    return result
 
 
 @app.get("/live")
@@ -58,7 +102,7 @@ async def live() -> dict[str, str]:
 async def check_database(engine: AsyncEngine) -> bool:
     async with engine.connect() as conn:
         return bool(
-            await conn.scalar(text("SELECT version_num FROM alembic_version")) == "0001"
+            await conn.scalar(text("SELECT version_num FROM alembic_version")) == "0003"
         )
 
 
