@@ -10,6 +10,7 @@ const descriptions = {
   'appearance.manage': { title: 'مدیریت ظاهر و منوها', hint: 'ویرایش پیام‌ها و دکمه‌ها در تلگرام', icon: Palette },
   'settings.view': { title: 'مشاهده تنظیمات', hint: 'دیدن تنظیمات فروشگاه در پنل وب', icon: Eye },
   'settings.edit': { title: 'ویرایش تنظیمات', hint: 'تغییر و بازنشانی تنظیمات فروشگاه', icon: Settings2 },
+  'identity.review': { title: 'بررسی احراز کامل', hint: 'مشاهده مدارک و ثبت نتیجه بررسی هویت', icon: ShieldCheck },
   'history.view': { title: 'مشاهده تاریخچه', hint: 'دیدن تغییرات ثبت‌شده در وب و تلگرام', icon: History },
 }
 const manager = props.state.manager

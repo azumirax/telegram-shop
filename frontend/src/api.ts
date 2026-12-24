@@ -25,7 +25,7 @@ export function errorMessage(error: unknown) {
   return 'ارتباط با سرور برقرار نشد. دوباره تلاش کنید.'
 }
 
-export async function request<T>(path: string, body?: object, csrf?: string, signal?: AbortSignal): Promise<T> {
+async function send(path: string, body?: object, csrf?: string, signal?: AbortSignal) {
   const timeout = AbortSignal.timeout(20_000)
   const response = await fetch('/api/' + path, {
     credentials: 'same-origin',
@@ -49,6 +49,16 @@ export async function request<T>(path: string, body?: object, csrf?: string, sig
     throw new ApiError(response.status, Number.isSafeInteger(seconds) && seconds > 0 ? seconds : 0,
       code, Number.isSafeInteger(data?.remaining) ? data.remaining : undefined)
   }
+  return response
+}
+
+export async function privateMedia(body: object, csrf: string, signal: AbortSignal) {
+  const response = await send('identity/media', body, csrf, signal)
+  return response.blob()
+}
+
+export async function request<T>(path: string, body?: object, csrf?: string, signal?: AbortSignal): Promise<T> {
+  const response = await send(path, body, csrf, signal)
   if (response.status === 204) return undefined as T
   return response.json()
 }

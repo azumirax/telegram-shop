@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, shallowRef } from 'vue'
-import { ArrowRight, BookOpen, Check, CircleX, Plus, Search } from '@lucide/vue'
+import { ArrowRight, BookOpen, Check, CircleX, FileCheck2, Plus, Search } from '@lucide/vue'
 import Confirmation from './Confirmation.vue'
 import ReasonField from './ReasonField.vue'
 import { ApiError, errorMessage, request } from './api'
@@ -13,7 +13,7 @@ const props = defineProps<{
 }>()
 const pending = defineModel<boolean>('pending', { required: true })
 const emit = defineEmits<{
-  unauthorized: []; close: [message?: string]; journal: [uid: number]; credit: [user: Customer]
+  unauthorized: []; close: [message?: string]; journal: [uid: number]; credit: [user: Customer]; identity: [uid: number]
 }>()
 const labels = { credit: 'شارژ دستی', profile: 'حساب کاربر', review: 'جزئیات واریز' }
 const modal = ref<InstanceType<typeof Confirmation>>()
@@ -137,6 +137,7 @@ async function submit() {
       <div class="actions">
         <button v-if="profile && customer.verified_at" class="btn" :disabled="pending" @click="emit('credit', customer)"><Plus />شارژ دستی</button>
         <button class="btn white" :disabled="pending" @click="emit('journal', customer.user_id)"><BookOpen />مشاهده دفترکل</button>
+        <button v-if="profile" class="btn white" :disabled="pending" @click="emit('identity', customer.user_id)"><FileCheck2 />صف بررسی احراز</button>
       </div>
     </section>
     <fieldset v-if="customer && !locked && (manual || canReview)"

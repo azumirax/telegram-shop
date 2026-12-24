@@ -1,8 +1,8 @@
-export const permissions = ['appearance.manage', 'settings.view', 'settings.edit', 'history.view'] as const
+export const permissions = ['appearance.manage', 'settings.view', 'settings.edit', 'history.view', 'identity.review'] as const
 export type Grant = typeof permissions[number]
 type Role = 'owner' | 'manager'
 type ActivitySection = 'appearance' | 'settings' | 'access'
-export type Section = ActivitySection | 'history' | 'finance' | 'customers'
+export type Section = ActivitySection | 'history' | 'finance' | 'customers' | 'identity'
 
 export interface MenuButton {
   title: string
@@ -55,6 +55,7 @@ export function availableSections(session: Session) {
   if (session.role === 'owner' && allowed.includes('access.manage')) sections.push('access')
   if (allowed.includes('history.view')) sections.push('history')
   if (session.role === 'owner') sections.push('finance', 'customers')
+  else if (allowed.includes('identity.review')) sections.push('identity')
   return sections
 }
 

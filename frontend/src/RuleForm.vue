@@ -1,14 +1,14 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, shallowRef } from 'vue'
-import { ArrowDown, ArrowUp, Check, CircleCheck, Plus, RefreshCw, Trash2 } from '@lucide/vue'
+import { ArrowDown, ArrowUp, Check, CircleCheck, Clock3, Plus, RefreshCw, Send, ShieldCheck, Trash2, X } from '@lucide/vue'
 import Confirmation from './Confirmation.vue'
 import ReasonField from './ReasonField.vue'
 import { ApiError, errorMessage, request } from './api'
-import { amount, diff, methodNames, money, operationError, rulesIssue, startTime, uncertain,
+import { amount, diff, methodNames, money, operationError, periods, rulesIssue, startTime, uncertain,
   type Policy, type Rules } from './business'
 import { digits, validReason } from './model'
 
-const props = defineProps<{ tab: 'auth' | 'channels' | 'methods'; csrf: string }>()
+const props = defineProps<{ tab: 'auth' | 'channels' | 'methods' | 'kyc'; csrf: string; botUrl: string }>()
 const pending = defineModel<boolean>('pending', { required: true })
 const emit = defineEmits<{ unauthorized: [] }>()
 const modal = ref<InstanceType<typeof Confirmation>>()
@@ -93,7 +93,49 @@ async function save() {
   <template v-else-if="form && previous">
     <div v-if="saved && !dirty" class="success mb-4" role="status"><CircleCheck />تغییرات ذخیره شد.</div>
     <form class="rules" @submit.prevent="ready && modal?.show()">
-      <fieldset :disabled="pending || stale" class="panel grid gap-5">
+      <template v-if="tab === 'kyc'">
+        <template v-if="form.kyc">
+          <fieldset class="grid gap-5 min-w-0" :disabled="pending || stale">
+            <section class="panel">
+              <div class="split border-b border-line pb-4 mb-4"><h2>مهلت نگهداری</h2><Clock3 /></div>
+              <div class="pair">
+                <label v-for="(label, key) in periods" :key="key">{{ label }}
+                  <input v-model.number="form.kyc[key]" type="number" min="1" :max="key.endsWith('_hours') ? 168 : 30"
+                    required class="field" />
+                </label>
+              </div>
+            </section>
+            <section class="panel">
+              <div class="split flex-wrap border-b border-line pb-4 mb-4">
+                <h2>معیارهای تطبیق</h2>
+                <button type="button" class="btn white" :disabled="form.kyc.checks.length >= 8"
+                  @click="form.kyc.checks.push('')"><Plus />افزودن معیار</button>
+              </div>
+              <div v-for="(_, i) in form.kyc.checks" :key="i" class="flex items-center gap-2 mb-3">
+                <textarea v-model="form.kyc.checks[i]" rows="2" class="field" required
+                  :aria-label="'معیار ' + digits(i + 1)"></textarea>
+                <button type="button" :aria-label="'حذف معیار ' + digits(i + 1)" class="p-2 text-brand disabled:opacity-30"
+                  :disabled="form.kyc.checks.length === 1" @click="form.kyc.checks.splice(i, 1)"><X /></button>
+              </div>
+            </section>
+          </fieldset>
+          <fieldset :disabled="pending || stale" class="panel">
+            <div class="split border-b border-line pb-4 mb-4"><h2>ثبت تغییرات</h2><ShieldCheck /></div>
+            <p>مهلت و شرایط پرونده‌های قبلی حفظ می‌شوند.</p>
+            <ReasonField v-model="reason" />
+            <p v-if="issue" class="invalid mt-4" role="alert">{{ issue }}</p>
+            <div class="actions">
+              <button type="submit" class="btn" :disabled="!ready"><Check />مرور و ذخیره</button>
+              <button type="button" class="btn white" @click="reset(previous)">انصراف</button>
+            </div>
+            <a v-if="botUrl" class="btn white mt-4" :href="botUrl" target="_blank" rel="noopener noreferrer">
+              <Send />ویرایش پیام‌ها در ربات
+            </a>
+          </fieldset>
+        </template>
+        <p v-else class="warning" role="alert">تنظیمات احراز کامل در دسترس نیست.</p>
+      </template>
+      <fieldset v-else :disabled="pending || stale" class="panel grid gap-5">
         <template v-if="tab === 'channels'">
           <div class="split"><h2>کانال‌های اجباری</h2><span class="pill">{{ digits(active.length) }} فعال</span></div>
           <div v-for="(channel, i) in form.channels" :key="i" class="grid gap-3 border-t border-line pt-4">
@@ -153,7 +195,7 @@ async function save() {
           </div>
         </div>
       </fieldset>
-      <section class="panel">
+      <section v-if="tab !== 'kyc'" class="panel">
         <template v-if="tab === 'channels'">
           <h2>نمایش در ربات</h2>
           <div v-if="active.length" class="sample mt-4">

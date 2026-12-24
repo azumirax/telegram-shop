@@ -2,9 +2,9 @@ import { ref, shallowRef, watch } from 'vue'
 import { ApiError, errorMessage, request } from './api'
 import type { Page } from './business'
 
-export function useListing<T>(endpoint: () => string, unauthorized: () => void, size = 10) {
+export function useListing<T, Extra = unknown>(endpoint: () => string, unauthorized: () => void, size = 10) {
   const page = ref(1)
-  const data = shallowRef<Page<T>>()
+  const data = shallowRef<Page<T> & Extra>()
   const loading = ref(false)
   const failure = ref('')
   const retry = ref(0)
@@ -16,7 +16,7 @@ export function useListing<T>(endpoint: () => string, unauthorized: () => void, 
     loading.value = true
     failure.value = ''
     try {
-      const result = await request<Page<T>>(path + '&page=' + current + '&size=' + size,
+      const result = await request<Page<T> & Extra>(path + '&page=' + current + '&size=' + size,
         undefined, undefined, controller.signal)
       if (controller.signal.aborted) return
       if (current > 1 && !result.items.length) page.value = 1

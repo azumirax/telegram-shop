@@ -4,13 +4,13 @@ import { ArrowRight, ChevronLeft, CircleCheck, Clock3, FileClock, Plus, RefreshC
 import FinanceAction from './FinanceAction.vue'
 import Pager from './Pager.vue'
 import { latin, level, methodNames, stamp, stateNames, validQuery, validUser, type Customer,
-  type Deposit, type Journal, type Reconciliation } from './business'
+  type Deposit, type FinancialSummary, type Journal, type Reconciliation } from './business'
 import { digits } from './model'
 import { useListing } from './useListing'
 
 const props = defineProps<{ section: 'customers' | 'finance'; csrf: string }>()
 const pending = defineModel<boolean>('pending', { required: true })
-const emit = defineEmits<{ unauthorized: [] }>()
+const emit = defineEmits<{ unauthorized: []; identity: [uid: number] }>()
 const tabs = { deposits: 'واریزها', journal: 'دفترکل', reconciliation: 'تطبیق موجودی' }
 type Tab = keyof typeof tabs | 'customers'
 type Row = Deposit | Customer | Journal | Reconciliation
@@ -29,7 +29,7 @@ const returnTo = shallowRef<Detail>()
 const stateFilter = ref(''), query = ref(''), filter = ref(''), success = ref('')
 const permitsId = computed(() => tab.value === 'deposits' || tab.value === 'journal')
 const valid = computed(() => !query.value.trim() || (permitsId.value ? validQuery(query.value) : validUser(query.value)))
-const { loading, failure, data, page, retry, size } = useListing<Row>(() => {
+const { loading, failure, data, page, retry, size } = useListing<Row, FinancialSummary>(() => {
   const params = new URLSearchParams({ q: filter.value })
   if (tab.value === 'deposits' && stateFilter.value) params.set('state', stateFilter.value)
   return tab.value + '?' + params
@@ -72,7 +72,7 @@ function close(msg = '') {
 <template>
   <FinanceAction v-if="detail" :key="detail.mode" v-bind="detail" :csrf="csrf" v-model:pending="pending"
     @close="close" @unauthorized="emit('unauthorized')" @credit="open({ mode: 'credit', user: $event })"
-    @journal="showJournal" />
+    @journal="showJournal" @identity="emit('identity', $event)" />
   <template v-else>
     <div v-if="success" class="success mb-5" role="status"><CircleCheck /><div>{{ success }}</div></div>
     <header class="split mb-5 flex-wrap">
@@ -84,6 +84,7 @@ function close(msg = '') {
       <button v-else-if="users && tab !== 'customers'" class="btn white" @click="select('customers')"><ArrowRight />بازگشت به کاربران</button>
       <button v-else-if="tab === 'deposits'" class="btn" :disabled="pending" @click="open({ mode: 'credit' })"><Plus />شارژ دستی</button>
     </header>
+    <slot v-if="users && tab === 'customers'" />
     <div v-if="!users" class="subnav">
       <button v-for="(label, key) in tabs" :key="key" :aria-current="tab === key ? 'page' : undefined"
         @click="select(key)">{{ label }}</button>
@@ -171,10 +172,6 @@ function close(msg = '') {
 </template>
 
 <style scoped>
-.stats { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 15px; margin-bottom: 20px; }
-.stats .panel { display: flex; align-items: center; gap: 13px; padding: 18px; font-size: 13px; color: var(--color-muted); }
-.stats small { display: block; font-weight: 550; }
-.stats strong { font-size: 23px; color: var(--color-ink); }
 .entry { display: grid; grid-template-columns: minmax(0,1.5fr) 1fr 1.15fr 1.1fr 100px; gap: 12px; align-items: center;
   font-size: 14px; padding: 14px 12px; border-bottom: 1px solid var(--color-line); }
 .entry > * { min-width: 0; }
@@ -187,16 +184,11 @@ function close(msg = '') {
 .rejected { background: #ffebe7; color: #a63427; }
 @media(max-width: 1150px) {
   .entry { gap: 7px; grid-template-columns: minmax(0,1fr) .8fr 1fr 1fr 88px; padding-inline: 5px; }
-  .stats .icon { display: none; }
 }
 @media(max-width: 820px), (min-width: 971px) and (max-width: 1050px) {
   .entry { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 12px; }
   .headings { display: none; }
   .entry div:not(:first-child) small { display: block; font-size: 12px; color: var(--color-muted); }
   .entry .btn { justify-self: start; }
-  .stats { gap: 7px; margin-bottom: 14px; }
-  .stats .panel { padding: 9px; font-size: 11px; }
-  .stats strong { font-size: 17px; }
-  .stats small { font-size: 11px; }
 }
 </style>

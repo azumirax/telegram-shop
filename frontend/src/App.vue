@@ -6,6 +6,7 @@ import Login from './Login.vue'
 import Appearance from './Appearance.vue'
 import SettingsPanel from './SettingsPanel.vue'
 import Finance from './Finance.vue'
+import Customers from './Customers.vue'
 import Access from './Access.vue'
 import Activity from './Activity.vue'
 import { roleNames, shopTitle, today, type Section } from './model'
@@ -21,6 +22,7 @@ const destinations = computed(() => {
 })
 const menu = {
   finance: { label: 'امور مالی', short: 'مالی', icon: Wallet },
+  identity: { label: 'احراز کامل', short: 'احراز', icon: ShieldCheck },
   customers: { label: 'کاربران', short: 'کاربران', icon: Users },
   appearance: { label: 'ظاهر و منوها', short: 'ظاهر', icon: PanelsTopLeft },
   settings: { label: 'تنظیمات فروشگاه', short: 'تنظیمات', icon: Settings },
@@ -97,7 +99,9 @@ async function navigate(target: Section) {
         <Appearance v-if="section === 'appearance' && state.appearance" :data="state.appearance"
           :shop-name="state.shop_name" :bot-url="state.bot_url" />
         <Activity v-else-if="section === 'history'" @unauthorized="refresh(section)" />
-        <Finance v-else-if="section === 'finance' || section === 'customers'" :section="section"
+        <Customers v-else-if="section === 'customers' || section === 'identity'" :state="state"
+          v-model:pending="pending" @unauthorized="refresh(section)" />
+        <Finance v-else-if="section === 'finance'" :section="section"
           :csrf="state.csrf" v-model:pending="pending" @unauthorized="refresh(section)" />
         <SettingsPanel v-else-if="section === 'settings'" :state="state" :saved="saved"
           v-model:pending="pending" @save="save" @unauthorized="refresh(section)" @history="navigate('history')" />

@@ -1,4 +1,4 @@
-import { date, time, validText } from './model'
+import { date, digits, time, validText } from './model'
 import { ApiError, errorMessage } from './api'
 
 export const methodNames = { card: 'کارت به کارت', gateway: 'درگاه بزن به کارت', manual: 'شارژ دستی' }
@@ -43,12 +43,40 @@ export interface Reconciliation {
   settled_total: number
   matches: boolean
 }
-export interface Page<T> {
-  items: T[]; total: number
+export interface Page<T> { items: T[]; total: number }
+export interface FinancialSummary {
   summary?: { review: number; unknown: number; credited_today: number }
 }
 
+export interface KycPolicy {
+  draft_hours: number
+  pending_days: number
+  correction_days: number
+  rejected_days: number
+  approved_hours: number
+  checks: string[]
+}
+export const periods = {
+  draft_hours: 'پیش‌نویس از آخرین تغییر · ساعت', pending_days: 'انتظار بررسی · روز',
+  correction_days: 'فرصت اصلاح · روز', rejected_days: 'حذف بعد از رد · روز',
+  approved_hours: 'حذف بعد از تایید · ساعت',
+}
+export function kycIssue(kyc: KycPolicy) {
+  for (const key of Object.keys(periods) as (keyof typeof periods)[]) {
+    const n = kyc[key]
+    if (!Number.isInteger(n) || n < 1 || n > (key.endsWith('_hours') ? 168 : 30))
+      return 'ساعت را بین ۱ تا ۱۶۸ و روز را بین ۱ تا ۳۰ وارد کنید.'
+  }
+  const texts = kyc.checks
+  if (!texts.length || texts.length > 8 || new Set(texts).size !== texts.length)
+    return 'بین ۱ تا ۸ معیار متفاوت بنویسید.'
+  if (texts.some(t => !validText(t) || t.trim() !== t || /[\u2028\u2029]/.test(t) || [...t].length > 160))
+    return 'هر معیار باید در یک خط و بدون فاصله در ابتدا و انتها، بین ۱ تا ۱۶۰ نویسه باشد.'
+  return ''
+}
+
 export interface Rules {
+  kyc?: KycPolicy
   channels: { title: string; url: string; chat_id: number; active: boolean }[]
   support: string | null
   sms: {
@@ -106,6 +134,10 @@ export const startTime = (minutes: number) => [Math.floor(minutes / 60), minutes
   .map(part => String(part).padStart(2, '0')).join(':')
 const telegram = /^https:\/\/t\.me\/(?:[A-Za-z][A-Za-z0-9_]{4,31}|\+[A-Za-z0-9_-]{8,100})$/
 export function rulesIssue(r: Rules): string {
+  if (r.kyc) {
+    const issue = kycIssue(r.kyc)
+    if (issue) return issue
+  }
   if (r.channels.some(c => !Number.isSafeInteger(c.chat_id) || c.chat_id >= 0 || c.chat_id <= -(2 ** 52)
     || !validText(c.title) || !telegram.test(c.url))) return 'عنوان، شناسه عددی منفی و لینک عضویت معتبر وارد کنید.'
   if (new Set(r.channels.map(c => c.chat_id)).size !== r.channels.length) return 'شناسه کانال تکراری است.'
@@ -120,7 +152,14 @@ export function rulesIssue(r: Rules): string {
 
 export function summarize(r: Audited | Rules): Record<string, string> {
   const yn = (on: boolean) => on ? 'فعال' : 'غیرفعال'
+  const verification: Record<string, string> = {}
+  if (r.kyc) {
+    for (const key of Object.keys(periods) as (keyof typeof periods)[])
+      verification[periods[key]] = digits(r.kyc[key])
+    r.kyc.checks.forEach((text, i) => { verification['معیار ' + digits(i + 1)] = text })
+  }
   return {
+    ...verification,
     'کانال‌ها': r.channels.map(c => c.title + ' · ' + yn(c.active)).join('، ') || 'بدون کانال',
     'تایید شماره': money(r.phone_limit), 'احراز کامل': money(r.full_limit),
     'شروع روز': startTime(r.day_start_minutes),
@@ -135,5 +174,6 @@ export function summarize(r: Audited | Rules): Record<string, string> {
 }
 export function diff(old: Audited | Rules, next: Audited | Rules) {
   const before = summarize(old), after = summarize(next)
-  return Object.keys(after).filter(k => before[k] !== after[k]).map(k => ({ name: k, before: before[k], after: after[k] }))
+  return Object.keys({ ...before, ...after }).filter(k => before[k] !== after[k])
+    .map(k => ({ name: k, before: before[k] ?? 'نداشت', after: after[k] ?? 'حذف شد' }))
 }

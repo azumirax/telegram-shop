@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { amount, validTransfer, validQuery, validUser, latin, operationError } from '../src/business'
+import { validCaseQuery, validDecisionReason } from '../src/identity'
+import { kycIssue, amount, validTransfer, validQuery, validUser, latin, operationError } from '../src/business'
 import { ApiError, errorMessage } from '../src/api'
 import { availableSections, botLink, lengthOf, menuRows, sampleMessage, time,
   toggleGrant, validName, validReason } from '../src/model'
@@ -80,5 +81,34 @@ describe('financial inputs', () => {
     for (const failure of [new TypeError(), new ApiError(503), new ApiError(408)])
       expect(operationError(failure)).toContain('نتیجه مشخص نیست')
     expect(operationError(new ApiError(422, 0, 'limit_exceeded', 250000))).toContain('۲۵۰٬۰۰۰')
+  })
+})
+
+describe('identity verification', () => {
+  it('grants reviewers only the case queue, withholding owner reports and settings', () => {
+    const reviewer = owner()
+    reviewer.role = 'manager'
+    reviewer.permissions = ['identity.review']
+    expect(availableSections(reviewer)).toEqual(['identity'])
+    expect(toggleGrant(['identity.review'], 'identity.review')).toEqual([])
+    reviewer.permissions = ['settings.view']
+    expect(availableSections(reviewer)).not.toContain('identity')
+  })
+  it('accepts a user ID or case key, without collecting phone numbers or links as reasons', () => {
+    expect(validCaseQuery('K-۱۲۳')).toBe(true)
+    expect(validCaseQuery('۱۲۳')).toBe(true)
+    expect(validCaseQuery('K--12')).toBe(false)
+    expect(validDecisionReason('عکس واضح نیست')).toBe(true)
+    expect(validDecisionReason('۱.۲.۳.۴.۵')).toBe(false)
+    expect(validDecisionReason('۱۱۱۱ ۲۲۲۲ ۳۳۳۳ ۴۴۴۴')).toBe(false)
+    expect(validDecisionReason('https://example.test/')).toBe(false)
+  })
+  it('accepts only distinct single-line checks and bounded retention periods', () => {
+    const policy = { checks: ['الف', 'ب'], draft_hours: 1, approved_hours: 168, pending_days: 1, correction_days: 30, rejected_days: 7 }
+    expect(kycIssue(policy)).toBe('')
+    for (const checks of [[], ['الف', 'الف'], [' الف'], ['الف\nب'], ['الف '], ['آ'.repeat(161)], Array.from({length: 9}, (_, i) => String(i))])
+      expect(kycIssue({ ...policy, checks })).not.toBe('')
+    for (const change of [{draft_hours: 0}, {approved_hours: 169}, {pending_days: 0}, {rejected_days: 31}, {correction_days: 2.5}])
+      expect(kycIssue({ ...policy, ...change })).not.toBe('')
   })
 })
