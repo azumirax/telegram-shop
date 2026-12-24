@@ -29,7 +29,7 @@ uv sync --locked
 uv run --locked ruff format --check app migrations tests
 uv run --locked ruff check app migrations tests
 uv run --locked mypy app migrations tests
-uv run --locked python -m pytest -q tests/test_health.py
+uv run --locked python -m pytest -q tests --ignore=tests/test_compose.py
 ```
 
 ## برگشت
