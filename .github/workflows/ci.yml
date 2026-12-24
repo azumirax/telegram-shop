@@ -36,6 +36,8 @@ jobs:
       - run: |
           sh scripts/configure.sh test
           .venv/bin/python -m scripts.ci_panel >> .env
+          # Regression: staging checkouts can have a restrictive umask.
+          chmod 600 app/main.py app/bot/views.py migrations/versions/0003_menu_defaults.py
           docker compose up --build --wait --wait-timeout 100
           SHOP_COMPOSE_TEST=1 .venv/bin/python -m pytest -q tests/test_compose.py
           mkdir -p frontend/dist

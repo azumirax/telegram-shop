@@ -16,5 +16,7 @@ COPY alembic.ini .
 COPY --from=panel /panel/dist frontend/dist
 COPY app app
 COPY migrations migrations
+# A private checkout may have mode 0600. Keep runtime code root-owned.
+RUN chmod -R a+rX app migrations frontend/dist && chmod a+r alembic.ini
 USER 10001:10001
 CMD ["uvicorn","app.main:app","--host","0.0.0.0","--no-access-log","--no-proxy-headers"]
