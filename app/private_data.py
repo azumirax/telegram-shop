@@ -21,16 +21,24 @@ class PrivateData:
         self._cipher = AESGCM(bytes.fromhex(key.get_secret_value()))
 
     def encrypt(self, plaintext: str, *, purpose: str, user_id: int) -> bytes:
+        return self.encrypt_bytes(plaintext.encode(), purpose=purpose, user_id=user_id)
+
+    def encrypt_bytes(self, plaintext: bytes, *, purpose: str, user_id: int) -> bytes:
         nonce = secrets.token_bytes(12)
         return nonce + self._cipher.encrypt(
-            nonce, plaintext.encode(), _context(purpose, user_id)
+            nonce, plaintext, _context(purpose, user_id)
         )
 
     def decrypt(self, ciphertext: bytes, *, purpose: str, user_id: int) -> str:
+        raw = self.decrypt_bytes(ciphertext, purpose=purpose, user_id=user_id)
+        try:
+            return raw.decode()
+        except UnicodeDecodeError:
+            raise ValueError("Invalid encrypted data") from None
+
+    def decrypt_bytes(self, ciphertext: bytes, *, purpose: str, user_id: int) -> bytes:
         context = _context(purpose, user_id)
         try:
-            return self._cipher.decrypt(
-                ciphertext[:12], ciphertext[12:], context
-            ).decode()
+            return self._cipher.decrypt(ciphertext[:12], ciphertext[12:], context)
         except (InvalidTag, ValueError):
             raise ValueError("Invalid encrypted data") from None
