@@ -1,15 +1,22 @@
 import os
+import secrets
 import subprocess
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
 
 import pytest
 
 pytestmark = pytest.mark.skipif(os.getenv("SHOP_COMPOSE_TEST") != "1", reason="CI only")
 
 
-def execute(service: str, *args: str) -> str:
+def execute(service: str, *args: str, script: str | None = None) -> str:
     return subprocess.check_output(
-        ["docker", "compose", "exec", "-T", service, *args], text=True, timeout=30
+        ["docker", "compose", "exec", "-T", service, *args],
+        input=script,
+        text=True,
+        timeout=30,
     ).strip()
 
 
@@ -26,24 +33,76 @@ def status(path: str) -> str:
     )
 
 
-def test_stack() -> None:
+@pytest.fixture(autouse=True)
+def isolated_stack() -> None:
     assert execute("api", "printenv", "SHOP_ENVIRONMENT") == "test"
     assert status("ready") == "200"
+
+
+def wait_ready() -> None:
+    for _ in range(15):
+        try:
+            if status("ready") == "200":
+                return
+        except subprocess.CalledProcessError:
+            pass  # ممکن است پردازهٔ API هنوز در حال راه‌اندازی باشد.
+        time.sleep(1)
+    pytest.fail("API did not recover")
+
+
+@contextmanager
+def downgraded(revision: str) -> Iterator[None]:
+    execute("api", "alembic", "downgrade", revision)
+    try:
+        assert status("ready") == "503"
+        yield
+    finally:
+        execute("api", "alembic", "upgrade", "head")
+    assert status("ready") == "200"
+
+
+def test_stack() -> None:
     assert sql("SELECT rolsuper FROM pg_roles WHERE rolname='shop'") == "f"
     sql("CREATE TABLE public.fixture AS SELECT 42 AS value")
-    execute("api", "alembic", "downgrade", "base")
-    assert sql("SELECT to_regnamespace('shop') IS NULL") == "t"
-    assert status("ready") == "503"
-    execute("api", "alembic", "upgrade", "head")
-    assert sql("SELECT to_regnamespace('shop') IS NOT NULL") == "t"
-    assert sql("SELECT value FROM public.fixture") == "42"
-    assert status("ready") == "200"
+    try:
+        with downgraded("base"):
+            assert sql("SELECT to_regnamespace('shop') IS NULL") == "t"
+        assert sql("SELECT to_regnamespace('shop') IS NOT NULL") == "t"
+        assert sql("SELECT value FROM public.fixture") == "42"
+    finally:
+        sql("DROP TABLE IF EXISTS public.fixture")
     subprocess.run(["docker", "compose", "stop", "redis"], check=True)
-    assert status("live") == "200"
-    assert status("ready") == "503"
-    subprocess.run(["docker", "compose", "start", "redis"], check=True)
-    for _ in range(10):
-        if status("ready") == "200":
-            return
-        time.sleep(1)
-    pytest.fail("Redis recovery")
+    try:
+        assert status("live") == "200"
+        assert status("ready") == "503"
+    finally:
+        subprocess.run(["docker", "compose", "start", "redis"], check=True)
+        wait_ready()
+
+
+def saved_state(schema: str) -> str:
+    return sql(
+        "SELECT to_jsonb(s), "
+        f"(SELECT jsonb_agg(a ORDER BY revision) FROM {schema}.activity a) "
+        f"FROM {schema}.settings s"
+    )
+
+
+def test_panel() -> None:
+    assert status("admin/") == "200"
+    script = Path(__file__).with_name("panel_probe.py").read_text(encoding="utf-8")
+    tag = secrets.token_hex(6)
+    execute("api", "python", "-", "exercise", tag, script=script)
+    before = saved_state("shop")
+    assert tag in before
+    subprocess.run(["docker", "compose", "restart", "api"], check=True, timeout=45)
+    wait_ready()
+    execute("api", "python", "-", "verify", tag, script=script)
+    assert saved_state("shop") == before
+    with downgraded("0001"):
+        assert sql("SELECT version_num FROM alembic_version") == "0001"
+        assert sql("SELECT to_regclass('shop.settings') IS NULL") == "t"
+        assert saved_state("phase2_saved") == before
+    assert sql("SELECT version_num FROM alembic_version") == "0002"
+    assert sql("SELECT to_regnamespace('phase2_saved') IS NULL") == "t"
+    assert saved_state("shop") == before

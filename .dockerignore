@@ -1,6 +1,17 @@
 *
 !app/
 !app/*.py
+!app/bot/
+!app/bot/*.py
+!frontend/
+!frontend/package*.json
+!frontend/index.html
+!frontend/vite.config.ts
+!frontend/tsconfig.json
+!frontend/src/
+!frontend/src/**
+!frontend/public/
+!frontend/public/**
 !migrations/
 !migrations/*.py
 !migrations/versions/
