@@ -3,8 +3,14 @@ name = "telegram-shop"
 version = "0.1.0"
 requires-python = "==3.12.*"
 dependencies = [
-  "fastapi<1", "uvicorn<1", "pydantic-settings<3",
-  "sqlalchemy[asyncio]>=2,<3", "asyncpg<1", "alembic<2", "redis>=6,<9",
+  "fastapi<1",
+  "uvicorn<1",
+  "pydantic-settings<3",
+  "sqlalchemy[asyncio]>=2,<3",
+  "asyncpg<1",
+  "alembic<2",
+  "redis>=6,<9",
+  "aiogram>=3.26,<4",
 ]
 
 [dependency-groups]
