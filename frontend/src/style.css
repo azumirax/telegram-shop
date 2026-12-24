@@ -1,0 +1,111 @@
+@import "tailwindcss";
+@theme {
+  --font-sans: "Vazirmatn Variable", sans-serif;
+  --color-deep: #084c46;
+  --color-brand: #075e56;
+  --color-ink: #1c302e;
+  --color-muted: #60726e;
+  --color-line: #dfe7e4;
+  --color-mint: #e2f4ed;
+  --color-pale: #f2faf7;
+}
+@layer base {
+  body { @apply bg-[#f6f8f7] text-ink font-sans; font-size: 15px; font-weight: 450; line-height: 1.65; overflow-wrap: anywhere; }
+  button:not(:disabled), select { cursor: pointer; }
+  button, a, input, select, textarea { outline-offset: 4px; outline-color: var(--color-brand); }
+  svg { @apply size-5 shrink-0; stroke-width: 1.8; }
+  h1 { font-size: 29px; font-weight: 810; line-height: 1.55; }
+  h2 { font-size: 18px; font-weight: 780; }
+  h3, label, legend { font-size: 15px; font-weight: 690; }
+  p { @apply text-muted; line-height: 1.85; }
+  small { font-size: 13px; }
+  dialog { margin: auto; }
+  @media(max-width: 760px) {
+    body { font-size: 14px; }
+    h1 { font-size: 23px; }
+    h2 { font-size: 16px; }
+    h3, label { font-size: 14px; }
+    small { font-size: 12px; }
+  }
+}
+@layer components {
+  .btn { @apply flex items-center justify-center gap-2 min-h-11 px-5 bg-brand text-white border border-transparent rounded-[10px] text-[14.5px] font-semibold transition-colors; }
+  .btn svg { @apply size-[18px]; }
+  .btn:not(:disabled):hover { @apply bg-deep; }
+  .btn.white { @apply bg-white border-[#d4dfdb] text-[#294844]; }
+  .btn.white:not(:disabled):hover { @apply bg-pale; }
+  .btn:disabled { @apply bg-[#e3e9e8] text-[#536964]; }
+  .panel { @apply bg-white border border-line rounded-[18px] p-6 min-w-0; box-shadow: 0 2px 3px #173f3504, 0 5px 16px #2d433d04; }
+  .actions { @apply flex flex-wrap gap-2.5 mt-5; }
+  .pill { @apply inline-flex items-center gap-1.5 text-brand bg-mint rounded-full py-1 px-3 text-[13px] font-semibold whitespace-nowrap; }
+  .pill.neutral { @apply bg-[#eff3f1] text-muted; }
+  .pill svg { @apply size-4; }
+  .icon { @apply grid place-items-center size-[42px] shrink-0 rounded-xl bg-[#f1f5f3] text-[#47665f]; }
+  .icon.peach { @apply bg-[#ffecda] text-[#ae5b26] size-12; }
+  .avatar { @apply grid place-items-center size-[42px] shrink-0 rounded-full text-xl bg-[#d7eeea] text-deep font-extrabold; }
+  .avatar.manager { @apply bg-[#ffdfc2] text-[#8a4216]; }
+  .field { @apply bg-white w-full border border-[#cad8d4] rounded-[10px] px-3.5 py-2 min-h-11 min-w-0; }
+  .field:focus-visible { @apply outline-none border-brand ring-3 ring-[#028c751a]; }
+  .field[aria-invalid="true"] { @apply border-[#bd482f] ring-3 ring-[#c14e2412]; }
+  .invalid { @apply text-[#ad3825] text-[13px] font-medium; }
+  .warning { @apply text-[#96401d] bg-[#fff0e6] p-3 rounded-xl; }
+  .success { @apply flex items-center gap-3 p-3 bg-mint text-brand rounded-xl; }
+  .lead { @apply flex justify-between items-center gap-4 mb-6; }
+  .lead p { @apply mt-0.5; }
+  .lead .btn { @apply shrink-0; }
+  .split { @apply flex items-center justify-between gap-2; }
+  .hint { @apply text-muted text-[13px]; }
+  .layout { display: grid; grid-template-columns: 244px minmax(0, 1fr); --gutter: clamp(22px,3.4vw,54px); }
+  aside { @apply bg-deep text-white flex flex-col sticky top-0 px-[19px]; height: 100dvh; overflow-y: auto; }
+  .brand { @apply border-b border-white/15 px-1.5 py-7; }
+  .brand img { @apply rounded-[15px] border border-white/15 shrink-0; }
+  .brand small, .profile small { @apply text-[#d4eae4] block; }
+  .nav-label { @apply mt-7 mb-2 mx-3.5 text-[#9ec9c1] text-xs font-semibold; }
+  nav button { @apply flex items-center gap-3 w-full min-h-[49px] px-4 mb-1.5 rounded-xl font-medium text-[#e4f1ef] hover:bg-white/10; }
+  nav button[aria-current] { @apply bg-[#ddf5eb] text-deep font-bold; }
+  nav button small { display: none; }
+  aside button { outline-color: white; }
+  .illustration { flex: 0 1 220px; margin: auto -19px 0; background: url(./assets/flight.svg) center bottom / cover no-repeat; mask-image: linear-gradient(transparent, #000 22%, #000 75%, transparent); }
+  .profile { @apply py-5 border-t border-white/15 px-1.5 gap-3; }
+  .profile button { @apply text-[13.5px] shrink-0 min-h-10; }
+  .profile svg { @apply size-[18px] -scale-x-100; }
+  .topbar { @apply flex h-[67px] border-b border-line bg-white text-muted text-[13.5px]; padding-inline: var(--gutter); }
+  .topbar svg { @apply size-[17px]; }
+  .work { padding: 31px var(--gutter) 42px; max-width: 1350px; margin-inline: auto; }
+  @media(max-width: 1150px) {
+    .layout { grid-template-columns: 215px minmax(0,1fr); --gutter: 24px; }
+    .brand img { width: 42px; }
+    .brand h2 { font-size: 16px; }
+    nav button { @apply px-2.5; }
+  }
+  @media(max-width: 970px) {
+    .layout { display: block; }
+    aside { @apply sticky z-10 flex-row items-center justify-between gap-3 px-4 py-2 h-auto min-h-[65px] overflow-visible; }
+    .brand, .profile { @apply p-0 border-none; }
+    .brand { @apply gap-2; }
+    .brand img { @apply w-9 rounded-[11px]; }
+    .brand small, .profile .avatar, .illustration, .topbar, .nav-label, nav button span { display: none; }
+    .profile-name { @apply flex items-center gap-1 flex-wrap; }
+    .profile button { @apply pr-2 border-r border-white/30; }
+    nav { @apply fixed flex bottom-0 inset-x-0 z-10 bg-white border-t border-line items-stretch justify-around py-2 px-3; padding-bottom: max(9px, env(safe-area-inset-bottom)); }
+    nav button { @apply flex-col flex-1 gap-1 px-0 py-1 mb-0 justify-center text-muted; outline-color: var(--color-brand); }
+    nav button small { display: block; }
+    .work { padding: 20px 17px calc(96px + env(safe-area-inset-bottom)); }
+  }
+  @media(max-width: 760px) {
+    .lead { @apply mb-4; }
+    .lead p { @apply text-[13px]; }
+    .lead .btn { display: none; }
+    .panel { @apply p-4 rounded-[15px]; }
+    .btn { @apply px-3 text-sm; }
+    .actions .btn { @apply flex-auto; }
+    .hint { @apply text-xs; }
+    .icon { @apply size-9; }
+    .pill { @apply text-xs px-2.5; }
+    .profile { @apply text-sm; }
+  }
+  @media(max-width: 370px) {
+    .profile-name small, .profile button svg { display: none; }
+    .work { padding-inline: 12px; }
+  }
+}
