@@ -14,10 +14,12 @@ _GRANT_LABELS = {
     Permission.MANAGE_APPEARANCE: "مدیریت ظاهر و منوها",
     Permission.VIEW_SETTINGS: "مشاهده تنظیمات",
     Permission.EDIT_SETTINGS: "ویرایش تنظیمات",
+    Permission.REVIEW_IDENTITY: "بررسی احراز کامل",
     Permission.VIEW_HISTORY: "مشاهده تاریخچه",
 }
 _COLORS = {"primary": "آبی", "success": "سبز", "danger": "قرمز", "default": "پیش‌فرض"}
 _GROUPS = {
+    "kyc": "احراز کامل",
     "identity": "عضویت و حساب",
     "payments": "افزایش موجودی",
     "main": "مشتری",

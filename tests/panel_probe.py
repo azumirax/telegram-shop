@@ -95,6 +95,7 @@ def exercise(settings: Settings, tag: str) -> None:
     owner, manager = Browser(), Browser()
     owner.call("session", expected=401)
     owner.call("customers", expected=401)
+    owner.call("identity", expected=401)
     initial = owner.login("owner", "syntheticOwnerTest")
     assert initial["role"] == "owner" and initial["manager"]["grants"] == []
     limited = manager.login("manager", "syntheticManagerTest")
@@ -120,6 +121,13 @@ def exercise(settings: Settings, tag: str) -> None:
     ):
         manager.call(path, expected=403)
         assert owner.call(path)
+    manager.call("identity", expected=403)
+    assert not owner.call("identity")["items"]
+    sample = {"id": 1, "revision": 1, "kind": "card"}
+    owner.call("identity/media", {**sample, "kind": "pan"}, 422)
+    owner.csrf = manager.csrf
+    owner.call("identity/media", sample, 403)
+    owner.csrf = initial["csrf"]
     rules = owner.call("rules")
     assert rules["rules"]["phone_limit"] == 650_000
     assert rules["rules"]["full_limit"] == 10_000_000

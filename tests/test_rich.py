@@ -125,3 +125,40 @@ def test_contact_replaces_keyboard_with_request_and_configured_cancel() -> None:
     assert request.text == "📱 ارسال شماره من"
     assert cancel.text == "لغو" and not cancel.request_contact
     bot.edit_message_text.assert_not_awaited()
+
+
+def test_private_decisions_and_pledge_support_premium_emoji_and_redaction() -> None:
+    from app.access import AccessPolicy
+    from app.appearance import Message
+    from app.bot.verification import Book, decision_view
+    from app.rules import Rules
+    from app.shop import Snapshot
+
+    app = Appearance()
+    snap = Snapshot(1, AccessPolicy(1, None), "هما", app, "مالک", "مدیر")
+    rules = Rules(full_limit=950000)
+    app.messages["kyc_pledge_text"] = Message(
+        html='<tg-emoji emoji-id="999">⭐</tg-emoji> تعهد {shop_name}',
+        plain="⭐ تعهد {shop_name}",
+    )
+    app.messages["kyc_pledge"] = Message(html="متن من", plain="متن من")
+    view = Book(snap, rules).form("pledge")
+    assert view.blocks and '"custom_emoji_id":"999"' in "".join(
+        b.model_dump_json() for b in view.blocks
+    )
+    assert "⭐ تعهد هما" in view.plain
+    assert "کد ملی" in view.plain and "CVV2" in view.plain and "عکس‌دار" in view.plain
+    app.messages["kyc_approved"] = Message(
+        html='<tg-emoji emoji-id="888">✅</tg-emoji> تایید شد\n{full_limit}',
+        plain="✅ تایید شد\n{full_limit}",
+    )
+    result = decision_view(snap, rules, "approved")
+    assert (
+        result.blocks
+        and '"custom_emoji_id":"888"' in result.blocks[0].model_dump_json()
+    )
+    assert "۹۵۰٬۰۰۰" in result.plain
+    fix = decision_view(snap, rules, "correction", "<b>نمونه</b>", "pan")
+    assert "&lt;b&gt;" in fix.text and "شماره کارت" in fix.plain and not fix.keys
+    with pytest.raises(ValueError):
+        decision_view(snap, rules, "draft")

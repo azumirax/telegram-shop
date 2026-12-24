@@ -8,6 +8,7 @@ from redis.asyncio import Redis
 from app.bot import run
 from app.bot.customer import Card
 from app.config import Settings
+from app.identity import Identity
 from app.phone import PhoneVerification, SmsIr
 
 
@@ -30,6 +31,12 @@ async def main() -> None:
             ) as cache,
             httpx.AsyncClient() as client,
         ):
+            identity = None
+            if (
+                settings.data_key.get_secret_value()
+                and settings.phone_secret.get_secret_value()
+            ):
+                identity = Identity(settings.data_key, settings.phone_secret)
             phone = None
             if (
                 settings.sms_api_key.get_secret_value()
@@ -48,7 +55,10 @@ async def main() -> None:
                 token,
                 panel_url,
                 phone=phone,
-                card=Card(settings.card_number, settings.card_holder),
+                identity=identity,
+                card=Card(
+                    settings.card_number, settings.card_holder, settings.phone_secret
+                ),
             )
     finally:
         await engine.dispose()

@@ -5,7 +5,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
-from typing import cast
+from typing import Any, cast
 from unittest.mock import AsyncMock
 from uuid import UUID
 
@@ -41,14 +41,16 @@ from pydantic import SecretStr
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from app import wallet
+from app import evidence, identity, wallet
 from app.access import AccessPolicy, Permission
 from app.appearance import BUTTONS, CUSTOMER, Appearance
+from app.appearance import Message as Template
 from app.bot import Worker
 from app.bot.customer import Card
 from app.bot.dialog import Dialog
 from app.bot.telegram import rich
 from app.customers import CustomerAction, Customers, MembershipRequired, Profile
+from app.identity import Case, Identity
 from app.phone import PhoneResult, PhoneVerification, SmsPolicy
 from app.rules import Channel, Method, Policy, Rules
 from app.shop import ConflictError, Shop, Snapshot
@@ -798,7 +800,9 @@ def enable_charges(c: ChatApp) -> None:
             support="https://t.me/support_example",
         ),
     )
-    c.worker.customer.card = Card(SecretStr("0" * 16), SecretStr("نمونه"))
+    c.worker.customer.card = Card(
+        SecretStr("0" * 16), SecretStr("نمونه"), SecretStr("x" * 32)
+    )
 
 
 def test_private_contact_and_sms_return_to_charge() -> None:
@@ -891,7 +895,15 @@ def test_invoice_replay_receipt_and_tracking(monkeypatch: pytest.MonkeyPatch) ->
         assert key
         now = datetime.now(UTC)
         record = wallet.Deposit(
-            key, CUSTOMER_ID, Method.CARD, 200000, wallet.State.OPEN, now, now, None
+            key,
+            CUSTOMER_ID,
+            Method.CARD,
+            200000,
+            wallet.State.OPEN,
+            now,
+            now,
+            None,
+            c.worker.customer.card.fingerprint,
         )
         issue = AsyncMock(return_value=record)
         lookup = AsyncMock(return_value=record)
@@ -915,7 +927,13 @@ def test_invoice_replay_receipt_and_tracking(monkeypatch: pytest.MonkeyPatch) ->
         assert issue.await_count == 2
         assert all(call.args[1] == key for call in issue.await_args_list)
         assert c.dialog.page == "payment" and "unpaid" in c.actions()
+        assert issue.await_args_list[-1].kwargs["destination"] == record.destination
+        c.worker.customer.card = replace(
+            c.worker.customer.card, number=SecretStr("1" * 16)
+        )
         await c.clicks("unpaid", "back")
+        body = c.bot.edits[-1].text or ""
+        assert "1" * 16 not in body and "واریز نکن" in body
         await c.say("not a photo")
         post.assert_not_awaited()
         update = c.update("")
@@ -1009,5 +1027,258 @@ def test_no_support_redirect_when_support_unconfigured() -> None:
             c.bot.inline
             and c.bot.inline.inline_keyboard[0][0].url == c.store.policy.rules.support
         )
+
+    asyncio.run(scenario())
+
+
+def test_edit_kyc_pledge_with_custom_emoji_in_telegram() -> None:
+    async def scenario() -> None:
+        c = ChatApp()
+        await c.say("/appearance")
+        await c.clicks("messages", "kyc_messages", "message:kyc_pledge_text")
+        await c.say(
+            "⭐ متن نمونه {shop_name}",
+            [
+                MessageEntity(
+                    type="custom_emoji", offset=0, length=1, custom_emoji_id="999"
+                )
+            ],
+        )
+        assert c.dialog.page == "preview"
+        await c.say("تغییر متن نمونه")
+        await c.clicks("save")
+        pledge = c.store.snap.appearance.messages["kyc_pledge_text"]
+        assert 'emoji-id="999"' in pledge.html
+        assert pledge.render("هما", "").plain == "⭐ متن نمونه هما"
+        assert c.store.calls == 1
+
+    asyncio.run(scenario())
+
+
+class CaseService:
+    def __init__(self, c: ChatApp, monkeypatch: pytest.MonkeyPatch):
+        c.store.verified = True
+        enable_charges(c)
+        self.case: Case | None = None
+        self.service = AsyncMock(spec=Identity)
+        c.worker.customer.verification_service = self.service
+        self.service.begin.side_effect = self.begin
+        self.service.save.side_effect = self.save
+        self.service.submit.side_effect = self.submit
+        self.service.cancel.side_effect = self.cancel
+        monkeypatch.setattr(identity, "current", self.current)
+        self.download = AsyncMock(return_value=b"synthetic-image")
+        monkeypatch.setattr(evidence, "download", self.download)
+
+    async def current(self, a: CustomerAction) -> Case | None:
+        return self.case
+
+    async def begin(self, a: CustomerAction) -> Case:
+        self.case = Case(
+            id=12,
+            revision=1,
+            state="draft",
+            missing=("card", "pledge", "video", "pan"),
+            suffix=None,
+            correction=None,
+            reason="",
+            expires_at=datetime.now(UTC),
+            policy=a.policy.rules.kyc,
+            pledge=Template(
+                html="متن پرونده اول {shop_name}", plain="متن پرونده اول {shop_name}"
+            ),
+        )
+        return self.case
+
+    def change(self, case_id: int, revision: int, **values: Any) -> Case:
+        assert self.case
+        assert self.case.id == case_id and self.case.revision == revision
+        self.case = replace(self.case, revision=revision + 1, **values)
+        return self.case
+
+    async def save(
+        self,
+        a: CustomerAction,
+        case_id: int,
+        revision: int,
+        kind: str,
+        data: str | bytes,
+        message_id: int,
+    ) -> Case:
+        assert self.case
+        return self.change(
+            case_id,
+            revision,
+            state="draft",
+            missing=tuple(k for k in self.case.missing if k != kind),
+            suffix=str(data)[-4:] if kind == "pan" else self.case.suffix,
+            correction=None,
+        )
+
+    async def submit(self, a: CustomerAction, case_id: int, revision: int) -> Case:
+        return self.change(case_id, revision, state="pending")
+
+    async def cancel(self, a: CustomerAction, case_id: int, revision: int) -> Case:
+        return self.change(case_id, revision, state="cancelled")
+
+
+def test_kyc_draft_edit_resume_and_single_submit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def scenario() -> None:
+        c = ChatApp(CUSTOMER_ID)
+        service = CaseService(c, monkeypatch)
+        await c.say(BUTTONS["account"].label)
+        await c.clicks("upgrade")
+        assert c.dialog.case_step == "intro" and not service.case
+        c.store.policy = replace(c.store.policy, revision=3)
+        await c.clicks("kyc_start")
+        service.service.begin.assert_not_awaited()
+        await c.clicks("kyc_start")
+        assert c.dialog.case_step == "card"
+        await c.say("sample-card")
+        assert "متن پرونده اول هما" in (c.bot.edits[-1].text or "")
+        assert c.dialog.case_step == "pledge" and c.index in c.bot.deleted
+        await c.clicks("kyc_pause", "kyc_account", "kyc_status", "kyc_resume")
+        assert c.dialog.case_step == "pledge"
+        await c.say("sample-pledge")
+        assert c.dialog.case_step == "video"
+        await c.say("sample-video")
+        assert c.dialog.case_step == "pan"
+        await c.say("123")
+        assert c.dialog.case_step == "pan" and "CVV2" in (c.bot.edits[-1].text or "")
+        pan = "1234" * 3 + "1238"
+        await c.say(pan)
+        assert c.dialog.case_step == "review" and c.index in c.bot.deleted
+        assert pan not in str(c.cache.data) and "synthetic-image" not in str(
+            c.cache.data
+        )
+        await c.clicks("kyc_edit", "kyc_card")
+        await c.say("sample-replacement")
+        assert c.dialog.case_step == "review"
+        first, second = c.tap("kyc_submit"), c.tap("kyc_submit")
+        await asyncio.gather(c.feed(first), c.feed(second))
+        service.service.submit.assert_awaited_once()
+        assert c.dialog.case_step == "pending"
+        await c.clicks("kyc_account", "kyc_status")
+        assert c.dialog.case_step == "pending" and set(c.actions()) == {"kyc_account"}
+
+    asyncio.run(scenario())
+
+
+def test_kyc_limit_and_membership_loss_before_persist(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def scenario() -> None:
+        c = ChatApp(CUSTOMER_ID)
+        service = CaseService(c, monkeypatch)
+        await c.say(BUTTONS["topup"].label)
+        await c.clicks("card")
+        await c.say("300000")
+        assert "upgrade" in c.actions()
+        await c.clicks("upgrade", "back")
+        assert c.dialog.page == "amount"
+        await c.say("300000")
+        await c.clicks("upgrade", "kyc_start")
+
+        async def leave(bot: Bot, message: Message, kind: str) -> bytes:
+            c.store.joined = False
+            return b"synthetic-image"
+
+        service.download.side_effect = leave
+        await c.say("sample-document")
+        assert c.dialog.page == "join" and c.index in c.bot.deleted
+        service.service.save.assert_not_awaited()
+
+    asyncio.run(scenario())
+
+
+def test_kyc_revoked_access_and_preventing_evidence_replay(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def scenario() -> None:
+        c = ChatApp(CUSTOMER_ID)
+        service = CaseService(c, monkeypatch)
+        await c.say(BUTTONS["account"].label)
+        await c.clicks("upgrade", "kyc_start")
+        msg = c.update("")
+        assert msg.message
+        await c.feed(
+            msg.model_copy(
+                update={"message": msg.message.model_copy(update={"caption": "نمونه"})}
+            )
+        )
+        service.download.assert_not_awaited()
+        assert c.dialog.case_step == "card"
+        service.change(12, 1, state="expired")
+        await c.say("stale-input")
+        assert c.dialog.case_step == "expired"
+        service.download.assert_not_awaited()
+        service.service.save.assert_not_awaited()
+        await c.clicks("kyc_restart", "kyc_start")
+        await c.clicks("cancel", "back", "cancel", "kyc_discard")
+        assert c.dialog.case_step == "cancelled"
+        service.service.cancel.assert_awaited_once()
+        await c.clicks("kyc_account", "upgrade")
+        c.worker.customer.verification_service = None
+        await c.clicks("kyc_start")
+        assert c.dialog.case_step == "off"
+        service.service.begin.assert_awaited()
+
+    asyncio.run(scenario())
+
+
+def test_kyc_correction_and_unknown_submit_status_read_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def scenario() -> None:
+        c = ChatApp(CUSTOMER_ID)
+        service = CaseService(c, monkeypatch)
+        await c.say(BUTTONS["account"].label)
+        await c.clicks("upgrade", "kyc_start")
+        service.change(
+            12,
+            1,
+            state="correction",
+            correction="pledge",
+            reason="عکس ناخواناست",
+            suffix="1234",
+            missing=("pledge",),
+        )
+        await c.say(BUTTONS["account"].label)
+        await c.clicks("kyc_status")
+        assert c.dialog.case_step == "correction"
+        await c.clicks("kyc_fix")
+        assert c.dialog.case_step == "pledge" and "kyc_edit" not in c.actions()
+        await c.say("replacement")
+        assert c.dialog.case_step == "review"
+        assert service.service.save.await_args.args[3] == "pledge"
+        service.service.submit.side_effect = TimeoutError
+        await c.clicks("kyc_submit")
+        assert c.dialog.case_step == "unknown" and "kyc_submit" not in c.actions()
+        service.change(12, 3, state="pending")
+        await c.clicks("kyc_check")
+        assert c.dialog.case_step == "pending"
+        service.service.submit.assert_awaited_once()
+
+    asyncio.run(scenario())
+
+
+def test_kyc_failed_download_keeps_only_the_current_step_and_cleans_input(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def scenario() -> None:
+        c = ChatApp(CUSTOMER_ID)
+        service = CaseService(c, monkeypatch)
+        await c.say(BUTTONS["account"].label)
+        await c.clicks("upgrade", "kyc_start")
+        service.download.side_effect = OSError()
+        await c.say("synthetic-document")
+        assert c.dialog.case_step == "card"
+        service.service.save.assert_not_awaited()
+        assert c.index in c.bot.deleted
+        c.store.offline = True
+        await c.say("synthetic-document")
+        assert c.index in c.bot.deleted
 
     asyncio.run(scenario())

@@ -25,11 +25,11 @@
 
 	@read {
 		method GET HEAD
-		path /admin/ /admin/assets/* /api/session /api/history /api/rules /api/rules/history /api/customers /api/deposits /api/journal /api/reconciliation
+		path /admin/ /admin/assets/* /api/session /api/history /api/rules /api/rules/history /api/customers /api/deposits /api/journal /api/reconciliation /api/identity
 	}
 	@write {
 		method POST
-		path /api/login /api/logout /api/settings /api/grants /api/rules /api/credit /api/review
+		path /api/login /api/logout /api/settings /api/grants /api/rules /api/credit /api/review /api/identity/media /api/identity/decision
 	}
 
 	handle @read {

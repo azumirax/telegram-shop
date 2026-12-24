@@ -17,6 +17,7 @@ if TYPE_CHECKING:
 GROUPS = {
     "main": "منوی اصلی مشتری‌ها",
     "identity": "عضویت و حساب",
+    "kyc": "احراز کامل",
     "payments": "افزایش موجودی",
     "management": "دکمه مدیریت",
     "admin": "منوی مدیریت",
@@ -46,6 +47,7 @@ def can_open_web(shop: "Snapshot", actor: int) -> bool:
         shop.policy.allows(actor, grant)
         for grant in (
             Permission.VIEW_SETTINGS,
+            Permission.REVIEW_IDENTITY,
             Permission.VIEW_HISTORY,
             Permission.MANAGE_ACCESS,
         )
@@ -136,6 +138,7 @@ CUSTOMER_PAGES = {
     *CUSTOMER,
     "home",
     "join",
+    "kyc",
     "contact",
     "otp",
     "phone_error",
@@ -167,6 +170,10 @@ class Dialog(BaseModel):
     issued: list[str] = Field(default_factory=list)
     policy_revision: int = -1
     challenge: int = 0
+    case_id: int = 0
+    case_revision: int = -1
+    case_step: str = ""
+    case_return: str = ""
     deposit: UUID | None = None
     amount: int = 0
     undo: dict[str, Button] | None = None
@@ -197,6 +204,9 @@ class Dialog(BaseModel):
     def start(self, page: str = "home") -> None:
         self.page = page
         self.deposit = None
+        self.case_id = 0
+        self.case_revision = -1
+        self.case_step = self.case_return = ""
         self.amount = self.challenge = 0
         self.trail = [] if page == "home" else ["home"]
         self.draft = None
@@ -218,7 +228,14 @@ class Dialog(BaseModel):
             self.draft.buttons = self.undo
             self.undo = None
         self.page = self.trail.pop() if self.trail else "home"
-        if self.page in {"home", "manage", "appearance", "catalog", "messages"}:
+        if self.page in {
+            "home",
+            "manage",
+            "appearance",
+            "catalog",
+            "messages",
+            "kyc_messages",
+        }:
             self.draft = None
             self.reason = self.target = ""
             self.reset = False

@@ -13,6 +13,7 @@ class Permission(StrEnum):
     VIEW_SETTINGS = "settings.view"
     EDIT_SETTINGS = "settings.edit"
     VIEW_HISTORY = "history.view"
+    REVIEW_IDENTITY = "identity.review"
     MANAGE_ACCESS = "access.manage"
 
 

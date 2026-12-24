@@ -31,7 +31,7 @@ class NameChange(Change):
 
 
 class GrantsChange(Change):
-    grants: list[Permission] = Field(max_length=4)
+    grants: list[Permission] = Field(max_length=5)
 
 
 def _auth(request: Request) -> Auth:

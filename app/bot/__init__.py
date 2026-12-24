@@ -18,6 +18,7 @@ from app.bot.customer import Card, CustomerFlow, is_form, step
 from app.bot.dialog import CUSTOMER_PAGES, Dialog, can_edit, can_open_web, labels, staff
 from app.bot.telegram import display, remove
 from app.bot.views import render, unavailable
+from app.identity import Identity
 from app.phone import PhoneVerification
 from app.shop import ConflictError, Shop, Snapshot
 
@@ -98,9 +99,13 @@ class Worker:
         *,
         phone: PhoneVerification | None = None,
         card: Card | None = None,
+        identity: Identity | None = None,
     ) -> None:
         self.customer = CustomerFlow(
-            shop, phone, card or Card(SecretStr(""), SecretStr(""))
+            shop,
+            phone,
+            card or Card(SecretStr(""), SecretStr(""), SecretStr("")),
+            identity,
         )
         self.shop = shop
         self.cache = cache
@@ -208,6 +213,8 @@ class Worker:
                     await self._remember(key, d)
                     await remove(bot, actor, old_menu, inline_menu=True)
                 else:
+                    if d.page in {"kyc", "contact", "otp"}:
+                        await remove(bot, actor, event.message_id)
                     await bot.send_message(actor, UNAVAILABLE)
             return
         previous = d.model_copy(deep=True)
@@ -277,11 +284,12 @@ class Worker:
                     text in {"/cancel", "/back"}
                     or (d.page == "contact" and text in {cancel.label, cancel.title})
                 ):
-                    step(d, "cancel", snap.appearance)
+                    action = "back" if d.page == "kyc" and text == "/back" else "cancel"
+                    step(d, action, snap.appearance)
                 elif is_form(d):
                     d.hint = ""
                     incoming = event
-                    temporary = d.page in {"contact", "otp", "amount"}
+                    temporary = d.page in {"contact", "otp", "amount", "kyc"}
                 else:
                     temporary = _message(d, event, snap)
             if d.draft:
@@ -396,10 +404,11 @@ async def run(
     *,
     phone: PhoneVerification | None,
     card: Card,
+    identity: Identity | None = None,
 ) -> None:
     from app.notifications import deliver
 
-    worker = Worker(shop, cache, panel_url, phone=phone, card=card)
+    worker = Worker(shop, cache, panel_url, phone=phone, card=card, identity=identity)
     dp = Dispatcher(disable_fsm=True)
     dp.message.register(worker.handle)
     dp.callback_query.register(worker.handle)

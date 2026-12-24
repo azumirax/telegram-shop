@@ -1,5 +1,6 @@
 """Private customer navigation. Store operation IDs, never codes or payment data, in Redis."""
 
+import hmac
 import re
 from dataclasses import dataclass
 from html import escape
@@ -21,11 +22,13 @@ from aiogram.types import (
 )
 from pydantic import SecretStr
 
-from app import wallet
+from app import identity, wallet
 from app.appearance import CUSTOMER, MESSAGES, Appearance
+from app.bot import verification
 from app.bot.dialog import Dialog, rows
 from app.bot.views import Option, View, choice
 from app.customers import CustomerAction, Customers, MembershipRequired
+from app.identity import Identity
 from app.phone import PhoneResult, PhoneVerification, own_mobile
 from app.rules import Method, Rules
 from app.shop import ConflictError, Shop, Snapshot
@@ -47,7 +50,7 @@ _STATES = {
     State.UNKNOWN: "نتیجه نامشخص",
     State.SENDING: "در حال بررسی",
 }
-_FORMS = {"contact", "otp", "amount", "payment"}
+_FORMS = {"contact", "otp", "amount", "payment", "kyc"}
 
 
 def money(value: int) -> str:
@@ -124,7 +127,16 @@ def is_form(d: Dialog) -> bool:
 def step(d: Dialog, command: str, app: Appearance) -> None:
     """Only invoked after matching the issued callback, message and nonce."""
     d.hint = ""
-    if command == "check_join":
+    if command in {"upgrade", "kyc_status"}:
+        d.goto("kyc")
+        d.case_step = d.case_return = ""
+    elif d.page == "kyc":
+        if command == "kyc_account":
+            d.start("account")
+        elif command == "back" and d.case_step == "intro":
+            d.back()
+        return
+    elif command == "check_join":
         return
     elif command == "verify_phone":
         d.goto("contact")
@@ -150,12 +162,21 @@ def step(d: Dialog, command: str, app: Appearance) -> None:
 class Card:
     number: SecretStr
     holder: SecretStr
+    secret: SecretStr
+
+    @property
+    def fingerprint(self) -> bytes:
+        destination = f"destination:{self.number.get_secret_value()}:{self.holder.get_secret_value()}"
+        return hmac.digest(
+            self.secret.get_secret_value().encode(), destination.encode(), "sha256"
+        )
 
     @property
     def ready(self) -> bool:
         return bool(
             re.fullmatch(r"[0-9]{16}", self.number.get_secret_value())
             and self.holder.get_secret_value().strip()
+            and len(self.secret.get_secret_value()) >= 32
         )
 
 
@@ -164,6 +185,8 @@ class Screen:
     app: Appearance
     dialog: Dialog
     rules: Rules
+    upgrade: bool = False
+    has_case: bool = False
 
     def add(self, v: View, *ids: str) -> None:
         for line in rows(self.app, (k for k in ids if self.app.buttons[k].visible)):
@@ -195,6 +218,8 @@ class Screen:
         if self.dialog.page == "amount" and remaining >= (self.rules.minimum or 0):
             body += " مبلغ کمتری بفرست."
         v = _screen(heading, body)
+        if self.upgrade:
+            self.add(v, "upgrade")
         if self.dialog.page == "amount":
             self.add(v, "cancel")
             return v
@@ -250,6 +275,10 @@ class Screen:
             self.pair(v, "history", "orders")
         else:
             self.add(v, "history")
+        if self.has_case:
+            self.add(v, "kyc_status")
+        elif self.upgrade:
+            self.add(v, "upgrade")
         return self.back(v)
 
     def history(self, records: list[Deposit]) -> View:
@@ -286,7 +315,7 @@ class Screen:
         if r.state == State.OPEN and r.method == Method.CARD:
             v = _screen(self.app.buttons["card"].label)
             _table(v, ("مبلغ", money(r.amount)), ("شناسه پیگیری", str(r.id)))
-            if card.ready:
+            if card.ready and r.destination == card.fingerprint:
                 number = card.number.get_secret_value()
                 holder = "به نام " + card.holder.get_secret_value()
                 assert v.blocks is not None
@@ -417,6 +446,7 @@ class CustomerFlow:
     shop: Shop
     phone: PhoneVerification | None
     card: Card
+    verification_service: Identity | None = None
 
     async def render(
         self,
@@ -430,6 +460,10 @@ class CustomerFlow:
     ) -> View | None:
         customers = Customers(self.shop, bot)
         try:
+            if d.page == "kyc":
+                return await verification.process(
+                    customers, self.verification_service, actor, name, d, snap, cmd, msg
+                )
             async with customers.action(actor) as action:
                 rules = action.policy.rules
                 changed = (
@@ -584,6 +618,11 @@ class CustomerFlow:
             return screen.history(await wallet.recent(a))
         if d.page not in {"account", "topup", "payment", "unpaid", "amount", "quote"}:
             return None
+        if verification.enabled(a, self.verification_service):
+            screen.upgrade = not bool(a.profile.full_at)
+            if d.page == "account":
+                case = await identity.current(a)
+                screen.has_case = case is not None and case.state != "cancelled"
         s = await wallet.statement(a)
         if not s.matches:
             v = _screen("موجودی در حال بررسیه", "کمی بعد دوباره امتحان کن.")
@@ -667,7 +706,13 @@ class CustomerFlow:
             return screen.back(v)
         if cmd == "get_card" and d.deposit:
             try:
-                record = await wallet.invoice(a, d.deposit, Method.CARD, d.amount)
+                record = await wallet.invoice(
+                    a,
+                    d.deposit,
+                    Method.CARD,
+                    d.amount,
+                    destination=self.card.fingerprint,
+                )
             except wallet.LimitExceeded as err:
                 d.start("topup")
                 return screen.limit(err.remaining)

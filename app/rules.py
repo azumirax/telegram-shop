@@ -48,7 +48,35 @@ class Channel(RuleModel):
         return self
 
 
+class KycPolicy(RuleModel):
+    draft_hours: int = Field(default=24, ge=1, le=168)
+    pending_days: int = Field(default=7, ge=1, le=30)
+    correction_days: int = Field(default=7, ge=1, le=30)
+    rejected_days: int = Field(default=7, ge=1, le=30)
+    approved_hours: int = Field(default=24, ge=1, le=168)
+    checks: tuple[str, ...] = Field(
+        default=(
+            "عکس و نام صاحب مدرک با چهره ویدیو مطابقت دارند.",
+            "نام روی کارت و چهار رقم آخر با پرونده مطابقت دارند.",
+            "تاریخ، امضا و متن تعهدنامه خوانا هستند.",
+            "رضایت شفاهی و مدارک در یک ویدیو دیده و شنیده شدند.",
+        ),
+        min_length=1,
+        max_length=8,
+        strict=False,
+    )
+
+    @model_validator(mode="after")
+    def unique_checks(self) -> Self:
+        if len(set(self.checks)) != len(self.checks) or any(
+            _clean(item, 1, 160) != item for item in self.checks
+        ):
+            raise ValueError("Invalid identity checks")
+        return self
+
+
 class Rules(RuleModel):
+    kyc: KycPolicy = KycPolicy()
     channels: tuple[Channel, ...] = Field(default=(), max_length=10, strict=False)
     sms: SmsPolicy = SmsPolicy()
     support: TelegramLink | None = None

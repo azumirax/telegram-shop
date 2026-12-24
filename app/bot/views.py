@@ -7,7 +7,15 @@ from typing import TYPE_CHECKING
 from aiogram.types import InputRichBlockParagraph, InputRichBlockUnion
 
 from app.access import Role
-from app.appearance import BUTTONS, CUSTOMER, MESSAGE_LABELS, Appearance, Button
+from app.appearance import (
+    BUTTONS,
+    CUSTOMER,
+    KYC_MESSAGES,
+    MESSAGE_LABELS,
+    Appearance,
+    Button,
+    required_fields,
+)
 from app.bot.dialog import (
     COLORS,
     GROUPS,
@@ -254,13 +262,30 @@ def _editor(d: Dialog, app: Appearance, shop_name: str) -> View:
     if d.page == "messages":
         return View(
             "<b>پیام‌های ربات</b>\nمتنی رو که می‌خوای تغییر بدی انتخاب کن.",
-            [[Option("message:" + k, v)] for k, v in MESSAGE_LABELS.items()],
+            [
+                [Option("message:" + k, v)]
+                for k, v in MESSAGE_LABELS.items()
+                if k not in KYC_MESSAGES
+            ]
+            + [[Option("kyc_messages", "متن‌های احراز کامل", "primary")]],
+        )
+    if d.page == "kyc_messages":
+        return View(
+            "<b>متن‌های احراز کامل</b>\nمتن رو انتخاب کن. ایموجی معمولی یا پرمیوم رو همراه پیام بفرست. هشدارهای امنیتی همیشه نمایش داده می‌شن.",
+            [[Option("message:" + k, v)] for k, v in KYC_MESSAGES.items()],
         )
     draft = d.draft
     assert draft is not None
     if d.page == "message":
+        needed = sorted(required_fields(d.key))
+        detail = (
+            "\nاین متغیرها رو نگه دار\n"
+            + " ".join("<code>{" + k + "}</code>" for k in needed)
+            if needed
+            else ""
+        )
         return View(
-            f"<b>{MESSAGE_LABELS[d.key]}</b>\nمتن جدید رو با قالب‌بندی تلگرام بفرست. حداکثر ۷۵۰ نویسه.\n<code>{{first_name}}</code> نام مشتری\n<code>{{shop_name}}</code> نام فروشگاه\nنسخه ساده از همین متن ساخته می‌شه.",
+            f"<b>{MESSAGE_LABELS[d.key]}</b>\nمتن جدید رو با قالب‌بندی تلگرام بفرست. حداکثر ۷۵۰ نویسه.\n<code>{{first_name}}</code> نام مشتری\n<code>{{shop_name}}</code> نام فروشگاه\nنسخه ساده از همین متن ساخته می‌شه.{detail}",
             [
                 [Option("current", "دیدن پیام فعلی")],
                 [choice(app.buttons["reset"], "reset")],

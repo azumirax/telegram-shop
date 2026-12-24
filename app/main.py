@@ -18,6 +18,7 @@ from starlette.responses import Response
 from app.auth import Auth
 from app.config import Settings
 from app.finance_api import router as finance_router
+from app.identity_api import router as identity_router
 from app.panel import router
 from app.shop import ConflictError
 from app.wallet import DuplicateTransfer, LimitExceeded
@@ -36,6 +37,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             max_connections=5,
             socket_timeout=settings.timeout,
         ) as cache:
+            app.state.data_key = settings.data_key
             app.state.engine = engine
             app.state.cache = cache
             app.state.timeout = settings.timeout
@@ -55,6 +57,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 app = FastAPI(lifespan=lifespan, openapi_url=None)
 app.include_router(router)
 app.include_router(finance_router)
+app.include_router(identity_router)
 assets = Path(__file__).resolve().parent.parent / "frontend" / "dist"
 if assets.is_dir():
     app.mount("/admin", StaticFiles(directory=assets, html=True), name="admin")
@@ -99,7 +102,7 @@ async def handle_errors(
     result.headers["X-Content-Type-Options"] = "nosniff"
     result.headers["Referrer-Policy"] = "no-referrer"
     result.headers["Content-Security-Policy"] = (
-        "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'"
+        "default-src 'self'; img-src 'self' blob:; media-src 'self' blob:; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'"
     )
     return result
 
@@ -112,7 +115,7 @@ async def live() -> dict[str, str]:
 async def check_database(engine: AsyncEngine) -> bool:
     async with engine.connect() as conn:
         return bool(
-            await conn.scalar(text("SELECT version_num FROM alembic_version")) == "0006"
+            await conn.scalar(text("SELECT version_num FROM alembic_version")) == "0007"
         )
 
 

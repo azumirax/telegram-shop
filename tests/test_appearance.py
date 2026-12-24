@@ -143,3 +143,37 @@ def test_display_defaults_have_no_vowel_marks() -> None:
     import re
 
     assert not re.search(r"[\u064b-\u065f\u0670]", Appearance().model_dump_json())
+
+
+def test_saved_appearance_gains_identity_templates_and_protected_actions() -> None:
+    from app.appearance import KYC_MESSAGES, MESSAGES
+
+    old = Appearance().model_dump()
+    for key in KYC_MESSAGES:
+        old["messages"].pop(key)
+    for key in tuple(old["buttons"]):
+        if key.startswith("kyc_"):
+            del old["buttons"][key]
+    old["messages"]["account"] = {"plain": "حساب من", "html": "حساب من"}
+    restored = Appearance.model_validate(old)
+    assert restored.messages["account"].plain == "حساب من"
+    assert restored.messages["kyc_pledge_text"] == MESSAGES["kyc_pledge_text"]
+    assert restored.buttons["kyc_discard"].color == "danger"
+    restored.messages["kyc_pledge_text"] = Message(
+        plain="متن تازه", html="<b>متن تازه</b>"
+    )
+    assert Appearance.model_validate_json(restored.model_dump_json()) == restored
+    restored.buttons["kyc_submit"].group = "main"
+    with pytest.raises(ValueError):
+        Appearance.model_validate(restored.model_dump())
+
+
+def test_kyc_variables_cannot_leak_into_other_templates_or_be_lost() -> None:
+    app = Appearance()
+    app.messages["welcome"] = Message(html="{reason}", plain="{reason}")
+    with pytest.raises(ValueError):
+        Appearance.model_validate(app.model_dump())
+    app = Appearance()
+    app.messages["kyc_pending"] = Message(html="در صف بررسی", plain="در صف بررسی")
+    with pytest.raises(ValueError):
+        Appearance.model_validate(app.model_dump())

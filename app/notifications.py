@@ -22,8 +22,11 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.bot.dialog import Dialog
 from app.bot.telegram import display
+from app.bot.verification import decision_view
 from app.bot.views import View
+from app.identity import purge
 from app.phone import purge_expired
+from app.rules import KycPolicy, load_policy
 from app.shop import Shop
 
 logger = logging.getLogger(__name__)
@@ -153,12 +156,68 @@ async def process(shop: Shop, bot: Bot) -> bool:
     return True
 
 
+async def identity_notice(shop: Shop, bot: Bot) -> bool:
+    async with shop.engine.begin() as db:
+        row = (
+            await db.execute(
+                text("""
+            WITH selected AS (
+                SELECT event_id FROM shop.identity_notices
+                WHERE state='queued' AND available_at<=clock_timestamp()
+                ORDER BY event_id LIMIT 1 FOR UPDATE SKIP LOCKED
+            ), claimed AS (
+                UPDATE shop.identity_notices n SET state='sending',available_at=clock_timestamp()
+                FROM selected WHERE n.event_id=selected.event_id RETURNING n.event_id
+            )
+            SELECT n.event_id,c.user_id,l.event,l.reason,l.kind,c.policy,
+                (l.event=c.state AND NOT EXISTS (SELECT 1 FROM shop.identity_cases newer
+                WHERE newer.user_id=c.user_id AND newer.id>c.id)) AS relevant
+            FROM claimed n JOIN shop.identity_log l ON l.id=n.event_id
+            JOIN shop.identity_cases c ON c.id=l.case_id
+        """)
+            )
+        ).one_or_none()
+        if not row:
+            return False
+        rules = (await load_policy(db)).rules.model_copy(
+            update={"kyc": KycPolicy.model_validate(row.policy)}
+        )
+    delay = 0
+    status = "skipped"
+    if row.relevant:
+        try:
+            view = decision_view(
+                await shop.snapshot(), rules, row.event, row.reason, row.kind
+            )
+            await display(bot, row.user_id, view, Dialog())
+            status = "sent"
+        except TelegramRetryAfter as error:
+            status, delay = "queued", max(1, error.retry_after)
+        except (TelegramBadRequest, TelegramForbiddenError):
+            status = "failed"
+        except (TelegramAPIError, OSError):
+            status = "unknown"
+    async with shop.engine.begin() as db:
+        await db.execute(
+            text("""
+            UPDATE shop.identity_notices SET state=:state,
+                available_at=clock_timestamp()+make_interval(secs=>:delay)
+            WHERE event_id=:event AND state='sending'
+        """),
+            {"state": status, "event": row.event_id, "delay": delay},
+        )
+    if status in ("unknown", "failed"):
+        logger.warning("identity_notification_%s", status)
+    return True
+
+
 async def deliver(shop: Shop, bot: Bot) -> None:
     cleanup_at = 0.0
     loop = asyncio.get_running_loop()
     while True:
         try:
             if loop.time() >= cleanup_at:
+                await purge(shop.engine)
                 await purge_expired(shop.engine)
                 async with shop.engine.begin() as db:
                     await db.execute(
@@ -167,8 +226,15 @@ async def deliver(shop: Shop, bot: Bot) -> None:
                         WHERE state='sending' AND available_at<now()-interval '10 minutes'
                     """)
                     )
+                    await db.execute(
+                        text("""
+                        UPDATE shop.identity_notices SET state='unknown'
+                        WHERE state='sending' AND available_at<now()-interval '10 minutes'
+                    """)
+                    )
                 cleanup_at = loop.time() + 60
-            if await process(shop, bot):
+            sent = await identity_notice(shop, bot)
+            if await process(shop, bot) or sent:
                 continue
         except (SQLAlchemyError, OSError, ValueError, KeyError):
             logger.warning("notification_processing_failed")

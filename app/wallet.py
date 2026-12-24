@@ -47,6 +47,7 @@ class Deposit:
     created_at: datetime
     expires_at: datetime
     receipt_message: int | None
+    destination: bytes | None = None
 
 
 @dataclass(frozen=True)
@@ -186,6 +187,7 @@ def _deposit(row: RowMapping) -> Deposit:
         row["created_at"],
         row["expires_at"],
         row["receipt_message"],
+        row["destination"],
     )
 
 
@@ -194,7 +196,7 @@ async def recent(action: CustomerAction) -> list[Deposit]:
     await _expire(action.db, uid, await _now(action.db))
     rows = await action.db.execute(
         text("""
-        SELECT id,user_id,method,amount,state,created_at,expires_at,receipt_message
+        SELECT id,user_id,method,amount,state,created_at,expires_at,receipt_message,destination
         FROM shop.deposits WHERE user_id=:uid
         ORDER BY (state IN ('open','review','sending','unknown')) DESC,created_at DESC LIMIT 10
     """),
@@ -220,7 +222,7 @@ async def find_deposit(db: AsyncConnection, key: UUID, uid: int) -> Deposit | No
     row = (
         await db.execute(
             text("""
-        SELECT id,user_id,method,amount,state,created_at,expires_at,receipt_message
+        SELECT id,user_id,method,amount,state,created_at,expires_at,receipt_message,destination
         FROM shop.deposits WHERE id=:key AND user_id=:uid
     """),
             {"key": key, "uid": uid},
@@ -262,7 +264,12 @@ def check_request(
 
 
 async def _reserve(
-    action: CustomerAction, key: UUID, method: Method, amount: int, actor: int
+    action: CustomerAction,
+    key: UUID,
+    method: Method,
+    amount: int,
+    actor: int,
+    destination: bytes | None = None,
 ) -> Deposit:
     db, profile, rules = action.db, action.profile, action.policy.rules
     if (
@@ -284,8 +291,8 @@ async def _reserve(
     inserted = await db.scalar(
         text("""
         INSERT INTO shop.deposits(id,user_id,method,amount,state,created_at,expires_at,
-                                  policy_revision,daily_limit)
-        VALUES (:id,:uid,:method,:amount,'open',:now,:expires,:revision,:cap)
+                                  policy_revision,daily_limit,destination)
+        VALUES (:id,:uid,:method,:amount,'open',:now,:expires,:revision,:cap,:destination)
         ON CONFLICT (id) DO NOTHING RETURNING id
     """),
         {
@@ -297,20 +304,38 @@ async def _reserve(
             "expires": expires,
             "revision": action.policy.revision,
             "cap": _limit(profile, rules),
+            "destination": destination,
         },
     )
     if not inserted:
         raise ConflictError
     await _event(db, key, State.OPEN, actor, "reserve")
-    return Deposit(key, profile.user_id, method, amount, State.OPEN, now, expires, None)
+    return Deposit(
+        key,
+        profile.user_id,
+        method,
+        amount,
+        State.OPEN,
+        now,
+        expires,
+        None,
+        destination,
+    )
 
 
 async def invoice(
-    action: CustomerAction, key: UUID, method: Method, amount: int
+    action: CustomerAction,
+    key: UUID,
+    method: Method,
+    amount: int,
+    *,
+    destination: bytes | None = None,
 ) -> Deposit:
     if method not in (Method.CARD, Method.GATEWAY):
         raise PermissionError
-    return await _reserve(action, key, method, amount, action.profile.user_id)
+    return await _reserve(
+        action, key, method, amount, action.profile.user_id, destination
+    )
 
 
 async def submit_receipt(action: CustomerAction, key: UUID, message_id: int) -> State:

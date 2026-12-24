@@ -66,6 +66,7 @@ services:
     <<: *app
     environment:
       <<: *staff
+      SHOP_DATA_KEY: ${SHOP_DATA_KEY:-}
       SHOP_OWNER_USERNAME: ${SHOP_OWNER_USERNAME:-}
       SHOP_MANAGER_USERNAME: ${SHOP_MANAGER_USERNAME:-}
       SHOP_OWNER_HASH: ${SHOP_OWNER_HASH:-}
