@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { CalendarDays, ChevronLeft, History, House, LogOut, PanelsTopLeft,
+import { computed, ref } from 'vue'
+import { Users, Wallet, Ellipsis, CalendarDays, ChevronLeft, History, House, LogOut, PanelsTopLeft,
   RefreshCw, Settings, ShieldAlert, ShieldCheck } from '@lucide/vue'
 import Login from './Login.vue'
 import Appearance from './Appearance.vue'
-import ShopSettings from './ShopSettings.vue'
+import SettingsPanel from './SettingsPanel.vue'
+import Finance from './Finance.vue'
 import Access from './Access.vue'
 import Activity from './Activity.vue'
 import { roleNames, shopTitle, today, type Section } from './model'
@@ -11,7 +13,15 @@ import { usePanel } from './usePanel'
 
 const { state, allowed, section, pending, checking, unavailable, notice, saved, expired,
   refresh, enter, save, logout } = usePanel()
+const more = ref<HTMLDialogElement>()
+const overflow = (item: Section) => allowed.value.length > 5 && (item === 'access' || item === 'appearance')
+const destinations = computed(() => {
+  const order: Section[] = ['finance', 'customers', 'settings', 'appearance', 'access', 'history']
+  return state.value?.role === 'owner' ? order.filter(item => allowed.value.includes(item)) : allowed.value
+})
 const menu = {
+  finance: { label: 'امور مالی', short: 'مالی', icon: Wallet },
+  customers: { label: 'کاربران', short: 'کاربران', icon: Users },
   appearance: { label: 'ظاهر و منوها', short: 'ظاهر', icon: PanelsTopLeft },
   settings: { label: 'تنظیمات فروشگاه', short: 'تنظیمات', icon: Settings },
   access: { label: 'دسترسی‌ها', short: 'دسترسی‌ها', icon: ShieldCheck },
@@ -20,6 +30,7 @@ const menu = {
 
 async function navigate(target: Section) {
   if (pending.value) return
+  more.value?.close()
   await refresh(target)
   window.scrollTo(0, 0)
 }
@@ -41,17 +52,28 @@ async function navigate(target: Section) {
         <div><h2>{{ shopTitle(state.shop_name) }}</h2><small>پنل مدیریت</small></div>
       </div>
       <nav v-if="allowed.length" aria-label="منوی مدیریت">
-        <template v-for="item in allowed" :key="item">
-          <div v-if="item === allowed[0] || item === 'access'" class="nav-label">
+        <template v-for="item in destinations" :key="item">
+          <div v-if="item === destinations[0] || item === 'access'" class="nav-label">
             {{ item === 'access' || item === 'history' ? 'مدیریت' : 'فروشگاه' }}
           </div>
           <button :aria-current="section === item ? 'page' : undefined" :disabled="pending"
-            @click="navigate(item)">
+            @click="navigate(item)" :class="{ overflowItem: overflow(item) }">
             <component :is="menu[item].icon" />
             <span>{{ menu[item].label }}</span><small>{{ menu[item].short }}</small>
           </button>
         </template>
+        <button v-if="allowed.length > 5" class="more" :disabled="pending" @click="more?.showModal()"
+          :aria-current="section && overflow(section) ? 'page' : undefined"><Ellipsis /><small>بیشتر</small></button>
       </nav>
+      <dialog ref="more" class="panel text-ink" aria-label="بیشتر">
+        <div class="grid gap-3">
+          <button v-for="item in destinations.filter(overflow)" :key="item" class="btn white"
+            :disabled="pending" @click="navigate(item)">
+            <component :is="menu[item].icon" />{{ menu[item].label }}
+          </button>
+          <button class="btn" @click="more?.close()">بستن</button>
+        </div>
+      </dialog>
       <div class="illustration" aria-hidden="true"></div>
       <div class="profile flex items-center justify-between">
         <div class="flex items-center gap-2">
@@ -75,19 +97,20 @@ async function navigate(target: Section) {
         <Appearance v-if="section === 'appearance' && state.appearance" :data="state.appearance"
           :shop-name="state.shop_name" :bot-url="state.bot_url" />
         <Activity v-else-if="section === 'history'" @unauthorized="refresh(section)" />
+        <Finance v-else-if="section === 'finance' || section === 'customers'" :section="section"
+          :csrf="state.csrf" v-model:pending="pending" @unauthorized="refresh(section)" />
+        <SettingsPanel v-else-if="section === 'settings'" :state="state" :saved="saved"
+          v-model:pending="pending" @save="save" @unauthorized="refresh(section)" @history="navigate('history')" />
         <template v-else>
           <header class="lead">
             <div>
               <h1>{{ menu[section].label }}</h1>
-              <p>{{ section === 'access' ? 'فقط مالک می‌تواند مجوزهای مدیر را تغییر دهد.'
-                : 'نام جدید از پیام بعدی ربات نمایش داده می‌شود. پیام‌های قبلی تغییری نمی‌کنند.' }}</p>
+              <p>فقط مالک می‌تواند مجوزهای مدیر را تغییر دهد.</p>
             </div>
             <button v-if="allowed.includes('history')" class="btn white" :disabled="pending"
               @click="navigate('history')"><History />تاریخچه تغییرات</button>
           </header>
-          <ShopSettings v-if="section === 'settings'" :state="state" :saved="saved" :pending="pending"
-            @save="save" />
-          <Access v-else-if="section === 'access'" :state="state" :saved="saved" :pending="pending"
+          <Access v-if="section === 'access'" :state="state" :saved="saved" :pending="pending"
             @save="save" @history="navigate('history')" />
         </template>
       </div>

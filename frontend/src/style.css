@@ -109,3 +109,22 @@
     .work { padding-inline: 12px; }
   }
 }
+nav .more { display: none; }
+dialog.panel { width: min(460px, 100vw - 32px); color: var(--color-ink); }
+dialog::backdrop { background: #0b2e2b70; }
+.subnav { display: flex; flex-wrap: wrap; gap: 5px 25px; margin-bottom: 20px; border-bottom: 1px solid var(--color-line); }
+.subnav button { padding: 8px 0 11px; color: var(--color-muted); font-weight: 580; border-bottom: 3px solid transparent; }
+.subnav button[aria-current] { color: var(--color-brand); font-weight: 720; border-color: var(--color-brand); }
+.detail { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 13px 0; font-size: 14px; }
+.detail + .detail { border-top: 1px solid var(--color-line); }
+.detail > :first-child { color: var(--color-muted); }
+.panel label .field { font-weight: 450; margin-top: 6px; }
+.panel input[type=checkbox] { accent-color: var(--color-brand); width: 18px; height: 18px; }
+@media(max-width: 970px) {
+  nav .more { display: flex; }
+  nav .overflowItem { display: none; }
+}
+@media(max-width: 760px) {
+  .subnav { gap: 3px 14px; font-size: 13px; }
+  .detail { font-size: 13px; }
+}

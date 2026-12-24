@@ -1,13 +1,18 @@
 import type { Change, Entry, Session } from './model'
 
 export class ApiError extends Error {
-  constructor(readonly status: number, readonly retryAfter = 0) {
+  constructor(readonly status: number, readonly retryAfter = 0,
+    readonly code = '', readonly remaining?: number) {
     super('Request failed')
   }
 }
 
 export function errorMessage(error: unknown) {
   if (error instanceof ApiError) {
+    if (error.code === 'duplicate_transfer') return 'این شناسه بانکی برای واریز دیگری ثبت شده است. موجودی تغییر نکرد.'
+    if (error.code === 'limit_exceeded') return 'مبلغ از سقف امروز بیشتر است.' + (error.remaining == null
+      ? '' : ' مانده مجاز ' + error.remaining.toLocaleString('fa-IR') + ' تومان است.')
+    if (error.code === 'gateway_unavailable') return 'اتصال به درگاه تکمیل نشده است. درگاه را غیرفعال کنید.'
     switch (error.status) {
       case 401: return 'نام کاربری یا رمز عبور درست نیست.'
       case 403: return 'اجازه این کار را ندارید. دسترسی خود را دوباره بررسی کنید.'
@@ -20,7 +25,7 @@ export function errorMessage(error: unknown) {
   return 'ارتباط با سرور برقرار نشد. دوباره تلاش کنید.'
 }
 
-async function request<T>(path: string, body?: object, csrf?: string, signal?: AbortSignal): Promise<T> {
+export async function request<T>(path: string, body?: object, csrf?: string, signal?: AbortSignal): Promise<T> {
   const timeout = AbortSignal.timeout(20_000)
   const response = await fetch('/api/' + path, {
     credentials: 'same-origin',
@@ -38,7 +43,11 @@ async function request<T>(path: string, body?: object, csrf?: string, signal?: A
   })
   if (!response.ok) {
     const seconds = Number(response.headers.get('Retry-After'))
-    throw new ApiError(response.status, Number.isSafeInteger(seconds) && seconds > 0 ? seconds : 0)
+    const data = [409, 422].includes(response.status) ? await response.json().catch(() => null) : null
+    const code = ['duplicate_transfer', 'limit_exceeded', 'gateway_unavailable'].includes(data?.detail)
+      ? data.detail : ''
+    throw new ApiError(response.status, Number.isSafeInteger(seconds) && seconds > 0 ? seconds : 0,
+      code, Number.isSafeInteger(data?.remaining) ? data.remaining : undefined)
   }
   if (response.status === 204) return undefined as T
   return response.json()

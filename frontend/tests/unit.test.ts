@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { amount, validTransfer, validQuery, validUser, latin, operationError } from '../src/business'
 import { ApiError, errorMessage } from '../src/api'
 import { availableSections, botLink, lengthOf, menuRows, sampleMessage, time,
   toggleGrant, validName, validReason } from '../src/model'
@@ -52,5 +53,32 @@ describe('Persian display and validation', () => {
   })
   it('uses Tehran local time', () => {
     expect(time(new Date('2026-12-24T06:58:00Z'))).toBe('۱۰:۲۸')
+  })
+})
+
+describe('financial inputs', () => {
+  it('accepts only positive whole toman with valid thousands grouping', () => {
+    expect(amount(' ۲۵۰٬۰۰۰ ')).toBe(250000)
+    expect(amount('١٥٠,٠٠٠')).toBe(150000)
+    expect(amount('')).toBeNull()
+    for (const v of ['۰', '+1', '-1', '1e5', '12.3', '10,00', '۱,۰۰۰۰', '1000000000000001'])
+      expect(amount(v)).toBeNaN()
+  })
+  it('normalizes bank references without numeric conversion or trimming leading zeros', () => {
+    expect(latin(' ۰۰اب۱۲ ')).toBe('00اب12')
+    expect(latin(' ۰١2۳ab ')).toBe('0123ab')
+    expect(validTransfer('۰١2۳ab')).toBe(true)
+    for (const v of ['۱۲', '۱۲abc!', '۰۰ ۱۲۴۵', 'a'.repeat(97)]) expect(validTransfer(v)).toBe(false)
+  })
+  it('restricts searches to precise Telegram IDs and deposit UUIDs', () => {
+    expect(validUser('۱۲۳')).toBe(true)
+    expect(validUser(String(2 ** 52))).toBe(false)
+    expect(validQuery('10000000-1000-4000-8000-100000000000')).toBe(true)
+    expect(validQuery('1&state=unknown')).toBe(false)
+  })
+  it('does not invite a second credit on timeout or a lost response', () => {
+    for (const failure of [new TypeError(), new ApiError(503), new ApiError(408)])
+      expect(operationError(failure)).toContain('نتیجه مشخص نیست')
+    expect(operationError(new ApiError(422, 0, 'limit_exceeded', 250000))).toContain('۲۵۰٬۰۰۰')
   })
 })

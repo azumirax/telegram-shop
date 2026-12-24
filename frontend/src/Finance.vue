@@ -1,0 +1,202 @@
+<script setup lang="ts">
+import { computed, ref, shallowRef } from 'vue'
+import { ArrowRight, ChevronLeft, CircleCheck, Clock3, FileClock, Plus, RefreshCw, Search } from '@lucide/vue'
+import FinanceAction from './FinanceAction.vue'
+import Pager from './Pager.vue'
+import { latin, level, methodNames, stamp, stateNames, validQuery, validUser, type Customer,
+  type Deposit, type Journal, type Reconciliation } from './business'
+import { digits } from './model'
+import { useListing } from './useListing'
+
+const props = defineProps<{ section: 'customers' | 'finance'; csrf: string }>()
+const pending = defineModel<boolean>('pending', { required: true })
+const emit = defineEmits<{ unauthorized: [] }>()
+const tabs = { deposits: 'واریزها', journal: 'دفترکل', reconciliation: 'تطبیق موجودی' }
+type Tab = keyof typeof tabs | 'customers'
+type Row = Deposit | Customer | Journal | Reconciliation
+type Detail = { mode: 'credit' | 'profile'; user?: Customer } | { mode: 'review'; deposit: Deposit }
+const heading = {
+  deposits: ['شناسه کاربر و واریز', 'مبلغ', 'روش شارژ', 'وضعیت'],
+  journal: ['شناسه کاربر و واریز', 'مبلغ', 'روش شارژ', 'مانده پس از ثبت'],
+  customers: ['شناسه کاربر', 'موجودی', 'سطح احراز', 'مانده سقف امروز'],
+  reconciliation: ['شناسه کاربر', 'موجودی', 'جمع دفترکل', 'جمع واریزها'],
+}
+const users = props.section === 'customers'
+const tab = ref<Tab>(users ? 'customers' : 'deposits')
+const detail = shallowRef<Detail>()
+const back = shallowRef<Detail>()
+const returnTo = shallowRef<Detail>()
+const stateFilter = ref(''), query = ref(''), filter = ref(''), success = ref('')
+const permitsId = computed(() => tab.value === 'deposits' || tab.value === 'journal')
+const valid = computed(() => !query.value.trim() || (permitsId.value ? validQuery(query.value) : validUser(query.value)))
+const { loading, failure, data, page, retry, size } = useListing<Row>(() => {
+  const params = new URLSearchParams({ q: filter.value })
+  if (tab.value === 'deposits' && stateFilter.value) params.set('state', stateFilter.value)
+  return tab.value + '?' + params
+}, () => emit('unauthorized'))
+function search() {
+  if (!valid.value) return
+  filter.value = latin(query.value)
+  retry.value++
+}
+function showJournal(uid: number) {
+  returnTo.value = detail.value?.mode === 'profile' ? detail.value : undefined
+  select('journal', String(uid))
+}
+function backToDetails() {
+  detail.value = returnTo.value
+  returnTo.value = undefined
+}
+function select(target: Tab, q = '') {
+  if (target !== 'journal') returnTo.value = undefined
+  query.value = filter.value = q
+  stateFilter.value = success.value = ''
+  tab.value = target
+  detail.value = back.value = undefined
+}
+function open(next: Detail) {
+  success.value = ''
+  back.value = detail.value
+  detail.value = next
+  window.scrollTo(0, 0)
+}
+function close(msg = '') {
+  detail.value = msg ? undefined : back.value
+  back.value = undefined
+  success.value = msg
+  if (!detail.value) retry.value++
+  window.scrollTo(0, 0)
+}
+</script>
+
+<template>
+  <FinanceAction v-if="detail" :key="detail.mode" v-bind="detail" :csrf="csrf" v-model:pending="pending"
+    @close="close" @unauthorized="emit('unauthorized')" @credit="open({ mode: 'credit', user: $event })"
+    @journal="showJournal" />
+  <template v-else>
+    <div v-if="success" class="success mb-5" role="status"><CircleCheck /><div>{{ success }}</div></div>
+    <header class="split mb-5 flex-wrap">
+      <div>
+        <h1>{{ users && tab === 'customers' ? 'کاربران' : 'امور مالی' }}</h1>
+        <p v-if="!users" class="hidden md:block">واریزها را بررسی کنید و تغییرات کیف پول را ببینید.</p>
+      </div>
+      <button v-if="returnTo" class="btn white" @click="backToDetails"><ArrowRight />بازگشت</button>
+      <button v-else-if="users && tab !== 'customers'" class="btn white" @click="select('customers')"><ArrowRight />بازگشت به کاربران</button>
+      <button v-else-if="tab === 'deposits'" class="btn" :disabled="pending" @click="open({ mode: 'credit' })"><Plus />شارژ دستی</button>
+    </header>
+    <div v-if="!users" class="subnav">
+      <button v-for="(label, key) in tabs" :key="key" :aria-current="tab === key ? 'page' : undefined"
+        @click="select(key)">{{ label }}</button>
+    </div>
+    <div v-if="tab === 'deposits' && data?.summary" class="stats">
+      <div class="panel"><div class="icon peach"><Clock3 /></div><div><small>در انتظار بررسی</small>
+        <strong>{{ digits(data.summary.review) }}</strong> رسید</div></div>
+      <div class="panel"><div class="icon"><FileClock /></div><div><small>نتیجه نامشخص</small>
+        <strong>{{ digits(data.summary.unknown) }}</strong> واریز</div></div>
+      <div class="panel"><div class="icon"><CircleCheck /></div><div><small>تایید شده امروز</small>
+        <strong>{{ data.summary.credited_today.toLocaleString('fa-IR') }}</strong> تومان</div></div>
+    </div>
+    <section class="panel">
+      <div class="split pb-4 border-b border-line flex-wrap">
+        <h2>{{ tab === 'customers' ? 'فهرست کاربران' : tabs[tab] }}</h2>
+        <span class="pill neutral">مبالغ به تومان</span>
+      </div>
+      <div class="split flex-wrap mt-4">
+        <form class="flex gap-2 grow max-w-md" @submit.prevent="search">
+          <input v-model="query" type="search" class="field text-sm" maxlength="64" :aria-invalid="!valid"
+            aria-label="جست‌وجو" :placeholder="permitsId ? 'شناسه کاربر یا واریز' : 'شناسه کاربر'" />
+          <button type="submit" class="btn white px-3" aria-label="جست‌وجو" :disabled="!valid || loading"><Search /></button>
+        </form>
+        <div class="flex gap-2">
+          <select v-if="tab === 'deposits'" v-model="stateFilter" class="field text-sm" aria-label="وضعیت واریز">
+            <option value="">همه وضعیت‌ها</option>
+            <option v-for="(label, key) in stateNames" :key="key" :value="key">{{ label }}</option>
+          </select>
+          <button class="btn white px-3" :disabled="loading" @click="retry++" aria-label="دریافت دوباره"><RefreshCw /></button>
+        </div>
+      </div>
+      <p v-if="!valid" class="invalid mt-2">شناسه معتبر وارد کنید.</p>
+      <p v-if="filter" class="mt-3 text-sm">نتایج برای <bdi>{{ filter }}</bdi>
+        <button class="text-brand mr-2" @click="query = filter = ''">حذف جست‌وجو</button></p>
+      <p v-if="loading" class="py-6" role="status">دریافت اطلاعات…</p>
+      <div v-else-if="failure" class="mt-5">
+        <p class="warning" role="alert">{{ failure }}</p>
+        <button class="btn white mt-3" @click="retry++">تلاش دوباره</button>
+      </div>
+      <template v-else-if="data?.items.length">
+        <div class="entry headings mt-5"><span v-for="label in heading[tab]" :key="label">{{ label }}</span></div>
+        <article v-for="row in data.items" :key="'id' in row ? row.id : row.user_id" class="entry">
+          <div>
+            <bdi class="select-all font-semibold">{{ row.user_id }}</bdi>
+            <small v-if="'deposit_id' in row || 'state' in row" class="block text-muted select-all">
+              <bdi>{{ 'deposit_id' in row ? row.deposit_id : row.id }}</bdi>
+            </small>
+          </div>
+          <div><small>{{ heading[tab][1] }}</small>
+            <bdi>{{ ('amount' in row ? row.amount : row.balance).toLocaleString('fa-IR') }}</bdi></div>
+          <template v-if="'method' in row">
+            <div>{{ methodNames[row.method] }}
+              <span class="block text-xs text-muted">{{ stamp('at' in row ? row.at : row.created_at) }}</span>
+            </div>
+            <template v-if="'state' in row">
+              <span class="pill" :class="row.state">{{ stateNames[row.state] }}</span>
+              <button class="btn" :class="{ white: row.state !== 'review' }"
+                @click="open({ mode: 'review', deposit: row })">
+                {{ row.state === 'review' ? 'بررسی' : 'مشاهده' }}<ChevronLeft />
+              </button>
+            </template>
+            <template v-else>
+              <div><small>مانده پس از ثبت</small>{{ row.balance_after.toLocaleString('fa-IR') }}</div>
+              <span class="hint">سند {{ digits(row.id) }}</span>
+            </template>
+          </template>
+          <template v-else-if="'verified_at' in row">
+            <span class="pill" :class="{ neutral: !row.verified_at }">{{ level(row) }}</span>
+            <div><small>مانده سقف امروز</small>{{ row.remaining.toLocaleString('fa-IR') }}</div>
+            <button class="btn white" @click="open({ mode: 'profile', user: row })">مشاهده<ChevronLeft /></button>
+          </template>
+          <template v-else>
+            <div><small>جمع دفترکل</small>{{ row.journal_total.toLocaleString('fa-IR') }}</div>
+            <div><small>جمع واریزها</small>{{ row.settled_total.toLocaleString('fa-IR') }}</div>
+            <button class="pill" :class="{ rejected: !row.matches }" @click="select('journal', String(row.user_id))">
+              {{ row.matches ? 'مطابق' : 'مغایرت' }}<ChevronLeft />
+            </button>
+          </template>
+        </article>
+        <Pager v-model="page" :total="data.total" :size="size" />
+      </template>
+      <p v-else class="mt-6">موردی پیدا نشد.</p>
+    </section>
+  </template>
+</template>
+
+<style scoped>
+.stats { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 15px; margin-bottom: 20px; }
+.stats .panel { display: flex; align-items: center; gap: 13px; padding: 18px; font-size: 13px; color: var(--color-muted); }
+.stats small { display: block; font-weight: 550; }
+.stats strong { font-size: 23px; color: var(--color-ink); }
+.entry { display: grid; grid-template-columns: minmax(0,1.5fr) 1fr 1.15fr 1.1fr 100px; gap: 12px; align-items: center;
+  font-size: 14px; padding: 14px 12px; border-bottom: 1px solid var(--color-line); }
+.entry > * { min-width: 0; }
+.entry .btn { padding-inline: 8px; min-height: 38px; font-size: 13px; }
+.entry div:not(:first-child) small { display: none; }
+.headings { background: #f5f8f6; padding-block: 10px; font-size: 13px; color: var(--color-muted); border: none; border-radius: 9px; }
+.entry .pill { justify-self: start; padding: 5px 9px; }
+.review { background: #ffefd7; color: #874914; }
+.unknown, .open, .sending, .expired { background: #eff3f1; color: var(--color-muted); }
+.rejected { background: #ffebe7; color: #a63427; }
+@media(max-width: 1150px) {
+  .entry { gap: 7px; grid-template-columns: minmax(0,1fr) .8fr 1fr 1fr 88px; padding-inline: 5px; }
+  .stats .icon { display: none; }
+}
+@media(max-width: 820px), (min-width: 971px) and (max-width: 1050px) {
+  .entry { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 12px; }
+  .headings { display: none; }
+  .entry div:not(:first-child) small { display: block; font-size: 12px; color: var(--color-muted); }
+  .entry .btn { justify-self: start; }
+  .stats { gap: 7px; margin-bottom: 14px; }
+  .stats .panel { padding: 9px; font-size: 11px; }
+  .stats strong { font-size: 17px; }
+  .stats small { font-size: 11px; }
+}
+</style>
