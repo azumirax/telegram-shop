@@ -15,19 +15,16 @@ if TYPE_CHECKING:
 
 GROUPS = {
     "main": "منوی اصلی مشتری‌ها",
-    "management": "دکمهٔ مدیریت",
+    "management": "دکمه مدیریت",
     "admin": "منوی مدیریت",
     "shared": "دکمه‌های مشترک",
     "editor": "دکمه‌های ویرایش",
 }
 COLORS = {"default": "پیش‌فرض", "primary": "آبی", "success": "سبز", "danger": "قرمز"}
 LINKS = {
-    "services": ["guide"],
     "guide": ["account"],
     "account": ["topup", "orders"],
-    "topup": ["guide"],
     "orders": ["services"],
-    "support": ["guide"],
 }
 
 
@@ -71,18 +68,23 @@ def group_keys(app: Appearance, group: str, *, hidden: bool = False) -> list[str
     ]
 
 
-def keyboard(app: Appearance, manager: bool) -> list[list[str]]:
+def keyboard(
+    app: Appearance, manager: bool, *, editor: bool = False
+) -> list[list[str]]:
     result = rows(app, group_keys(app, "main"))
-    if manager and app.buttons["manage"].visible:
-        result.append(["manage"])
+    if manager:
+        actions = ["appearance", "manage"] if editor else ["manage"]
+        visible = [k for k in actions if app.buttons[k].visible]
+        if visible:
+            result.append(visible)
     return result
 
 
-def labels(app: Appearance, manager: bool) -> dict[str, str]:
+def labels(app: Appearance, manager: bool, *, editor: bool = False) -> dict[str, str]:
     # Telegram omits icon_custom_emoji_id from a reply button's outgoing text.
     return {
         text: k
-        for row in keyboard(app, manager)
+        for row in keyboard(app, manager, editor=editor)
         for k in row
         for text in (app.buttons[k].label, app.buttons[k].title)
     }

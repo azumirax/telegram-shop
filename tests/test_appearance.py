@@ -83,3 +83,28 @@ def test_positions_and_protected_groups() -> None:
     app.buttons["appearance"].group = "main"
     with pytest.raises(ValueError):
         Appearance.model_validate(app.model_dump())
+
+
+def test_stored_defaults_refresh_once_without_overwriting_custom_menu() -> None:
+    from importlib import import_module
+
+    migration = import_module("migrations.versions.0003_menu_defaults")
+    data = Appearance().model_dump()
+    for k, (old, _) in migration._MESSAGES.items():
+        data["messages"][k] = {"html": old, "plain": old}
+    data["buttons"]["account"]["color"] = "default"
+    data["buttons"]["topup"]["color"] = "danger"
+    data["messages"]["orders"] = {"html": "<b>سفارش</b>", "plain": "سفارش"}
+    assert migration.refresh(data)[0]
+    expected = Appearance()
+    expected.buttons["topup"].color = "danger"
+    expected.messages["orders"] = Message(html="<b>سفارش</b>", plain="سفارش")
+    assert Appearance.model_validate(data) == expected
+    assert migration.refresh(data) == ("", "")
+    assert migration.refresh({}) == ("", "")
+
+
+def test_display_defaults_have_no_vowel_marks() -> None:
+    import re
+
+    assert not re.search(r"[\u064b-\u065f\u0670]", Appearance().model_dump_json())

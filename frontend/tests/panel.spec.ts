@@ -210,3 +210,14 @@ test('unavailable panel can retry and an unassigned manager sees no destinations
   await button(page, 'بررسی دوباره دسترسی').click()
   await expect(page.getByText('فقط مشاهده')).toBeVisible()
 })
+
+test('shows the blue account buttons and lets owners filter deployment history', async ({ page }) => {
+  const mock = await panel(page)
+  await page.goto('./')
+  await expect(page.locator('.keyboard > div').nth(1).locator('.key-primary')).toHaveCount(2)
+  await button(page, 'تاریخچه فعالیت‌ها').click()
+  await page.getByLabel('محل ثبت').selectOption('system')
+  await expect.poll(() => mock.history.get('source')).toBe('system')
+  await page.getByLabel('عضو', { exact: true }).selectOption('system')
+  await expect.poll(() => mock.history.get('role')).toBe('system')
+})

@@ -29,7 +29,7 @@ _INVALID = re.compile(r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\ud800-\udf
 
 
 class ConflictError(Exception):
-    """نسخهٔ قبلی دیگر معتبر نیست."""
+    """نسخه قبلی دیگر معتبر نیست."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -206,8 +206,8 @@ class Shop:
             or page < 1
             or not 1 <= size <= 30
             or len(q) > 100
-            or role not in ("", "owner", "manager")
-            or source not in ("", "telegram", "web")
+            or role not in ("", "owner", "manager", "system")
+            or source not in ("", "telegram", "web", "system")
             or kind not in ("", "settings", "access", "appearance")
         ):
             raise ValueError("Invalid filters")

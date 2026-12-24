@@ -81,7 +81,7 @@ async function login() {
           <template v-else>{{ loading ? 'در حال ورود…' : 'ورود به پنل' }} <ArrowLeft /></template>
         </button>
         <div class="flex items-center justify-center gap-2 mt-6 text-sm text-muted">
-          <ShieldCheck /> ویژهٔ مالک و مدیر فروشگاه
+          <ShieldCheck /> ویژه مالک و مدیر فروشگاه
         </div>
       </form>
       <div class="sky" aria-hidden="true"></div>

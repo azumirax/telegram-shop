@@ -11,6 +11,7 @@ from aiogram.exceptions import TelegramBadRequest, TelegramNetworkError
 from aiogram.methods import (
     AnswerCallbackQuery,
     DeleteMessage,
+    EditMessageReplyMarkup,
     EditMessageText,
     SendMessage,
     TelegramMethod,
@@ -97,6 +98,8 @@ class FakeBot(Bot):
         self.deleted: list[int] = []
         self.answered: list[AnswerCallbackQuery] = []
         self.fail = ""
+        self.fail_delete = False
+        self.disabled: list[int] = []
         self.msg_id = 500
         self.inline: InlineKeyboardMarkup | None = None
 
@@ -105,8 +108,13 @@ class FakeBot(Bot):
     ) -> T:
         if isinstance(method, AnswerCallbackQuery):
             self.answered.append(method)
+        elif isinstance(method, EditMessageReplyMarkup):
+            assert method.message_id and method.reply_markup is None
+            self.disabled.append(method.message_id)
         elif isinstance(method, DeleteMessage):
             self.deleted.append(method.message_id)
+            if self.fail_delete:
+                raise TelegramBadRequest(method=method, message="cannot delete")
         elif isinstance(method, (SendMessage, EditMessageText)):
             if isinstance(method, SendMessage):
                 self.sent.append(method)
@@ -225,7 +233,8 @@ def test_menu_and_rapid_double_tap(key: str) -> None:
         await asyncio.gather(c.say(text), c.say(text))
         assert c.dialog.page == key
         assert c.dialog.active
-        assert len(c.bot.sent) == 2
+        assert len(c.bot.sent) == 3
+        assert c.bot.deleted == [c.dialog.active - 1]
         await asyncio.gather(c.feed(c.tap("home")), c.feed(c.tap("home")))
         assert c.dialog.page == "home"
         assert c.dialog.active == 0
@@ -245,7 +254,7 @@ def test_real_back_deleted_message_and_restart() -> None:
         c.bot.fail = "message to edit not found"
         await c.clicks("back")
         assert c.dialog.active != original and c.dialog.page == "account"
-        await c.clicks("orders", "services", "guide", "back", "back")
+        await c.clicks("orders", "services", "back")
         assert c.dialog.page == "orders"
 
     asyncio.run(scenario())
@@ -423,6 +432,7 @@ def test_wire_order_rtl_and_protected_recovery() -> None:
         kb = c.bot.sent[-1].reply_markup
         assert isinstance(kb, ReplyKeyboardMarkup)
         assert len(kb.keyboard) == 4
+        assert "/appearance" in c.bot.sent[-1].text
         assert [b.text for b in kb.keyboard[1]] == [
             BUTTONS["topup"].label,
             BUTTONS["account"].label,
@@ -520,5 +530,164 @@ def test_premium_button_explicit_rejection_uses_unicode() -> None:
         assert plain.keyboard[3][0].icon_custom_emoji_id is None
         await c.say(b.title)
         assert c.dialog.page == "guide"
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("actor", [OWNER, MANAGER])
+def test_editor_shortcut_respects_live_access_and_saves_custom_layout(
+    actor: int,
+) -> None:
+    async def scenario() -> None:
+        c = ChatApp(actor)
+        await c.say("/start")
+        home = c.bot.sent[-1]
+        assert "/appearance" in home.text
+        assert isinstance(home.reply_markup, ReplyKeyboardMarkup)
+        shortcut = BUTTONS["appearance"].label
+        assert shortcut in [b.text for b in home.reply_markup.keyboard[-1]]
+        await c.say(shortcut)
+        assert c.dialog.page == "appearance"
+        await c.clicks("catalog:main", "button:account")
+        assert {"title", "color", "layout"} <= c.actions().keys()
+        await c.clicks("title")
+        await c.say("حساب من")
+        await c.clicks("paint:success", "layout", "place:2", "preview")
+        await c.say("آزمون منوی حساب")
+        await c.clicks("save")
+        button = c.store.snap.appearance.buttons["account"]
+        assert (button.title, button.color, button.position) == (
+            "حساب من",
+            "success",
+            2,
+        )
+        await c.say("/appearance")
+        assert c.dialog.page == "appearance"
+        await c.clicks("back")
+        assert c.dialog.page == "manage"
+        await c.clicks("appearance")
+        assert c.dialog.page == "appearance"
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("actor", [CUSTOMER_ID, MANAGER])
+def test_non_editor_has_no_shortcut_or_command_access(actor: int) -> None:
+    async def scenario() -> None:
+        c = ChatApp(actor)
+        snap = c.store.snap
+        c.store.snap = replace(
+            snap,
+            policy=replace(snap.policy, grants=frozenset({Permission.VIEW_SETTINGS})),
+        )
+        await c.say("/start")
+        assert "/appearance" not in c.bot.sent[-1].text
+        assert "appearance" not in c.dialog.previous_labels.values()
+        await c.say(BUTTONS["appearance"].label)
+        assert c.dialog.page == "home"
+        for command in ("/appearance", "/start appearance"):
+            await c.say(command)
+            assert c.dialog.page == "denied" and "appearance" not in c.actions()
+        assert c.store.calls == 0
+
+    asyncio.run(scenario())
+
+
+def test_keyboard_switch_sends_last_and_retires_only_superseded_bot_menus() -> None:
+    async def scenario() -> None:
+        c = ChatApp(CUSTOMER_ID)
+        await c.say("/start")
+        anchor = c.dialog.anchor
+        await c.say(BUTTONS["services"].label)
+        old = c.dialog.active
+        stale = c.tap("home")
+        receipt = await c.bot.send_message(CUSTOMER_ID, "رسید پرداخت")
+        note = await c.bot.send_message(CUSTOMER_ID, "پیام مهم")
+        c.bot.fail_delete = True
+        await c.say(BUTTONS["account"].label)
+        assert c.dialog.active == note.message_id + 1
+        assert c.bot.deleted == [old]
+        assert c.bot.disabled == [old]
+        await c.feed(stale)
+        assert c.dialog.page == "account"
+        c.bot.fail_delete = False
+        await c.clicks("topup", "back")
+        assert c.dialog.page == "account" and c.dialog.active == note.message_id + 1
+        old = c.dialog.active
+        await asyncio.gather(
+            *(
+                c.say(BUTTONS[k].label)
+                for k in ("services", "account", "services", "account")
+            )
+        )
+        assert c.bot.deleted[1:] == list(range(old, old + 4))
+        assert c.dialog.active == old + 4 and c.dialog.page == "account"
+        assert c.dialog.anchor == anchor
+        assert not {anchor, receipt.message_id, note.message_id} & set(c.bot.deleted)
+        assert len(c.bot.edits) == 2
+        await c.clicks("home")
+        assert c.dialog.page == "home"
+        assert not {receipt.message_id, note.message_id} & set(c.bot.deleted)
+
+    asyncio.run(scenario())
+
+
+def test_failed_keyboard_send_preserves_active_menu_and_nonce() -> None:
+    async def scenario() -> None:
+        c = ChatApp(CUSTOMER_ID)
+        await c.say(BUTTONS["account"].label)
+        previous = c.dialog
+        c.bot.fail = "network"
+        choice = c.update(BUTTONS["services"].label)
+        await c.feed(choice)
+        await c.feed(choice)
+        assert not c.bot.deleted and c.dialog == previous
+        assert len(c.bot.sent) == 3
+        await c.clicks("topup", "back")
+        assert c.dialog.page == "account"
+
+    asyncio.run(scenario())
+
+
+def test_no_generic_help_on_submenus_and_direct_vs_nested_back() -> None:
+    async def scenario() -> None:
+        c = ChatApp(CUSTOMER_ID)
+        await c.say("/start")
+        kb = c.bot.sent[-1].reply_markup
+        assert isinstance(kb, ReplyKeyboardMarkup)
+        assert [b.style for b in kb.keyboard[1]] == ["primary", "primary"]
+        assert BUTTONS["guide"].label in [b.text for b in kb.keyboard[3]]
+        for k in CUSTOMER:
+            await c.say(BUTTONS[k].label)
+            assert "guide" not in c.actions()
+            if k != "guide":
+                assert "راهنما" not in c.bot.sent[-1].text
+            if k in ("services", "support", "topup", "invite"):
+                assert set(c.actions()) == {"home"}
+            if k == "services":
+                assert "هنوز خدمتی برای سفارش در دسترس نیست." in c.bot.sent[-1].text
+        await c.say(BUTTONS["orders"].label)
+        await c.clicks("services")
+        assert set(c.actions()) == {"back"}
+        await c.clicks("back")
+        assert c.dialog.page == "orders"
+        await c.say(BUTTONS["topup"].label)
+        await c.clicks("home")
+        assert c.dialog.page == "home"
+
+    asyncio.run(scenario())
+
+
+def test_keyboard_replaces_stale_draft_after_settings_change() -> None:
+    async def scenario() -> None:
+        c = ChatApp()
+        await c.edit()
+        await c.clicks("title")
+        c.store.snap = replace(c.store.snap, revision=2)
+        await c.say(BUTTONS["services"].label)
+        assert c.dialog.page == "services" and not c.dialog.draft
+        assert c.store.calls == 0 and c.bot.sent[-1].text.endswith(
+            "هنوز خدمتی برای سفارش در دسترس نیست."
+        )
 
     asyncio.run(scenario())

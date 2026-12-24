@@ -1,3 +1,4 @@
+import json
 import os
 import secrets
 import subprocess
@@ -7,6 +8,8 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
+
+from app.appearance import Appearance
 
 pytestmark = pytest.mark.skipif(os.getenv("SHOP_COMPOSE_TEST") != "1", reason="CI only")
 
@@ -88,6 +91,27 @@ def saved_state(schema: str) -> str:
     )
 
 
+def test_upgrade_menu_and_preserve_later_color_choice() -> None:
+    old = Appearance()
+    old.buttons["account"].color = old.buttons["topup"].color = "default"
+    with downgraded("0002"):
+        sql(f"UPDATE shop.settings SET appearance=$json${old.model_dump_json()}$json$")
+    stored = json.loads(sql("SELECT appearance FROM shop.settings"))
+    assert Appearance.model_validate(stored) == Appearance()
+    assert sql("SELECT count(*) FROM shop.activity WHERE source='system'") == "1"
+    sql("""UPDATE shop.settings SET appearance=jsonb_set(
+        appearance, '{buttons,topup,color}', '"default"')""")
+    with downgraded("0002"):
+        pass
+    assert (
+        sql("SELECT appearance #>> '{buttons,topup,color}' FROM shop.settings")
+        == "default"
+    )
+    assert sql("SELECT count(*) FROM shop.activity WHERE source='system'") == "1"
+    sql("""UPDATE shop.settings SET appearance=jsonb_set(
+        appearance, '{buttons,topup,color}', '"primary"')""")
+
+
 def test_panel() -> None:
     assert status("admin/") == "200"
     script = Path(__file__).with_name("panel_probe.py").read_text(encoding="utf-8")
@@ -103,6 +127,6 @@ def test_panel() -> None:
         assert sql("SELECT version_num FROM alembic_version") == "0001"
         assert sql("SELECT to_regclass('shop.settings') IS NULL") == "t"
         assert saved_state("phase2_saved") == before
-    assert sql("SELECT version_num FROM alembic_version") == "0002"
+    assert sql("SELECT version_num FROM alembic_version") == "0003"
     assert sql("SELECT to_regnamespace('phase2_saved') IS NULL") == "t"
     assert saved_state("shop") == before

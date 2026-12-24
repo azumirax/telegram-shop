@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, onUnmounted, reactive, ref, watch } from 'vue'
-import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Globe, Search, Send, SlidersHorizontal } from '@lucide/vue'
+import { Settings2, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Globe, Search, Send, SlidersHorizontal } from '@lucide/vue'
 import { api, ApiError, errorMessage } from './api'
 import { date, digits, roleNames, time, type Entry } from './model'
 
 const emit = defineEmits<{ unauthorized: [] }>()
 const labels = { settings: 'تغییر نام فروشگاه', appearance: 'ویرایش ظاهر و منوها', access: 'تغییر دسترسی مدیر' }
-const source = { web: 'وب', telegram: 'تلگرام' }
+const actors = { ...roleNames, system: 'سامانه' }
+const source = { web: 'وب', telegram: 'تلگرام', system: 'استقرار' }
 const query = ref('')
 const filters = reactive({ role: '', source: '', kind: '', days: '0', q: '' })
 const showFilters = ref(false)
@@ -70,7 +71,7 @@ watch([filters, page, retry], async (_, __, cleanup) => {
       <div class="options" :class="{ opened: showFilters }">
         <select v-model="filters.role" class="field" aria-label="عضو">
           <option value="">همه اعضا</option>
-          <option v-for="(label, key) in roleNames" :key="key" :value="key">{{ label }}</option>
+          <option v-for="(label, key) in actors" :key="key" :value="key">{{ label }}</option>
         </select>
         <select v-model="filters.kind" class="field" aria-label="بخش">
           <option value="">همه بخش‌ها</option>
@@ -104,9 +105,9 @@ watch([filters, page, retry], async (_, __, cleanup) => {
           <b>{{ labels[entry.kind] }}</b>
           <span class="flex items-center gap-2">
             <span class="avatar" :class="{ manager: entry.role === 'manager' }">{{ entry.actor[0] }}</span>
-            {{ entry.actor }} <small class="text-muted">{{ roleNames[entry.role] }}</small>
+            {{ entry.actor }} <small class="text-muted">{{ actors[entry.role] }}</small>
           </span>
-          <span class="flex items-center gap-2"><Globe v-if="entry.source === 'web'" /><Send v-else />{{ source[entry.source] }}</span>
+          <span class="flex items-center gap-2"><Globe v-if="entry.source === 'web'" /><Send v-else-if="entry.source === 'telegram'" /><Settings2 v-else />{{ source[entry.source] }}</span>
           <span>{{ date(new Date(entry.at)) }}، ساعت <bdi>{{ time(new Date(entry.at)) }}</bdi></span>
           <ChevronUp v-if="expanded === entry.revision" /><ChevronDown v-else />
         </button>

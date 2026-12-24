@@ -25,9 +25,11 @@ from app.bot.dialog import Dialog, keyboard
 from app.bot.views import View
 
 
-def reply(app: Appearance, manager: bool, simple: bool) -> ReplyKeyboardMarkup:
+def reply(
+    app: Appearance, manager: bool, simple: bool, *, editor: bool = False
+) -> ReplyKeyboardMarkup:
     buttons = []
-    for row in keyboard(app, manager):
+    for row in keyboard(app, manager, editor=editor):
         line = []
         # Telegram wire arrays run left-to-right. Domain position 1 is the right edge.
         for key in reversed(row):
@@ -71,6 +73,7 @@ async def display(
     *,
     anchor: Appearance | None = None,
     manager: bool = False,
+    editor: bool = False,
 ) -> int:
     """Retry only explicit rejections. Timeouts and unknown results propagate."""
     message = d.active if anchor is None else 0
@@ -102,7 +105,7 @@ async def display(
                 parse_mode=mode,
                 reply_markup=markup
                 if anchor is None
-                else reply(anchor, manager, simple),
+                else reply(anchor, manager, simple, editor=editor),
                 link_preview_options=options,
             )
             return sent.message_id
@@ -143,8 +146,18 @@ async def display(
                 raise
 
 
-async def remove(bot: Bot, actor: int, message: int) -> None:
-    if message:
-        # Older or already deleted temporary messages cannot always be removed.
-        with suppress(TelegramAPIError, TimeoutError):
-            await bot.delete_message(actor, message)
+async def remove(
+    bot: Bot, actor: int, message: int, *, inline_menu: bool = False
+) -> None:
+    if not message:
+        return
+    try:
+        await bot.delete_message(actor, message)
+    except TelegramBadRequest as error:
+        if inline_menu and "not found" not in error.message.lower():
+            # A rejected deletion can still leave an editable inline menu.
+            with suppress(TelegramAPIError, OSError):
+                await bot.edit_message_reply_markup(chat_id=actor, message_id=message)
+    except (TelegramAPIError, OSError):
+        # Cleanup is best effort. Never resend a page after a cleanup failure.
+        return

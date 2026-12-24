@@ -15,7 +15,7 @@ from app.passwords import verify_password
 _SESSION_SECONDS = 30 * 60
 _DUMMY_HASH = f"s1:{'00' * 16}:{'00' * 32}"
 
-# افزایش شمارنده و تعیین مهلت برای همهٔ پردازه‌ها یک عمل اتمی است.
+# افزایش شمارنده و تعیین مهلت برای همه پردازه‌ها یک عمل اتمی است.
 _LIMIT_LOGIN = """
 local function retry(key, limit, window)
     local count = redis.call('INCR', key)

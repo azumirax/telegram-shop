@@ -21,7 +21,7 @@ from app.shop import ConflictError, Shop, Snapshot
 
 logger = logging.getLogger(__name__)
 STALE = "این دکمه قدیمیه. از منوی تازه استفاده کن."
-UNAVAILABLE = "فعلاً اتصال برقرار نیست. کمی بعد /start رو بفرست."
+UNAVAILABLE = "اتصال برقرار نشد. کمی بعد دوباره /start رو بفرست."
 INVALID = {
     "title": "یک عنوان کوتاه و غیرتکراری بفرست.",
     "icon": "فقط یک ایموجی معمولی یا پرمیوم بفرست.",
@@ -32,21 +32,35 @@ INVALID = {
 }
 
 
-def _message(d: Dialog, msg: Message, snap: Snapshot, actor: int) -> bool:
+def _navigate(d: Dialog, msg: Message, snap: Snapshot, actor: int) -> bool:
+    """Resolve a fresh entry point before interpreting text as draft input."""
+    text = (msg.text or "").strip()
+    if text == "/start":
+        d.start()
+        return True
+    editor = can_edit(snap, actor)
+    commands = labels(snap.appearance, staff(snap, actor), editor=editor)
+    page = (
+        "appearance"
+        if text in {"/appearance", "/start appearance"}
+        else commands.get(text)
+    )
+    if not page:
+        return False
+    # Keep the previous ID only in the snapshot until the replacement is delivered.
+    d.active = 0
+    if page == "appearance" and editor:
+        d.start("manage")
+        d.goto("appearance")
+    else:
+        d.start("denied" if page == "appearance" else page)
+    return True
+
+
+def _message(d: Dialog, msg: Message, snap: Snapshot) -> bool:
     """Return true only for accepted temporary input, never arbitrary chat content."""
     text = (msg.text or "").strip()
-    commands = labels(snap.appearance, staff(snap, actor))
-    if text in {"/start", "/start appearance"}:
-        d.start()
-        if text.endswith(" appearance"):
-            if can_edit(snap, actor):
-                d.goto("manage")
-                d.goto("appearance")
-            else:
-                d.goto("denied")
-    elif text in commands:
-        d.start(commands[text])
-    elif text in d.previous_labels:
+    if text in d.previous_labels:
         d.start()
         d.hint = STALE
     elif text in {"/back", "/cancel"} and d.page != "uncertain":
@@ -146,7 +160,7 @@ class Worker:
                 d.start("denied")
             else:
                 d.start("appearance")
-                d.hint = "تنظیمات تغییر کرده. تغییرت ذخیره نشد. نسخهٔ تازه رو ببین."
+                d.hint = "تنظیمات تغییر کرده. تغییرت ذخیره نشد. نسخه تازه رو ببین."
         except ValueError:
             d.page = "confirm"
             d.hint = "تغییر تازه‌ای ثبت نشد. پیش‌نویس و دلیل رو بررسی کن."
@@ -173,11 +187,13 @@ class Worker:
             else:
                 selection = d.previous_labels.get(event.text or "", "")
                 if selection in CUSTOMER:
+                    old_menu, d.active = d.active, 0
                     d.start("unavailable")
                     d.recovery = selection
                     d.nonce = secrets.token_urlsafe(9)
                     d.active = await display(bot, actor, unavailable(), d)
                     await self._remember(key, d)
+                    await remove(bot, actor, old_menu, inline_menu=True)
                 else:
                     await bot.send_message(actor, UNAVAILABLE)
             return
@@ -186,6 +202,12 @@ class Worker:
         temporary = False
         cb = event if isinstance(event, CallbackQuery) else None
         action = ""
+        if isinstance(event, Message) and event.message_id <= d.previous_input:
+            return
+        if isinstance(event, Message) and _navigate(d, event, snap, actor):
+            d.previous_input = event.message_id
+            await self._show(bot, actor, name, key, d, previous, snap)
+            return
         if _revoked(d, snap, actor):
             d.start("denied")
         elif d.page == "uncertain" and stale:
@@ -194,7 +216,7 @@ class Worker:
                 d.hint = "نتیجه بررسی شد. این تغییر در تنظیمات فعلی ثبت شده."
             else:
                 d.start("appearance")
-                d.hint = "نسخهٔ تازه‌ای ثبت شده. برای بررسی نتیجه، تاریخچه رو ببین."
+                d.hint = "نسخه تازه‌ای ثبت شده. برای بررسی نتیجه، تاریخچه رو ببین."
         elif stale and (cb or d.editing):
             d.start("appearance" if d.editing else "home")
             d.hint = STALE
@@ -215,7 +237,7 @@ class Worker:
                 d.hint = STALE
                 cb = None
         if cb:
-            await _answer(bot, cb, "در حال ذخیرهٔ تغییرات…" if action == "save" else "")
+            await _answer(bot, cb, "در حال ذخیره تغییرات…" if action == "save" else "")
         try:
             if action == "save":
                 snap = await self._commit(key, d, actor, snap)
@@ -228,9 +250,7 @@ class Worker:
                 and not _revoked(previous, snap, actor)
                 and not (stale and previous.editing)
             ):
-                if event.message_id <= d.previous_input:
-                    return
-                temporary = _message(d, event, snap, actor)
+                temporary = _message(d, event, snap)
             if d.draft:
                 Appearance.model_validate(d.draft.model_dump())
         except ValueError:
@@ -258,8 +278,8 @@ class Worker:
         d.nonce = secrets.token_urlsafe(9)
         d.revision = snap.revision
         manager = staff(snap, actor)
-        d.previous_labels = labels(snap.appearance, manager)
-        await self._remember(key, d)
+        editor = can_edit(snap, actor)
+        d.previous_labels = labels(snap.appearance, manager, editor=editor)
         view = render(d, snap, actor, name, self.panel_url)
         home = d.page == "home"
         if (
@@ -272,15 +292,25 @@ class Worker:
                 view if home else render(Dialog(), snap, actor, name, self.panel_url)
             )
             d.anchor = await display(
-                bot, actor, intro, d, anchor=snap.appearance, manager=manager
+                bot,
+                actor,
+                intro,
+                d,
+                anchor=snap.appearance,
+                manager=manager,
+                editor=editor,
             )
             d.active = 0
-            await self._remember(key, d)
-            await remove(bot, actor, previous.anchor)
-            await remove(bot, actor, previous.active)
         if not home:
             d.active = await display(bot, actor, view, d)
-            await self._remember(key, d)
+        # Publish the new message IDs before retiring only our old menu messages.
+        # A failed delivery leaves the previous page usable and a save consumed.
+        await self._remember(key, d)
+        for message_id in (previous.active, previous.anchor):
+            if message_id and message_id not in (d.active, d.anchor):
+                await remove(
+                    bot, actor, message_id, inline_menu=message_id == previous.active
+                )
 
 
 async def run(shop: Shop, cache: Redis, token: str, panel_url: str) -> None:

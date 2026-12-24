@@ -9,8 +9,8 @@ export const appearance: Appearance = {
   buttons: {
     guide: button('راهنمای فروشگاه', '🧭', 4, 2, true),
     services: button('خدمات فروشگاه', '🛍️', 1, 1, true),
-    account: button('حساب کاربری', '👤', 2, 1),
-    topup: button('افزایش موجودی', '💳', 2, 2),
+    account: button('حساب کاربری', '👤', 2, 1, true),
+    topup: button('افزایش موجودی', '💳', 2, 2, true),
     orders: button('سفارش‌های من', '📦', 3, 1),
     support: button('پشتیبانی', '🎧', 3, 2),
     invite: button('دعوت دوستان', '👥', 4, 1),

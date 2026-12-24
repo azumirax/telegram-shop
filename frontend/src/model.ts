@@ -36,8 +36,8 @@ export interface Entry {
   revision: number
   at: string
   actor: string
-  role: Role
-  source: 'web' | 'telegram'
+  role: Role | 'system'
+  source: 'web' | 'telegram' | 'system'
   kind: Exclude<Section, 'history'>
   before: string
   after: string

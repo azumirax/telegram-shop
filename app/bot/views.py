@@ -109,7 +109,7 @@ def _layout(d: Dialog, app: Appearance) -> View:
         )
     lines.append([Option("place:" + str(b.position), "تأیید جایگاه", "primary")])
     return View(
-        f"<b>چینش در {GROUPS[b.group]}</b>\nجای دکمهٔ «{esc(b.title)}» رو انتخاب کن. ترتیب هر ردیف از راست به چپه.",
+        f"<b>چینش در {GROUPS[b.group]}</b>\nجای دکمه «{esc(b.title)}» رو انتخاب کن. ترتیب هر ردیف از راست به چپه.",
         lines,
     )
 
@@ -159,14 +159,14 @@ def _button_editor(d: Dialog, app: Appearance, draft: Appearance) -> View:
         return _layout(d, draft)
     if page == "icon":
         return View(
-            f"<b>آیکون {esc(b.title)}</b>\nیک ایموجی معمولی یا پرمیوم بفرست. شناسهٔ پرمیوم رو از پیامت می‌گیرم.",
+            f"<b>آیکون {esc(b.title)}</b>\nیک ایموجی معمولی یا پرمیوم بفرست. شناسه پرمیوم رو از پیامت می‌گیرم.",
             [[Option("clear_icon", "حذف آیکون")]],
         )
     if page == "fallback":
         return View("یک ایموجی معمولی برای جایگزین بفرست.")
     if page == "icon_preview":
         title = (
-            "شناسهٔ ایموجی پرمیوم رو از پیام گرفتم."
+            "شناسه ایموجی پرمیوم رو از پیام گرفتم."
             if b.custom_emoji_id
             else "پیش‌نمایش آیکون معمولی"
         )
@@ -186,11 +186,11 @@ def _preview(d: Dialog, app: Appearance, draft: Appearance, shop_name: str) -> V
         text = _before_after(app, draft, d)
         save = Option(
             "save",
-            "تأیید بازنشانی" if d.reset else "ذخیرهٔ تغییرات",
+            "تأیید بازنشانی" if d.reset else "ذخیره تغییرات",
             "danger" if d.reset else "success",
         )
         return View(
-            f"<b>تأیید تغییرات</b>\n{text}\nتغییر برای همهٔ استفاده‌کننده‌ها اعمال می‌شه.\n<b>دلیل</b> · {esc(d.reason)}",
+            f"<b>تأیید تغییرات</b>\n{text}\nاین تغییر برای همه اعمال می‌شه.\n<b>دلیل</b> · {esc(d.reason)}",
             [
                 [save],
                 [Option("edit_again", "ویرایش پیش‌نویس"), Option("cancel", "انصراف")],
@@ -200,11 +200,11 @@ def _preview(d: Dialog, app: Appearance, draft: Appearance, shop_name: str) -> V
         message = draft.messages[d.key].render(shop_name, "سارا")
         title = "بازنشانی به پیش‌فرض" if d.reset else "پیش‌نمایش برای سارا"
         return View(
-            f"<b>{title}</b>\n{message.html}\n\n<b>نسخهٔ ساده</b>\n{esc(message.plain)}\nبرای ادامه، دلیل تغییر رو بفرست.",
+            f"<b>{title}</b>\n{message.html}\n\n<b>نسخه ساده</b>\n{esc(message.plain)}\nبرای ادامه، دلیل تغییر رو بفرست.",
             [[Option("reason", "ثبت دلیل و ادامه", "primary")]],
         )
     b = draft.buttons[d.key]
-    explanation = "تغییر در همهٔ صفحه‌هایی که این دکمه رو دارن اعمال می‌شه."
+    explanation = "هر جا این دکمه نمایش داده می‌شه، این تغییر هم اعمال می‌شه."
     if d.key == "home":
         explanation = "عنوان دکمه در هر هفت بخش تغییر می‌کنه."
     title = "بازنشانی به پیش‌فرض" if d.reset else "پیش‌نمایش تغییرات"
@@ -228,7 +228,7 @@ def _editor(d: Dialog, app: Appearance, shop_name: str) -> View:
     if d.page == "appearance":
         lines = [[Option("catalog:" + group, title)] for group, title in GROUPS.items()]
         return View(
-            "<b>مدیریت ظاهر و منوها</b>\nبرای ویرایش دکمه گروهش رو انتخاب کن. برای تغییر متن‌ها «پیام‌های ربات» رو بزن.",
+            "<b>مدیریت ظاهر و منوها</b>\nبرای تغییر عنوان، رنگ یا چینش، اول گروه و بعد دکمه رو انتخاب کن. برای تغییر متن‌ها «پیام‌های ربات» رو بزن.",
             lines + [[Option("messages", "پیام‌های ربات")]],
         )
     if d.page == "catalog":
@@ -248,7 +248,7 @@ def _editor(d: Dialog, app: Appearance, shop_name: str) -> View:
     assert draft is not None
     if d.page == "message":
         return View(
-            f"<b>{MESSAGE_LABELS[d.key]}</b>\nمتن جدید رو با قالب‌بندی تلگرام بفرست. حداکثر ۷۵۰ نویسه.\n<code>{{first_name}}</code> نام مشتری\n<code>{{shop_name}}</code> نام فروشگاه\nنسخهٔ ساده از همین متن ساخته می‌شه.",
+            f"<b>{MESSAGE_LABELS[d.key]}</b>\nمتن جدید رو با قالب‌بندی تلگرام بفرست. حداکثر ۷۵۰ نویسه.\n<code>{{first_name}}</code> نام مشتری\n<code>{{shop_name}}</code> نام فروشگاه\nنسخه ساده از همین متن ساخته می‌شه.",
             [
                 [Option("current", "دیدن پیام فعلی")],
                 [choice(app.buttons["reset"], "reset")],
@@ -263,7 +263,7 @@ def _editor(d: Dialog, app: Appearance, shop_name: str) -> View:
 
 def unavailable() -> View:
     return View(
-        "<b>این بخش باز نشد</b>\nچند لحظهٔ دیگه دوباره امتحان کن یا به منوی اصلی برگرد.",
+        "<b>این بخش باز نشد</b>\nکمی بعد دوباره امتحان کن یا به منوی اصلی برگرد.",
         [
             [Option("retry", "تلاش دوباره", "primary")],
             [Option("home", "بازگشت به منوی اصلی")],
@@ -276,7 +276,12 @@ def render(d: Dialog, shop: "Snapshot", actor: int, name: str, panel_url: str) -
     page = d.page
     if page == "home":
         m = app.messages["welcome"].render(shop.shop_name, name)
-        view = View(m.html, plain=m.plain)
+        hint = ""
+        if can_edit(shop, actor):
+            shortcut = app.buttons["appearance"]
+            path = f"«{shortcut.title}» یا " if shortcut.visible else ""
+            hint = f"\n\nبرای تغییر عنوان، رنگ و چینش دکمه‌ها، {path}/appearance رو بزن."
+        view = View(m.html + esc(hint), plain=m.plain + hint)
     elif page in CUSTOMER:
         b = app.buttons[page]
         msg = app.messages[page].render(shop.shop_name, name)
@@ -295,7 +300,7 @@ def render(d: Dialog, shop: "Snapshot", actor: int, name: str, panel_url: str) -
         )
         if d.trail and d.trail[-1] != "home":
             prev = d.trail[-1]
-            title = app.buttons[prev].title if prev in app.buttons else "صفحهٔ قبل"
+            title = app.buttons[prev].title if prev in app.buttons else "صفحه قبل"
             back = app.buttons["back"]
             if back.visible:
                 view.keys.append(
@@ -315,7 +320,7 @@ def render(d: Dialog, shop: "Snapshot", actor: int, name: str, panel_url: str) -
         person = esc(shop.owner_name if owner else shop.manager_name)
         heading = f"<b>مدیریت فروشگاه {esc(shop.shop_name)}</b>"
         if page == "denied":
-            heading = "<b>دسترسی مدیریت تغییر کرده</b>\nاجازهٔ این تغییر رو نداری. با مالک فروشگاه صحبت کن."
+            heading = "<b>دسترسی به مدیریت</b>\nاین حساب اجازه ویرایش ظاهر رو نداره. اگر مالک هستی، با حساب تلگرامی که برای فروشگاه ثبت شده وارد شو."
         elif owner:
             heading += f"\n{person}، تو مالک فروشگاه هستی.\nدکمه‌ها و پیام‌ها رو همین‌جا ویرایش کن. تنظیمات و دسترسی‌ها توی پنل وب هستن."
         else:
@@ -351,7 +356,7 @@ def render(d: Dialog, shop: "Snapshot", actor: int, name: str, panel_url: str) -
         view = unavailable()
     elif page == "uncertain":
         view = View(
-            "<b>نتیجهٔ ذخیره هنوز مشخص نیست</b>\nدرخواست دوباره ارسال نمی‌شه. نتیجهٔ همین تغییر رو بررسی کن.",
+            "<b>نتیجه ذخیره هنوز مشخص نیست</b>\nدرخواست دوباره ارسال نمی‌شه. نتیجه همین تغییر رو بررسی کن.",
             [
                 [Option("check", "بررسی نتیجه", "primary")],
                 [Option("manage", "بازگشت به مدیریت")],
