@@ -1,0 +1,32 @@
+# فایل اضافی برای اجرای آزمایشی فقط روی دامنهٔ تأییدشده
+services:
+  panel-proxy:
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      NO_PROXY: api
+      no_proxy: api
+      SHOP_PANEL_ORIGIN: ${SHOP_PANEL_ORIGIN:?HTTPS origin required}
+    command:
+      - sh
+      - -ec
+      - |
+        printf '%s' "$$SHOP_PANEL_ORIGIN" | grep -Eq '^https://([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$$'
+        test "$$(printf '%s' "$$SHOP_PANEL_ORIGIN" | wc -l)" -eq 0
+        exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
+    ports:
+      - "443:8443/tcp"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - panel-certs:/data
+    tmpfs: ["/config:mode=0700"]
+    networks: [edge]
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  panel-certs:

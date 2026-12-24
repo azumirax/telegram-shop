@@ -44,5 +44,7 @@ jobs:
         run: |
           npm run e2e
           node tests/composed.mjs
+      - name: HTTPS panel with a local CA
+        run: sh scripts/ci_https.sh
       - if: failure()
         run: docker compose ps -a
