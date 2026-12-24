@@ -1,0 +1,74 @@
+x-app: &app
+  build: .
+  read_only: true
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+  environment:
+    SHOP_ENVIRONMENT: ${SHOP_ENVIRONMENT:?}
+    SHOP_DB_PASSWORD: ${SHOP_DB_PASSWORD:?}
+    SHOP_REDIS_PASSWORD: ${SHOP_REDIS_PASSWORD:?}
+    SHOP_TIMEOUT: ${SHOP_TIMEOUT:-3}
+
+x-health: &health
+  interval: 10s
+  timeout: 5s
+  retries: 5
+  start_period: 10s
+
+services:
+  postgres:
+    image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: shop
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+      SHOP_DB_PASSWORD: ${SHOP_DB_PASSWORD:?}
+    volumes:
+      - postgres:/var/lib/postgresql/data
+      - ./deploy/init.sql:/docker-entrypoint-initdb.d/01.sql:ro
+    healthcheck:
+      <<: *health
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "shop", "-d", "shop"]
+
+  redis:
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    restart: unless-stopped
+    environment:
+      REDISCLI_AUTH: ${SHOP_REDIS_PASSWORD:?}
+    command:
+      - sh
+      - -ec
+      - |
+        case "$$REDISCLI_AUTH" in *[!a-f0-9]*) exit 1;; esac
+        printf 'requirepass %s\n' "$$REDISCLI_AUTH" | exec docker-entrypoint.sh redis-server - --appendonly yes
+    volumes:
+      - redis:/data
+    healthcheck:
+      <<: *health
+      test: ["CMD-SHELL", "redis-cli ping | grep -qx PONG"]
+
+  migrate:
+    <<: *app
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    <<: *app
+    restart: unless-stopped
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    healthcheck:
+      <<: *health
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/ready', timeout=4)"]
+
+volumes:
+  postgres:
+  redis:
+networks:
+  default:
+    internal: true

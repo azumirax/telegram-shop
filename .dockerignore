@@ -1,0 +1,11 @@
+*
+!app/
+!app/*.py
+!migrations/
+!migrations/*.py
+!migrations/versions/
+!migrations/versions/*.py
+!alembic.ini
+!uv.lock
+!pyproject.toml
+**/__pycache__
