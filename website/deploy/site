@@ -50,6 +50,9 @@ case "${1:-}" in
     docker image inspect "starino-web:$RELEASE" >/dev/null
     # Schema v2 only. Never migrate backwards, or replace a live database here.
     python3 -I -c "import sqlite3; assert sqlite3.connect('file:state/database/store.sqlite?mode=ro', uri=True).execute('PRAGMA user_version').fetchone()==(2,)"
+    if [[ $1 = update ]]; then
+      compose run --rm --no-deps -T console initialize </dev/null
+    fi
     if ! activate || ! curl -fsS --max-time 10 -o /dev/null https://starino.top/api/catalog; then
       RELEASE=$prior
       activate

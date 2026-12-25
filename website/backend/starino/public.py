@@ -10,7 +10,7 @@ from fastapi import APIRouter, Response
 from fastapi.responses import HTMLResponse, PlainTextResponse
 
 from .errors import Problem
-from .management import content
+from .management import DEFAULTS, Display, content, display
 from .storage import transaction
 
 BASE = "https://starino.top/"
@@ -32,9 +32,15 @@ ROUTES = {
 
 
 def render(
-    template: str, slug: str, page: dict[str, Any], *, live: bool = False
+    template: str,
+    slug: str,
+    page: dict[str, Any],
+    *,
+    live: bool = False,
+    settings: Display = DEFAULTS,
 ) -> str:
-    title = page["title"] + " | استارینو"
+    brand = settings.brand
+    title = page["title"] + " | " + brand
     intro = page["intro"]
     url = BASE + slug
     data = {
@@ -44,7 +50,7 @@ def render(
         "description": intro,
         "url": url,
         "inLanguage": "fa-IR",
-        "isPartOf": {"@type": "WebSite", "name": "استارینو", "url": BASE},
+        "isPartOf": {"@type": "WebSite", "name": brand, "url": BASE},
     }
     schema = json.dumps(data, ensure_ascii=False).replace("<", r"\u003c")
     # Keep copy editable as text, even in the document head and with JS disabled.
@@ -69,6 +75,11 @@ def render(
             ("contact", "تماس"),
         )
     )
+    if live and slug == "contact":
+        links += (
+            f'<a href="https://t.me/{settings.support}">پشتیبانی تلگرام</a> '
+            f'<a href="https://t.me/{settings.channel}">کانال رسمی</a>'
+        )
     article = "".join(
         f"<h2>{escape(h)}</h2><p>{escape(p)}</p>" for h, p in page.get("sections", [])
     )
@@ -127,7 +138,7 @@ def router(path: Path, html: Path, *, live: bool = False) -> APIRouter:
 
     @api.get("/")
     def home() -> HTMLResponse:
-        return HTMLResponse(render(template, "", pages[""], live=live))
+        return direct("")
 
     @api.get("/{slug}")
     def direct(slug: str) -> HTMLResponse:
@@ -135,6 +146,21 @@ def router(path: Path, html: Path, *, live: bool = False) -> APIRouter:
             raise Problem(404, "page", "صفحه پیدا نشد.")
         with transaction(path, write=False) as db:
             page = content(db).get(slug, {}).get("article", pages[slug])
-        return HTMLResponse(render(template, slug, page, live=live))
+            settings = DEFAULTS
+            if live:
+                _, settings = display(db)
+                if settings.maintenance:
+                    return HTMLResponse(
+                        '<!doctype html><html dir="rtl" lang="fa"><meta charset="utf-8">'
+                        '<meta name="viewport" content="width=device-width, initial-scale=1">'
+                        "<title>تعمیرات فروشگاه</title><main><h1>فروشگاه در حال به‌روزرسانی است</h1>"
+                        "<p>لطفاً کمی بعد دوباره سر بزنید.</p>"
+                        f'<a href="https://t.me/{settings.support}">پشتیبانی تلگرام</a></main></html>',
+                        status_code=503,
+                        headers={"Retry-After": "300", "X-Robots-Tag": "noindex"},
+                    )
+                if not slug:
+                    page = {**page, "intro": settings.hero}
+        return HTMLResponse(render(template, slug, page, live=live, settings=settings))
 
     return api

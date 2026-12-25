@@ -4,7 +4,7 @@ import { initializeSession, session } from './session'
 import type { Draft } from './catalog'
 
 export { default as Checkout } from './components/Checkout.vue'
-export { faq, infoTitles, infoPages, channelUrl, supportUrl } from './info'
+export { faq, infoTitles, infoPages } from './info'
 export { choices, connected, limits, listed, lowest, problem } from './localApi'
 
 export const copy = {

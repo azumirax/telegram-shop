@@ -6,8 +6,9 @@ import ProductPage from './components/ProductPage.vue'
 import InfoPage from './components/InfoPage.vue'
 
 import { labels } from './catalog'
+import { display } from './display'
 import {
-  channelUrl, infoTitles, supportUrl, phone, accountPages, accountLink, loggedIn,
+  infoTitles, phone, accountPages, accountLink, loggedIn,
   Checkout, copy, path, readPath, setTitle, tracking,
 } from './storefront'
 import logo from './assets/brand.svg?inline'
@@ -66,13 +67,13 @@ onUnmounted(() => window.removeEventListener('hashchange', navigate))
           :aria-label="open ? 'بستن فهرست' : 'باز کردن فهرست'" @click="open = !open">
           <X v-if="open" /><Menu v-else />
         </button>
-        <a class="brand" :href="path('')"><img :src="logo" width="134" height="44" alt="استارینو"></a>
+        <a class="brand" :href="path('')"><img :src="logo" width="134" height="44" :alt="display.brand"></a>
         <nav id="nav" aria-label="فهرست اصلی" :class="{ open }">
           <a v-for="(title, key) in nav" :key="key" :href="path(key)"
             :aria-current="page === key ? 'page' : undefined">{{ title }}</a>
         </nav>
         <div class="actions">
-          <a class="bare support" :href="supportUrl" target="_blank" rel="noopener noreferrer" aria-label="پشتیبانی در تلگرام" title="پشتیبانی در تلگرام"><Headset :size="22" /></a>
+          <a class="bare support" :href="display.supportUrl" target="_blank" rel="noopener noreferrer" aria-label="پشتیبانی در تلگرام" title="پشتیبانی در تلگرام"><Headset :size="22" /></a>
           <a class="btn login" :href="path(loggedIn() ? 'account' : 'login')" @click="accountLink">
             <UserRound :size="19" /> {{ loggedIn() ? 'حساب کاربری' : 'ورود / ثبت‌نام' }}
           </a>
@@ -96,11 +97,11 @@ onUnmounted(() => window.removeEventListener('hashchange', navigate))
       <div class="wrap">
         <div class="columns">
           <div>
-            <a class="brand" :href="path('')"><img :src="logo" width="134" height="44" alt="استارینو"></a>
+            <a class="brand" :href="path('')"><img :src="logo" width="134" height="44" :alt="display.brand"></a>
             <p>فروشگاه مستقل استارز و پرمیوم تلگرام<br>از سال ۲۰۲۴ میلادی</p>
             <div class="social">
-              <a :href="supportUrl" target="_blank" rel="noopener noreferrer"><Headset :size="18" /> پشتیبانی</a>
-              <a :href="channelUrl" target="_blank" rel="noopener noreferrer"><Send :size="17" /> کانال رسمی</a>
+              <a :href="display.supportUrl" target="_blank" rel="noopener noreferrer"><Headset :size="18" /> پشتیبانی</a>
+              <a :href="display.channelUrl" target="_blank" rel="noopener noreferrer"><Send :size="17" /> کانال رسمی</a>
             </div>
           </div>
           <div>
@@ -111,7 +112,7 @@ onUnmounted(() => window.removeEventListener('hashchange', navigate))
             <a :href="path(tracking)" @click="accountLink">پیگیری سفارش</a>
           </div>
           <div>
-            <h2>استارینو</h2>
+            <h2>{{ display.brand }}</h2>
             <a v-for="key in ['about','contact','guide','faq']" :key="key" :href="path(key)">{{ infoTitles[key] }}</a>
           </div>
           <div>

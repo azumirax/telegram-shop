@@ -1,6 +1,4 @@
 export const supportHours = 'شنبه تا پنجشنبه، ۱۰ تا ۲۰ به وقت تهران، به‌جز تعطیلات رسمی'
-export const supportUrl = 'https://t.me/Starino_Ad'
-export const channelUrl = 'https://t.me/Stariino'
 
 export const faq: [string, string][] = [
   [

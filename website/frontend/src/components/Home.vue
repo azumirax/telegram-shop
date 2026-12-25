@@ -3,16 +3,17 @@ import { ArrowLeft, AtSign, ChevronDown, ChevronLeft, FileCheck2, Info, ListChec
 import Art from './Art.vue'
 import { lowest, faq, copy, path } from '../storefront'
 import { labels, fa } from '../catalog'
+import { display } from '../display'
 
 import hero from '../assets/hero.webp'
 
 defineProps<{ servicesOnly: boolean }>()
-const products = ['stars', 'premium'] as const
+const products = display.first === 'premium' ? ['premium', 'stars'] as const : ['stars', 'premium'] as const
 const featured = faq.length >= 8 ? [faq[0],faq[1],faq[3],faq[7]] : faq.slice(0,4)
 const upcoming = [
-  ['gift', 'گیفت تلگرام', 'هدیه‌های دیجیتال برای دوستانتان'],
-  ['boost', 'بوست تلگرام', 'ارتقای سطح کانال یا گروه'],
-  ['reaction', 'ری‌اکشن استارزی', 'حمایت از محتوای دلخواهتان'],
+  ['gift', 'گیفت تلگرام', display.gift],
+  ['boost', 'بوست تلگرام', display.boost],
+  ['reaction', 'ری‌اکشن استارزی', display.reaction],
 ] as const
 const steps = [
   [ListChecks, 'محصول را انتخاب کنید', 'تعداد استارز یا دوره پرمیوم را مشخص کنید و مبلغ نهایی را ببینید.'],
@@ -26,8 +27,8 @@ const steps = [
     <section v-if="!servicesOnly" class="hero">
       <div class="wrap stage">
         <div class="copy">
-          <h1>خرید استارز و پرمیوم<br>تلگرام با <span>استارینو<svg viewBox="0 0 200 14" preserveAspectRatio="none" aria-hidden="true"><path d="M2 11Q83 -8 197 9Q207 14 184 12Q90 3 6 14Z" fill="#ffc846"/></svg></span></h1>
-          <p>برای خودتان یا هدیه به دیگران، فقط با نام کاربری تلگرام.</p>
+          <h1>خرید استارز و پرمیوم<br>تلگرام با <span>{{ display.brand }}<svg viewBox="0 0 200 14" preserveAspectRatio="none" aria-hidden="true"><path d="M2 11Q83 -8 197 9Q207 14 184 12Q90 3 6 14Z" fill="#ffc846"/></svg></span></h1>
+          <p>{{ display.hero }}</p>
           <div class="choices">
             <a class="btn" :href="path('stars')"><Art kind="stars" />خرید استارز<ArrowLeft :size="19" /></a>
             <a class="btn secondary" :href="path('premium')"><Art kind="premium" />خرید پرمیوم<ArrowLeft :size="19" /></a>
@@ -40,7 +41,7 @@ const steps = [
     </section>
     <section class="wrap services">
       <div class="title">
-        <component :is="servicesOnly ? 'h1' : 'h2'"><Sparkles />خدمات استارینو</component>
+        <component :is="servicesOnly ? 'h1' : 'h2'"><Sparkles />خدمات {{ display.brand }}</component>
         <a class="text-link" :href="path('prices')">مشاهده قیمت‌ها <ArrowLeft :size="18" /></a>
       </div>
       <div class="catalog">

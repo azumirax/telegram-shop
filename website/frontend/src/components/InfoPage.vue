@@ -4,7 +4,8 @@ import {
   ArrowLeft, ArrowUpLeft, ChevronDown, ChevronLeft, Headphones,
   Info, Megaphone, Phone,
 } from '@lucide/vue'
-import { channelUrl, infoPages, infoTitles, supportUrl, path } from '../storefront'
+import { display } from '../display'
+import { infoPages, infoTitles, path } from '../storefront'
 
 const props = defineProps<{ page: string; phone?: string }>()
 const article = computed(() => infoPages[props.page]!)
@@ -31,14 +32,14 @@ const telephone = computed(() => {
           {{ article.note }}
         </p>
         <div v-if="page === 'contact'" class="channels">
-          <a :href="supportUrl" target="_blank" rel="noopener noreferrer">
+          <a :href="display.supportUrl" target="_blank" rel="noopener noreferrer">
             <Headphones :size="23" aria-hidden="true" />
-            <span>پشتیبانی تلگرام <bdi dir="ltr">@Starino_Ad</bdi></span>
+            <span>پشتیبانی تلگرام <bdi dir="ltr">@{{ display.support }}</bdi></span>
             <ArrowUpLeft :size="19" aria-hidden="true" />
           </a>
-          <a :href="channelUrl" target="_blank" rel="noopener noreferrer">
+          <a :href="display.channelUrl" target="_blank" rel="noopener noreferrer">
             <Megaphone :size="23" aria-hidden="true" />
-            <span>کانال رسمی <bdi dir="ltr">@Stariino</bdi></span>
+            <span>کانال رسمی <bdi dir="ltr">@{{ display.channel }}</bdi></span>
             <ArrowUpLeft :size="19" aria-hidden="true" />
           </a>
           <a v-if="telephone" :href="'tel:' + telephone">
@@ -64,8 +65,8 @@ const telephone = computed(() => {
           </section>
         </div>
         <div v-if="page === 'about'" class="actions">
-          <a class="btn" :href="channelUrl" target="_blank" rel="noopener noreferrer">
-            کانال رسمی استارینو <ArrowUpLeft :size="18" aria-hidden="true" />
+          <a class="btn" :href="display.channelUrl" target="_blank" rel="noopener noreferrer">
+            کانال رسمی {{ display.brand }} <ArrowUpLeft :size="18" aria-hidden="true" />
           </a>
           <a class="btn secondary" :href="path('contact')">تماس با ما</a>
         </div>

@@ -17,6 +17,10 @@ CREATE TABLE IF NOT EXISTS quotes (
  replacement TEXT, order_id TEXT UNIQUE
 );
 CREATE INDEX IF NOT EXISTS quote_scope ON quotes(scope);
+CREATE TABLE IF NOT EXISTS site_display (
+ version INTEGER PRIMARY KEY, actor TEXT NOT NULL, changed INTEGER NOT NULL,
+ reason TEXT NOT NULL, settings TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS site_copy (
  slug TEXT PRIMARY KEY, data TEXT NOT NULL, version INTEGER NOT NULL
 );

@@ -1,0 +1,99 @@
+import json
+import secrets
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from starino import live, public
+from starino.storage import initialize, transaction
+
+
+def test_additive_schema_and_public_controls(tmp_path: Path) -> None:
+    db = tmp_path / "test.sqlite"
+    key = secrets.token_bytes(32)
+    initialize(db, key, live.now())
+    with transaction(db) as conn:
+        conn.execute("DROP TABLE site_display")
+        conn.execute(
+            "INSERT INTO control_history(target,version,enabled,reason,actor,changed) VALUES ('login',1,0,'locked','owner',1)"
+        )
+    initialize(db, key, live.now())
+    (tmp_path / "index.html").write_text(
+        '<html><head><meta charset="UTF-8"></head><body><noscript></noscript>'
+        + live.CLOSED
+        + "</body></html>"
+    )
+    (tmp_path / "pages.json").write_text(
+        json.dumps(
+            {
+                k: {"title": k or "home", "intro": "intro"}
+                for k in public.ROUTES | {"login"}
+            }
+        )
+    )
+    credentials = {r: secrets.token_urlsafe(40) for r in ("owner", "reviewer")}
+    headers = {"Origin": live.ADMIN_ORIGIN, "X-Starino": "1"}
+    url = "/api/manage/display"
+    admin = TestClient(
+        live.console(db, tmp_path, credentials),
+        base_url=live.ADMIN_ORIGIN,
+        headers=headers,
+    )
+    site = TestClient(
+        live.storefront(db, tmp_path, refresh=False), base_url="https://starino.top"
+    )
+    assert admin.get(url).status_code == 403
+    admin.headers["Authorization"] = "Bearer " + credentials["reviewer"]
+    assert admin.get(url).status_code == 403
+    admin.headers["Authorization"] = "Bearer " + credentials["owner"]
+    assert admin.get("/api/manage/controls").json()["services"]["login"]["version"] == 1
+    old = admin.get(url).json()
+    assert old["version"] == 0 and old["settings"]["maintenance"] is False
+    assert old["settings"]["first"] == "stars"
+    change = {"version": 0, "settings": old["settings"], "reason": "private-reason"}
+    for field, v in [
+        ("support", "https://invalid.test"),
+        ("channel", "a/../b"),
+        ("brand", "   "),
+        ("maintenance", "true"),
+        ("first", "gift"),
+    ]:
+        assert (
+            admin.put(
+                url, json={**change, "settings": {**change["settings"], field: v}}
+            ).status_code
+            == 422
+        )
+    change["settings"].update(
+        brand="</title><b>", hero="</script><em>", first="premium"
+    )
+    assert admin.put(url, json=change).status_code == 200
+    assert admin.put(url, json=change).status_code == 409
+    assert admin.get(url).json()["history"][0]["reason"] == "private-reason"
+    assert site.get(url).status_code == 403
+    res = site.get("/api/catalog")
+    assert "private-reason" not in res.text
+    assert res.json()["display"]["first"] == "premium"
+    html = site.get("/").text
+    assert "</title><b>" not in html and "</script><em>" not in html
+    assert "&lt;/script&gt;&lt;em&gt;" in html
+    change["settings"]["maintenance"] = True
+    assert admin.put(url, json={**change, "version": 1}).status_code == 200
+    for route in ["/", "/contact", "/login", "/api/catalog"]:
+        assert site.get(route).status_code == 503
+    assert site.get("/health").status_code == 200
+    assert site.post("/api/start").status_code == 403
+    assert (
+        site.post(
+            "/api/prices",
+            json={"product": "stars", "amount": 100},
+            headers={"origin": "https://starino.top", "x-starino": "1"},
+        ).status_code
+        == 503
+    )
+    change["settings"]["maintenance"] = False
+    assert admin.put(url, json={**change, "version": 2}).status_code == 200
+    initialize(db, key, live.now())
+    assert site.get("/").status_code == 200
+    assert admin.get(url).json()["version"] == 3
+    assert not site.get("/api/catalog").json()["login_enabled"]

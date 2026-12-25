@@ -662,8 +662,63 @@
       page.replaceChildren(rate,grid(manual,cycle),card(txt('h2','محصول و بسته'),label('محصول',selectProduct),editor),catalog,card(log(priceHistory(history))))
     }
 
+    function displayPanel(){
+      const fields={brand:'نام برند',hero:'متن زیر عنوان اصلی',channel:'کانال تلگرام',support:'پشتیبانی تلگرام',
+        first:'ترتیب محصولات',stars:'شرح استارز',premium:'شرح پرمیوم',gift:'شرح گیفت',boost:'شرح بوست',reaction:'شرح ری‌اکشن',maintenance:'حالت تعمیرات'}
+      const details=el('details',{id:'display'},txt('summary','مشخصات سایت و حالت تعمیرات'))
+      const editor=stack()
+      const refresh=button('دریافت نسخهٔ تازه',()=>run(load))
+      const status=el('div')
+      details.append(stack(split(status,refresh),editor))
+      details.addEventListener('toggle',()=>{
+        if(details.open&&!editor.childElementCount) run(load)
+      })
+      async function load(){
+        const {version,settings,history}=await api('display')
+        status.replaceChildren(line(tag('نسخهٔ '+fa(version)),tag(settings.maintenance?'در حال تعمیرات':'نمایش عادی سایت',settings.maintenance)))
+        const description=(key,maxlength)=>label(fields[key],area(key,settings[key],{maxlength}))
+        const username=key=>label(fields[key],input(key,settings[key],{
+          maxlength:32,dir:'ltr',spellcheck:'false',autocapitalize:'off'
+        }))
+        const choices={stars:'ابتدا استارز، سپس پرمیوم',premium:'ابتدا پرمیوم، سپس استارز'}
+        const update=form(async data=>{
+          const reason=data.reason.trim()
+          const next=Object.fromEntries(Object.keys(fields).map(k=>[k,data[k].trim()]))
+          if(!reason||Object.values(next).some(v=>!v)) throw new Notice('همهٔ فیلدها و دلیل تغییر را کامل کنید.')
+          if(![next.channel,next.support].every(v=>/^[a-zA-Z][a-zA-Z0-9_]{3,30}[a-zA-Z0-9]$/.test(v)))
+            throw new Notice('نام کاربری تلگرام را بدون @ و نشانی پیوند وارد کنید.')
+          next.maintenance=next.maintenance==='true'
+          const changed=Object.keys(fields).filter(k=>settings[k]!==next[k])
+          if(!changed.length) throw new Notice('مشخصات تغییری نکرده است.')
+          const summary=changed.map(k=>fields[k]+' • '+(k==='first'?choices[next[k]]:k==='maintenance'?toggle[next[k]]:next[k]))
+          if(changed.includes('maintenance')) summary.unshift(next.maintenance?
+            'بازدیدکنندگان به‌جای سایت عمومی صفحهٔ تعمیرات را می‌بینند.':'صفحهٔ تعمیرات برداشته می‌شود و سایت عمومی دوباره نمایش داده خواهد شد.')
+          summary.push('دلیل تغییر • '+reason)
+          if(!await confirmChange(summary.join('\n'))) return
+          await api('display','PUT',{version,settings:next,reason})
+          await load()
+          feedback('مشخصات سایت ذخیره شد.')
+        },grid(label(fields.brand,input('brand',settings.brand,{maxlength:30})),label(fields.first,options('first',choices,settings.first))),
+          description('hero',200),grid(description('stars',200),description('premium',200)),
+          txt('h3','خدمات به‌زودی'),grid(...['gift','boost','reaction'].map(k=>description(k,120))),
+          txt('h3','راه‌های ارتباطی'),hint('فقط نام کاربری تلگرام را بدون @ وارد کنید.'),
+          grid(username('channel'),username('support')),
+          label(fields.maintenance,options('maintenance',{false:'غیرفعال • نمایش سایت',true:'فعال • نمایش صفحهٔ تعمیرات'},settings.maintenance)),
+          hint('حالت تعمیرات فقط بر سایت عمومی اثر دارد. دسترسی مدیریت و خدمات ربات تغییری نمی‌کنند.'),
+          label('دلیل تغییر مشخصات',area('reason')),save('ذخیرهٔ مشخصات سایت'))
+        editor.replaceChildren(update,log(history.map(item=>stack(
+          split(txt('strong','نسخهٔ '+fa(item.version)),hint(who(item.actor)+' • '+date(item.changed))),txt('p',item.reason)))))
+      }
+      return card(details)
+    }
+
     const names={about:'دربارهٔ ما',guide:'راهنمای خرید',delivery:'تحویل',refunds:'استرداد',faq:'پرسش‌ها',contact:'تماس',terms:'قوانین',privacy:'حریم خصوصی'}
     async function showContent(){
+      const articles=stack()
+      page.replaceChildren(displayPanel(),articles)
+      await showArticles(articles)
+    }
+    async function showArticles(articles){
       const {pages,history}=await api('content')
       const choose=options('slug',names,slug)
       const editor=stack()
@@ -689,7 +744,7 @@
           if(!article.title||!article.intro||sectionsData.flat().some(t=>!t)) throw new Notice('عنوان و متن همهٔ بخش‌ها را کامل کنید.')
           if(!await confirmChange('ذخیرهٔ محتوای '+names[slug]+' با عنوان «'+article.title+'» در سایت؟')) return
           await api('content/'+id(slug),'PUT',{version,article})
-          await navigate('content')
+          await showArticles(articles)
           feedback('متن صفحه ذخیره شد.')
         },label('عنوان صفحه',input('title',article.title,{maxlength:100})),
           label('مقدمه',area('intro',article.intro,{maxlength:500})),sections,
@@ -703,7 +758,7 @@
         return el('details',{},txt('summary',names[item.slug]+' • نسخهٔ '+fa(item.version)+' • '+who(item.actor)+' • '+date(item.changed)),
           txt('h3',article.title),txt('p',article.intro),article.sections.map(([head,text])=>el('div',{},txt('h3',head),txt('p',text))))
       })
-      page.replaceChildren(card(label('صفحه',choose),hint('تغییر صفحه پیش از ذخیره، ویرایش جاری را کنار می‌گذارد.'),editor),card(log(events)))
+      articles.replaceChildren(card(label('صفحه',choose),hint('تغییر صفحه پیش از ذخیره، ویرایش جاری را کنار می‌گذارد.'),editor),card(log(events)))
     }
   </script>
 </body>

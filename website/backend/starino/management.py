@@ -1,13 +1,14 @@
 """رابط مستقل مدیریت نمونه. هیچ کلیدی در سند مرورگر قرار نمی‌گیرد."""
 
 import json
+import re
 import secrets
 import sqlite3
 from collections.abc import Callable
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Body, Depends, Header, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
 from . import controls, orders, pricing
 from .errors import Problem
@@ -19,6 +20,86 @@ class Form(BaseModel):
     model_config = ConfigDict(
         extra="forbid", strict=True, hide_input_in_errors=True, str_max_length=2048
     )
+
+
+Username = Annotated[
+    str, StringConstraints(pattern=r"^[A-Za-z][A-Za-z0-9_]{3,30}[A-Za-z0-9]$")
+]
+Description = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)
+]
+Future = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)
+]
+
+
+class Display(Form):
+    brand: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=30)
+    ]
+    hero: Description
+    stars: Description
+    premium: Description
+    channel: Username
+    support: Username
+    first: Literal["stars", "premium"]
+    gift: Future
+    boost: Future
+    reaction: Future
+    maintenance: bool
+
+    @field_validator("brand", "hero", "stars", "premium", "gift", "boost", "reaction")
+    @classmethod
+    def plain_text(cls, value: str) -> str:
+        if re.search(r"//|www\.|\bt\.me/|[a-z]+:", value, re.IGNORECASE):
+            raise ValueError("پیوند در این فیلد مجاز نیست.")
+        return value
+
+
+class DisplayEdit(Form):
+    version: int
+    settings: Display
+    reason: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)
+    ]
+
+
+DEFAULTS = Display(
+    brand="استارینو",
+    hero="برای خودتان یا هدیه به دیگران، فقط با نام کاربری تلگرام.",
+    stars="برای خرید محتوای دیجیتال و حمایت از سازندگان در تلگرام.",
+    premium="با پرمیوم، فایل‌های بزرگ‌تر بفرستید، صدا را به متن تبدیل کنید و از امکانات بیشتر چت استفاده کنید.",
+    channel="Stariino",
+    support="Starino_Ad",
+    first="stars",
+    gift="هدیه‌های دیجیتال برای دوستانتان",
+    boost="ارتقای سطح کانال یا گروه",
+    reaction="حمایت از محتوای دلخواهتان",
+    maintenance=False,
+)
+
+
+def display(db: sqlite3.Connection) -> tuple[int, Display]:
+    row = db.execute(
+        "SELECT version,settings FROM site_display ORDER BY version DESC LIMIT 1"
+    ).fetchone()
+    if row is None:
+        return 0, DEFAULTS
+    return row[0], Display.model_validate_json(row[1])
+
+
+def appearance(db: sqlite3.Connection) -> Data:
+    version, settings = display(db)
+    return {
+        "version": version,
+        "settings": settings.model_dump(),
+        "history": [
+            dict(r)
+            for r in db.execute(
+                "SELECT version,actor,changed,reason FROM site_display ORDER BY version DESC LIMIT 50"
+            )
+        ],
+    }
 
 
 class Edit(Form):
@@ -127,6 +208,25 @@ def router(
         else:
             pricing.configure(db, form.changes, role, clock())
         return pricing.settings(db)
+
+    @api.get("/display")
+    def read_display(role: Owner, db: DB) -> Data:
+        return appearance(db)
+
+    @api.put("/display")
+    def write_display(role: Owner, db: DB, form: DisplayEdit) -> Data:
+        check_version(form.version, display(db)[0])
+        db.execute(
+            "INSERT INTO site_display(version,actor,changed,reason,settings) VALUES(?,?,?,?,?)",
+            (
+                form.version + 1,
+                role,
+                clock(),
+                form.reason,
+                form.settings.model_dump_json(),
+            ),
+        )
+        return appearance(db)
 
     @api.get("/content")
     def pages(role: Owner, db: DB) -> Data:

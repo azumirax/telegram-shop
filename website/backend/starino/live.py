@@ -97,6 +97,13 @@ def protect(app: FastAPI, origin: str, *, private: bool) -> None:
         return response
 
 
+def _available(db: sqlite3.Connection) -> management.Display:
+    _, settings = management.display(db)
+    if settings.maintenance:
+        raise Problem(503, "maintenance", "فروشگاه در حال به‌روزرسانی است.")
+    return settings
+
+
 def storefront(
     path: Path,
     dist: Path,
@@ -143,6 +150,7 @@ def storefront(
         phone = contact.read_text().strip() if contact and contact.is_file() else ""
         with transaction(path, write=False) as db:
             return {
+                "display": _available(db).model_dump(exclude={"maintenance"}),
                 **quotes.catalog(db, now()),
                 "pages": management.content(db),
                 "login_enabled": False,
@@ -156,6 +164,7 @@ def storefront(
     def price(form: Choice) -> Data:
         amount = pricing.parse_amount(form.product, form.amount)
         with transaction(path, write=False) as db:
+            _available(db)
             return {"price": pricing.price(db, form.product, amount, now())["price"]}
 
     app.include_router(public.router(path, html, live=True))

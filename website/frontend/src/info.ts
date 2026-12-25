@@ -1,6 +1,8 @@
 // توضیحات مخصوص نسخه‌های خصوصی، جدا از متن قابل انتشار.
 import { faq, infoPages } from './articles.ts'
+import { display } from './display.ts'
 export * from './articles.ts'
+export const supportUrl = display.supportUrl
 
 const preview = 'در این پیش‌نمایش، ورود و خرید آزمایشی‌اند. از اطلاعات ساختگی استفاده کنید. پیامکی ارسال نمی‌شود و پرداخت و تحویل واقعی نداریم.'
 for (const page of Object.values(infoPages)) {

@@ -2,6 +2,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { ArrowLeft, ArrowRight, Check, ChevronDown, Gift, Info, UserRound } from '@lucide/vue'
 import Art from './Art.vue'
+import { display } from '../display'
 import {
   connected, problem, choices, listed, limits, begin, savedSelection, saveSelection, copy, path, customPrice,
 } from '../storefront'
@@ -122,7 +123,7 @@ async function purchase() {
           <Art :kind="kind" />
           <div>
             <h1>خرید {{ labels[kind] }}</h1>
-            <p>{{ stars ? 'برای خرید محتوای دیجیتال و حمایت از سازندگان در تلگرام.' : 'با پرمیوم، فایل‌های بزرگ‌تر بفرستید، صدا را به متن تبدیل کنید و از امکانات بیشتر چت استفاده کنید.' }}</p>
+            <p>{{ display[kind] }}</p>
           </div>
         </div>
         <h2 id="select-amount">{{ stars ? 'تعداد استارز' : 'مدت اشتراک' }}</h2>

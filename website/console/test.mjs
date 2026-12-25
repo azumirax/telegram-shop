@@ -28,6 +28,10 @@ async function verify(width) {
   const access={enabled:true,version:1}
   const controls={login:{locked:true,enabled:false,version:0},ordering:{locked:true,enabled:false,version:0},reviewer:{enabled:true,version:1}}
   const article={title:'آشنایی با استارینو',intro:'متن نمونه',sections:[['خرید','نمونهٔ متن خرید']]}
+  const display={version:3,history:[],settings:{
+    brand:'استارینو',hero:'توضیح نمونه',stars:'شرح استارز',premium:'شرح پرمیوم',channel:'demo_channel',
+    support:'demo_support',first:'stars',gift:'گیفت',boost:'بوست',reaction:'ری‌اکشن',maintenance:false
+  }}
   const defaults={profit:'3',fee:0,rounding:'half_up',enabled:true}
   const settings={version:2,rate:'200000',rate_at:now,source:'manual',automatic:false,interval:300,ttl:600,max_age:900,
     connection:'manual',packages:[50,75,100],minimum:50,maximum:10000000,periods:[3,6,12],reference_date:'2026-12-25',
@@ -81,6 +85,12 @@ async function verify(width) {
       case 'content': return respond({pages:{about:{version:0,article}},history:[{slug:'about',version:0,actor:'owner',changed:now,data:JSON.stringify(article)}]})
       case 'content/about':
         Object.assign(article,body.article)
+        return respond({})
+      case 'display':
+        if(method==='GET') return respond(display)
+        if(body.version!==display.version) return route.fulfill({status:409,json:{error:'outdated',message:'تغییر هم‌زمان'}})
+        display.settings=body.settings
+        display.history.unshift({actor:role,version:++display.version,changed:now,reason:body.reason})
         return respond({})
       case 'pricing':
         if(!body) return respond({settings,history:[{action:'manual',actor:'owner',at:now,details:{rate:settings.rate},version:settings.version}]})
@@ -195,6 +205,46 @@ async function verify(width) {
     await confirm()
     assert.equal(last().body.version,0)
     assert.deepEqual(last().body.article.sections.at(-1),['موضوع','متن'])
+    await locator('input[name=title]').fill('پیش‌نویس مقاله')
+    await locator('#display > summary').click()
+    const field=name=>locator('#display [name='+name+']')
+    await expect(field('brand')).toHaveValue('استارینو')
+    await check()
+    for(const [name,max] of Object.entries({brand:30,hero:200,stars:200,premium:200,gift:120,boost:120,reaction:120,channel:32,support:32}))
+      await expect(field(name)).toHaveAttribute('maxlength',String(max))
+    await field('support').fill('@example')
+    await field('reason').fill('آزمون تنظیمات')
+    await click('ذخیرهٔ مشخصات سایت')
+    await expect(locator('#notice')).toContainText('بدون @')
+    await field('support').fill('sample_support')
+    await field('first').selectOption('premium')
+    await field('maintenance').selectOption('true')
+    const original={...display.settings}
+    await click('ذخیرهٔ مشخصات سایت')
+    await expect(locator('#confirm-text')).toContainText('صفحهٔ تعمیرات')
+    await click('انصراف')
+    assert.equal(last().endpoint,'content/about')
+    await click('ذخیرهٔ مشخصات سایت')
+    await confirm()
+    assert.deepEqual(last(),{method:'PUT',endpoint:'display',body:{version:3,reason:'آزمون تنظیمات',
+      settings:{...original,first:'premium',support:'sample_support',maintenance:true}}})
+    await expect(locator('input[name=title]')).toHaveValue('پیش‌نویس مقاله')
+    await locator('#display details summary').click()
+    await expect(locator('#display .events')).toContainText('آزمون تنظیمات')
+    display.version++
+    await field('maintenance').selectOption('false')
+    await field('reason').fill('پایان تعمیرات')
+    await click('ذخیرهٔ مشخصات سایت')
+    await confirm()
+    await expect(locator('#notice')).toContainText('تغییر هم‌زمان')
+    assert.equal(display.settings.maintenance,true)
+    await click('دریافت نسخهٔ تازه')
+    await expect(field('maintenance')).toHaveValue('true')
+    await field('maintenance').selectOption('false')
+    await field('reason').fill('پایان تعمیرات')
+    await click('ذخیرهٔ مشخصات سایت')
+    await confirm()
+    assert.equal(display.settings.maintenance,false)
     await page.reload()
     await expect(locator('#workspace')).toBeHidden()
     row.stage='review'

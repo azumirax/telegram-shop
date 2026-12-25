@@ -1,12 +1,13 @@
 // Public entry point. Only anonymous product data can cross the network.
+import { applyDisplay, display, type Display } from './display'
 import { infoPages, infoTitles, faq } from './articles'
 import { packages, periods, type Draft, type Product } from './catalog'
 export { default as Checkout } from './components/PublicLogin.vue'
-export { faq, infoTitles, infoPages, channelUrl, supportUrl } from './articles'
+export { faq, infoTitles, infoPages } from './articles'
 
 const availability = 'فعلاً ورود و ثبت سفارش فعال نیست. می‌توانید محصولات و قیمت‌ها را بررسی کنید.'
 export const copy = {
-  footer: 'استارینو · فروشگاه مستقل خدمات تلگرام',
+  get footer() { return display.brand + ' · فروشگاه مستقل خدمات تلگرام' },
   availability,
   prices: 'مبلغ‌ها به تومان هستند. در حال حاضر ثبت سفارش و پرداخت فعال نیست.',
   recipient: 'فقط قالب نام کاربری بررسی می‌شود. آن را با شناسه حساب تلگرام گیرنده تطبیق دهید.',
@@ -25,6 +26,7 @@ export function setTitle() { /* Each page has a canonical, server-rendered title
 
 type Catalog = Record<Product, Record<number, number>> & {
   minimum: number; maximum: number; phone?: string | null
+  display?: Partial<Display>
   pages?: Record<string, {article: typeof infoPages[string]}>
 }
 let catalog: Catalog = { stars: {}, premium: {}, minimum: 50, maximum: 10000000 }
@@ -47,6 +49,7 @@ export async function initialize() {
     const data: Catalog = await request('catalog')
     if (!data.stars || !data.premium) return
     catalog = data
+    applyDisplay(data.display)
     for (const [slug, entry] of Object.entries(data.pages ?? {})) {
       if (!Object.hasOwn(infoPages, slug)) continue
       Object.assign(infoPages[slug], entry.article)
