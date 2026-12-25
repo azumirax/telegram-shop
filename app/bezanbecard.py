@@ -1,4 +1,4 @@
-"""ارتباط با API آزمایشی پذیرنده. هیچ پاسخ HTTP به تنهایی مجوز شارژ نیست."""
+"""ارتباط با API پذیرنده. هیچ پاسخ HTTP به تنهایی مجوز شارژ نیست."""
 
 import asyncio
 import json
@@ -7,7 +7,7 @@ import re
 import time
 from dataclasses import dataclass, field
 from email.utils import parsedate_to_datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
 
 import httpx
@@ -16,6 +16,7 @@ from pydantic import SecretStr
 if TYPE_CHECKING:
     from app.providers import GatewayConfig
 
+Environment = Literal["sandbox", "production"]
 _BASE = "https://a.bezanbecard.com/v1"
 _VERSION = "2026-10-01"
 _RETURN = "/payments/bezanbecard/return"
@@ -62,6 +63,16 @@ class Payment:
     checkout_url: str
 
 
+def key_matches(token: str, environment: Environment) -> bool:
+    # The published reference documents the sk_ family and the sandbox prefix.
+    # For production the account's authenticated livemode is authoritative.
+    if not re.fullmatch(r"sk_[!-~]{1,1021}", token):
+        return False
+    if environment == "sandbox":
+        return bool(re.fullmatch(r"sk_test_[!-~]+", token))
+    return environment == "production" and not token.startswith("sk_test_")
+
+
 def _valid_amount(amount: int) -> bool:
     return type(amount) is int and 1_000 <= amount <= 200_000_000
 
@@ -72,7 +83,7 @@ def payload(
     """Build the exact bytes persisted with the idempotency key, before network I/O."""
     config.validate_origin(origin)
     if (
-        config.environment != "sandbox"
+        config.environment not in ("sandbox", "production")
         or config.return_url != origin.rstrip("/") + _RETURN
         or config.callback_url != origin.rstrip("/") + _WEBHOOK
         or not isinstance(operation, UUID)
@@ -103,7 +114,12 @@ def _checkout(value: Any) -> bool:
 
 
 def parse(
-    data: dict[str, Any], operation: UUID, amount: int, payment_id: str | None = None
+    data: dict[str, Any],
+    operation: UUID,
+    amount: int,
+    payment_id: str | None = None,
+    *,
+    environment: Environment = "sandbox",
 ) -> Payment | None:
     """Validate the identity and units. Reconciliation separately decides finality."""
     if (
@@ -114,7 +130,8 @@ def parse(
         or not _payment_id(data.get("id"))
         or (payment_id is not None and data["id"] != payment_id)
         or data.get("reference") != str(operation)
-        or data.get("livemode") is not False
+        or environment not in ("sandbox", "production")
+        or data.get("livemode") is not (environment == "production")
         or data.get("currency") != "irr"
         or type(data.get("amount")) is not int
         or data["amount"] != amount * 10
@@ -169,7 +186,7 @@ def _unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
-def _response(response: httpx.Response) -> Result:
+def _response(response: httpx.Response, environment: Environment) -> Result:
     try:
         data = response.json(object_pairs_hook=_unique)
     except (ValueError, RecursionError):
@@ -196,15 +213,27 @@ def _response(response: httpx.Response) -> Result:
     if (
         not isinstance(data, dict)
         or "error" in data
-        or data.get("livemode", False) is not False
+        or (
+            "livemode" in data and data["livemode"] is not (environment == "production")
+        )
     ):
         return Result("invalid_response")
     return Result("ok", data)
 
 
 class Contract:
-    def __init__(self, client: httpx.AsyncClient):
+    def __init__(self, client: httpx.AsyncClient, environment: Environment = "sandbox"):
+        if environment not in ("sandbox", "production"):
+            raise ValueError("Invalid environment")
         self.client = client
+        self.environment = environment
+
+    def for_environment(self, environment: Environment) -> "Contract":
+        return (
+            self
+            if self.environment == environment
+            else Contract(self.client, environment)
+        )
 
     async def _call(
         self,
@@ -216,7 +245,7 @@ class Contract:
         key: UUID | None = None,
     ) -> Result:
         token = secret.get_secret_value()
-        if not re.fullmatch(r"sk_test_[!-~]{1,1016}", token):
+        if not key_matches(token, self.environment):
             return Result("validation_error")
         headers = {
             "Authorization": f"Bearer {token}",
@@ -241,7 +270,7 @@ class Contract:
                 response = await self.client.send(
                     request, auth=None, follow_redirects=False
                 )
-                return _response(response)
+                return _response(response, self.environment)
         except (httpx.HTTPError, httpx.InvalidURL, OSError, ValueError, RecursionError):
             return Result("unknown")
 
@@ -292,7 +321,7 @@ class Contract:
                     not isinstance(item, dict)
                     or item.get("object") != "payment"
                     or not _payment_id(item.get("id"))
-                    or item.get("livemode") is not False
+                    or item.get("livemode") is not (self.environment == "production")
                 ):
                     return Result("invalid_response")
                 if item["id"] in seen:
@@ -314,6 +343,8 @@ class Contract:
         amount: int | None = None,
     ) -> Result:
         """Test helper accepts only a verified sandbox payment, never a live one."""
+        if self.environment != "sandbox":
+            return Result("validation_error")
         if amount is not None and (type(amount) is not int or not 0 < amount < 2**63):
             return Result("validation_error")
         candidate = await self.get(secret, payment_id)

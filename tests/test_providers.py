@@ -182,3 +182,48 @@ def test_write_only_key_confirmed_and_no_unknown_fields() -> None:
     for invalid in invalid_values:
         with pytest.raises(ValidationError):
             ProviderChange.model_validate({**fields, **invalid})
+
+
+def test_probe_without_change_needs_no_reason() -> None:
+    from app.provider_api import TestRequest as Check
+
+    assert Check.model_validate({"confirmed": True, "revision": 1}).reason == ""
+    with pytest.raises(ValidationError):
+        ProviderChange.model_validate(
+            {"confirmed": True, "enabled": False, "revision": 1, "gateway": {}}
+        )
+    with pytest.raises(ValidationError):
+        GatewayConfig.model_validate({"environment": "live"})
+
+
+@pytest.mark.parametrize(
+    "livemode, status",
+    [(False, "invalid_response"), (True, "ok"), (None, "invalid_response")],
+)
+def test_production_account_checked_by_mode(livemode: bool | None, status: str) -> None:
+    from app.providers import check_account
+
+    async def run() -> None:
+        def handle(req: httpx.Request) -> httpx.Response:
+            assert req.method == "GET" and req.url.path == "/v1/account"
+            return httpx.Response(
+                200,
+                json={
+                    "object": "account",
+                    "id": "acct_real",
+                    "status": "active",
+                    "livemode": livemode,
+                    "capabilities": {"api": True},
+                },
+            )
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as c:
+            result = await check_account(
+                c,
+                SecretStr("sk_fixture_production"),
+                GatewayConfig(environment="production"),
+            )
+            assert result[0] == status
+            assert result[1] == ("acct_real" if status == "ok" else "")
+
+    asyncio.run(run())

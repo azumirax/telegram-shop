@@ -391,7 +391,7 @@ async def _orders(shop: Shop, service: Providers, old_key: str) -> None:
         tested = await service.check(_OWNER, "gateway", 4, "test", client)
         assert tested["can_enable"] and tested["connected"]
         assert (await save(5, True))["enabled"]
-        gw = BezanCard(engine, _DATA, _ORIGIN, Contract(client))
+        gw = BezanCard(engine, _DATA, _ORIGIN, Contract(client), owner_id=_OWNER)
         async with users.action(_USER) as a:
             assert not await gw.enabled(a)
             with _fails(PermissionError):
@@ -504,8 +504,13 @@ async def _orders(shop: Shop, service: Providers, old_key: str) -> None:
                 )
             ).one()
             assert b"https" not in rows.checkout and b"reference" not in rows.request
-            current = await load_policy(a.db)
-        await change_policy(shop, _OWNER, current.revision, previous.rules, "restore")
+        await _production(shop, service, original)
+        async with engine.connect() as db:
+            current = await load_policy(db)
+        if current.rules != previous.rules:
+            await change_policy(
+                shop, _OWNER, current.revision, previous.rules, "restore"
+            )
 
 
 async def _callbacks(engine: AsyncEngine, key: UUID, secret: str) -> None:
@@ -561,3 +566,316 @@ async def _callbacks(engine: AsyncEngine, key: UUID, secret: str) -> None:
             assert not await db.scalar(
                 text("SELECT count(*) FROM shop.journal WHERE sandbox")
             )
+
+
+async def _production(shop: Shop, service: Providers, sandbox_reference: UUID) -> None:
+    """Temporary database only. No DNS, provider, customer or merchant is real."""
+    from dataclasses import replace
+
+    engine = shop.engine
+    second = 96002
+    async with engine.begin() as db:
+        await db.execute(
+            text("""
+            INSERT INTO shop.customers(user_id,phone_digest,phone_encrypted,phone_suffix,verified_at)
+            VALUES (:id,:digest,:encrypted,'4321',now())"""),
+            {"id": second, "digest": uuid4().bytes * 2, "encrypted": b"F" * 48},
+        )
+    users = Customers(shop, AsyncMock(spec=Bot))
+    api = Providers(
+        shop, _DATA, phone_ready=True, panel_origin=_ORIGIN, production_allowed=True
+    )
+    prod = GatewayConfig(environment="production")
+    token = "sk_fixture_prod"
+    ret, web = "rds_live_fixture", "whsec_live_fixture"
+    ids = {uuid4(): "pay_" + sandbox_reference.hex, uuid4(): "pay_second"}
+    first, other = ids
+    payments: dict[str, dict[str, Any]] = {}
+    desired_mode = True
+
+    def handle(req: httpx.Request) -> httpx.Response:
+        assert req.headers["Authorization"] == "Bearer " + token
+        if req.url.path == "/v1/account":
+            return httpx.Response(
+                200,
+                json={
+                    "id": "acct_prod",
+                    "object": "account",
+                    "status": "active",
+                    "livemode": desired_mode,
+                    "capabilities": {"api": True},
+                },
+            )
+        if req.method == "POST":
+            assert req.url.path == "/v1/payments"
+            body = json.loads(req.content)
+            ref = UUID(body["reference"])
+            assert ref in ids and ids[ref] not in payments
+            row = {
+                "id": ids[ref],
+                "reference": str(ref),
+                "object": "payment",
+                "currency": "irr",
+                "amount": body["amount"],
+                "expected_amount": body["amount"] + 10,
+                "status": "requires_payment",
+                "amount_received": 0,
+                "amount_remaining": body["amount"] + 10,
+                "amount_shortfall": 0,
+                "amount_overpaid": 0,
+                "livemode": True,
+                "expires_at": int(time.time()) + 3600,
+                "checkout_url": "https://bezanbecard.com/example",
+            }
+            payments[ids[ref]] = row
+            if ref == other:
+                raise httpx.ReadTimeout("not known")
+            return httpx.Response(201, json=row)
+        if req.url.path == "/v1/payments":
+            assert req.url.params["reference"] == str(other)
+            return httpx.Response(
+                200, json={"data": [payments[ids[other]]], "has_more": False}
+            )
+        return httpx.Response(200, json=payments[req.url.path.split("/")[-1]])
+
+    async def save(
+        revision: int,
+        cfg: GatewayConfig,
+        *,
+        key: str = "",
+        r: str = "",
+        w: str = "",
+        enable: bool = False,
+        svc: Providers = api,
+    ) -> dict[str, Any]:
+        return await svc.save(
+            _OWNER,
+            "gateway",
+            revision,
+            "fixture",
+            enabled=enable,
+            api_key=SecretStr(key),
+            gateway=cfg,
+            sms=None,
+            return_secret=SecretStr(r),
+            webhook_secret=SecretStr(w),
+        )
+
+    def sandbox_check(req: httpx.Request) -> httpx.Response:
+        assert req.method == "GET" and req.url.path == "/v1/account"
+        assert req.headers["Authorization"] == "Bearer sk_test_rotated"
+        return httpx.Response(
+            200,
+            json={
+                "id": "acct_demo",
+                "object": "account",
+                "status": "active",
+                "livemode": False,
+                "capabilities": {"api": True},
+            },
+        )
+
+    before = await api.state(_OWNER, "gateway")
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(sandbox_check)
+    ) as sandbox_client:
+        tested = await api.check(
+            _OWNER, "gateway", before["revision"], "", sandbox_client
+        )
+    assert tested["connected"] and tested["can_enable"]
+    assert (await save(tested["revision"], _GATE, enable=True))["enabled"]
+    draft = await api.state(_OWNER, "gateway", "production")
+    rev = draft["revision"]
+    assert draft["selected_environment"] == "sandbox" and not draft["configured"]
+    assert (
+        draft["gateway"].environment == "production" and not draft["webhook_configured"]
+    )
+    with _fails(ValueError):
+        await save(rev, prod, key="sk_test_wrong")
+    with _fails(ValueError):
+        await save(rev, prod, key=token, r="rds_synthetic", w=web)
+    with _fails(ValueError):
+        await save(rev, prod, key=token, r=ret, w=web, enable=True)
+    chosen = await save(rev, prod, key=token, r=ret, w=web)
+    assert (
+        not chosen["enabled"]
+        and not chosen["connected"]
+        and chosen["selected_environment"] == "production"
+    )
+    with _fails(ConflictError):
+        await save(rev, _GATE)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+        desired_mode = False
+        wrong = await api.check(_OWNER, "gateway", chosen["revision"], "", client)
+        assert not wrong["can_enable"] and not wrong["connected"]
+        desired_mode = True
+        checked = await api.check(_OWNER, "gateway", wrong["revision"], "", client)
+        assert (
+            checked["can_enable"]
+            and checked["gateway"].merchant == "acct_prod"
+            and not payments
+        )
+        assert not (await service.state(_OWNER, "gateway"))["can_enable"]
+        with _fails(ValueError):
+            await save(
+                checked["revision"], checked["gateway"], enable=True, svc=service
+            )
+        enabled = await save(checked["revision"], checked["gateway"], enable=True)
+        assert enabled["enabled"]
+        gw = BezanCard(
+            engine,
+            _DATA,
+            _ORIGIN,
+            Contract(client),
+            owner_id=_OWNER,
+            production_allowed=True,
+        )
+        locked = BezanCard(engine, _DATA, _ORIGIN, Contract(client), owner_id=_OWNER)
+        for user, k in [(_USER, first), (second, other)]:
+            async with users.action(user) as a:
+                assert not await locked.enabled(a)
+                assert await gw.mode(a) == "production"
+                assert (
+                    await gw.mode(
+                        replace(
+                            a, profile=replace(a.profile, verified_at=None, trial=True)
+                        )
+                    )
+                    is None
+                )
+                with _fails(ConflictError):
+                    await gw.reserve(a, k, 3000, expected_mode="sandbox")
+                deposit = await gw.reserve(a, k, 3000, expected_mode="production")
+                assert not deposit.sandbox and deposit.user_id == user
+            assert await gw.dispatch(k) == State.UNKNOWN
+        assert len(payments) == 2
+        with _fails(PermissionError):
+            await locked.reconcile(first)
+        async with users.action(second) as a:
+            with _fails(PermissionError):
+                await gw.payment(a, first)
+        async with users.action(_USER) as a:
+            with _fails(PermissionError):
+                await gw.payment(a, other)
+            assert (await statement(a)).reserved == 3000
+        await _production_events(engine, ids[first], ret, web)
+        # Capture a different credential in the active config. Recovery must
+        # continue through the original version after switching back.
+        swapped = await save(
+            enabled["revision"],
+            checked["gateway"],
+            key="sk_fixture_prod_rotated",
+            r="rds_rotated_production",
+            w="whsec_rotated_production",
+        )
+        assert not swapped["enabled"] and not swapped["connected"]
+        restored = await save(swapped["revision"], _GATE)
+        assert (
+            restored["configured"]
+            and restored["config_revision"] == tested["config_revision"]
+            and restored["last_test_at"] == tested["last_test_at"]
+            and restored["can_enable"]
+            and not restored["history"][0]["key_changed"]
+            and restored["return_configured"]
+            and not restored["enabled"]
+        )
+        assert (
+            token not in str(restored)
+            and web not in str(restored)
+            and ret not in str(restored)
+        )
+        for item in payments.values():
+            item.update(
+                status="succeeded",
+                amount_received=item["expected_amount"],
+                amount_remaining=0,
+            )
+        for k in ids:
+            async with engine.begin() as db:
+                await db.execute(
+                    text("UPDATE shop.payments SET retry_at=NULL WHERE operation=:id"),
+                    {"id": k},
+                )
+            await asyncio.gather(gw.reconcile(k), gw.reconcile(k))
+            assert await gw.dispatch(k) == State.SETTLED
+        for uid in (_USER, second, _OWNER):
+            async with users.action(uid) as a:
+                real = await statement(a)
+                assert (
+                    real.matches
+                    and real.reserved == 0
+                    and real.balance == (0 if uid == _OWNER else 3000)
+                )
+                assert (await statement(a, sandbox=True)).balance == (
+                    150000 if uid == _OWNER else 0
+                )
+        async with engine.connect() as db:
+            assert (
+                await db.scalar(
+                    text(
+                        "SELECT count(*) FROM shop.journal j JOIN shop.payments p ON p.operation=j.deposit_id WHERE p.environment='production' AND NOT j.sandbox"
+                    )
+                )
+                == 2
+            )
+
+
+async def _production_events(engine: AsyncEngine, pid: str, ret: str, web: str) -> None:
+    app = FastAPI()
+    app.include_router(router)
+    app.state.engine = engine
+    app.state.data_key = _DATA
+    path = "/payments/bezanbecard/webhook"
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url=_ORIGIN
+    ) as client:
+
+        async def post(secret: str, live: bool) -> int:
+            body = json.dumps(
+                {
+                    "id": "evt_1",
+                    "type": "payment.succeeded",
+                    "livemode": live,
+                    "data": {"object": {"id": pid}},
+                }
+            ).encode()
+            t = str(int(time.time()))
+            sig = hmac.digest(secret.encode(), t.encode() + b"." + body, "sha256").hex()
+            return (
+                await client.post(
+                    path,
+                    content=body,
+                    headers={"Bezanbecard-Signature": f"t={t},v1={sig}"},
+                )
+            ).status_code
+
+        assert await post("whsec_synthetic", True) == 400
+        assert await post(web, False) == 400
+        assert tuple(await asyncio.gather(post(web, True), post(web, True))) == (
+            200,
+            200,
+        )
+        signature = hmac.digest(
+            ret.encode(), f"{pid}.succeeded".encode(), "sha256"
+        ).hex()
+        assert (
+            await client.get(
+                f"/payments/bezanbecard/return?payment={pid}&status=succeeded&signature={signature}"
+            )
+        ).status_code == 200
+    async with engine.connect() as db:
+        assert (
+            await db.scalar(
+                text("SELECT count(*) FROM shop.payment_events WHERE payment_id=:pid"),
+                {"pid": pid},
+            )
+            == 2
+        )
+        assert (
+            await db.scalar(
+                text(
+                    "SELECT count(*) FROM shop.journal j JOIN shop.payments p ON j.deposit_id=p.operation WHERE p.environment='production'"
+                )
+            )
+            == 0
+        )

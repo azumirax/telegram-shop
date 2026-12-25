@@ -416,3 +416,41 @@ def test_empty_or_nonmatching_search_is_not_settlement() -> None:
             assert r.status == "not_found" and not r.data
 
     asyncio.run(scenario())
+
+
+def test_production_requires_explicit_mode_and_no_test_helpers() -> None:
+    config = _GATE.model_copy(update={"environment": "production"})
+    body = payload(config, _ORIGIN, _OP, 100_000)
+    result = {**_PAYMENT, "livemode": True}
+    assert parse(result, _OP, 100_000) is None
+    assert parse(_PAYMENT, _OP, 100_000, environment="production") is None
+    assert parse(result, _OP, 100_000, environment="production")
+    requests = []
+    token = SecretStr("sk_fixture_production")
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        assert request.headers["authorization"] == "Bearer " + token.get_secret_value()
+        assert request.url.host == "a.bezanbecard.com"
+        requests.append(request.url.path)
+        if request.url.params:
+            return httpx.Response(200, json={"data": [result], "has_more": False})
+        return httpx.Response(200, json=_PAYMENT if request.method == "GET" else result)
+
+    async def run() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            c = Contract(client, "production")
+            for wrong in (_KEY, SecretStr("pk_synthetic"), SecretStr("rk_synthetic")):
+                assert (await c.create(wrong, _OP, body)).status == "validation_error"
+                assert (await c.get(wrong, _ID)).status == "validation_error"
+            assert (await c.test_deposit(token, _ID, _OP)).status == "validation_error"
+            assert (await c.test_deposit(_KEY, _ID, _OP)).status == "validation_error"
+            assert not requests
+            assert (await c.create(token, _OP, body)).status == "ok"
+            assert (await c.get(token, _ID)).status == "invalid_response"
+            assert (await c.search(token, _OP)).data == result
+            assert (
+                await c.for_environment("sandbox").search(token, _OP)
+            ).status == "validation_error"
+            assert len(requests) == 3
+
+    asyncio.run(run())

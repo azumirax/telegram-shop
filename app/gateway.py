@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 from app import bezanbecard as bbc
 from app.customers import CustomerAction, locked_profile
 from app.private_data import PrivateData
-from app.providers import GatewayConfig, decrypt_key, operation
+from app.providers import GatewayConfig, check_account, decrypt_key, operation
 from app.providers import _load as provider
 from app.rules import Method, load_policy
 from app.shop import ConflictError
@@ -54,7 +54,7 @@ class Gateway(Protocol):
 
 
 async def _load(
-    db: AsyncConnection, key: UUID, *, bound: bool = False
+    db: AsyncConnection, key: UUID, *, bound: bool = False, trial_owner_id: int = 0
 ) -> tuple[CustomerAction, Deposit]:
     uid = await db.scalar(
         text("SELECT user_id FROM shop.deposits WHERE id=:key AND method='gateway'"),
@@ -63,7 +63,9 @@ async def _load(
     if uid is None:
         raise ValueError("Unknown operation")
     policy = await load_policy(db)
-    action = CustomerAction(db, await locked_profile(db, uid), policy)
+    action = CustomerAction(
+        db, await locked_profile(db, uid, trial_owner_id=trial_owner_id), policy
+    )
     if bound != bool(
         await db.scalar(
             text(
@@ -157,7 +159,7 @@ class Payment:
     remaining_rial: int
 
 
-async def _details(db: AsyncConnection, key: UUID) -> RowMapping:
+async def _details(db: AsyncConnection, key: UUID) -> RowMapping | None:
     return (
         (
             await db.execute(
@@ -173,7 +175,7 @@ async def _details(db: AsyncConnection, key: UUID) -> RowMapping:
             )
         )
         .mappings()
-        .one()
+        .one_or_none()
     )
 
 
@@ -219,38 +221,73 @@ class BezanCard:
     """Durable claims separate the database transaction from the provider call."""
 
     def __init__(
-        self, engine: AsyncEngine, key: SecretStr, origin: str, contract: bbc.Contract
+        self,
+        engine: AsyncEngine,
+        key: SecretStr,
+        origin: str,
+        contract: bbc.Contract,
+        *,
+        owner_id: int = 0,
+        trial_owner_id: int = 0,
+        production_allowed: bool = False,
     ):
         self.engine = engine
         self.data = PrivateData(key)
         self.origin = origin
         self.contract = contract
+        self.owner_id = owner_id
+        self.trial_owner_id = trial_owner_id if trial_owner_id == owner_id else 0
+        self.production_allowed = production_allowed
+
+    def _mode(self, a: CustomerAction, row: RowMapping) -> bbc.Environment | None:
+        if (
+            Method.GATEWAY not in a.policy.rules.methods
+            or not a.profile.eligible
+            or not row["enabled"]
+            or row["last_test_result"] != "ok"
+            or row["throttled"]
+            or not row["return_id"]
+            or not row["webhook_id"]
+            or not row["gateway"].get("merchant")
+        ):
+            return None
+        env = row["gateway"].get("environment")
+        if env == "sandbox" and a.profile.user_id == self.owner_id:
+            return "sandbox"
+        if env == "production" and self.production_allowed and not a.profile.trial:
+            return "production"
+        return None
+
+    async def mode(self, a: CustomerAction) -> bbc.Environment | None:
+        return self._mode(a, await provider(a.db, "gateway"))
 
     async def enabled(self, a: CustomerAction) -> bool:
-        row = await provider(a.db, "gateway")
-        return bool(
-            Method.GATEWAY in a.policy.rules.methods
-            and row["enabled"]
-            and row["last_test_result"] == "ok"
-            and not row["throttled"]
-            and row["owner_id"] == a.profile.user_id
-            and row["return_id"]
-            and row["webhook_id"]
-            and row["gateway"].get("environment") == "sandbox"
-        )
+        return await self.mode(a) is not None
 
-    async def reserve(self, a: CustomerAction, key: UUID, amount: int) -> Deposit:
-        if not await self.enabled(a):
-            raise PermissionError
+    async def reserve(
+        self,
+        a: CustomerAction,
+        key: UUID,
+        amount: int,
+        *,
+        expected_mode: bbc.Environment = "sandbox",
+    ) -> Deposit:
         row = await provider(a.db, "gateway")
+        mode = self._mode(a, row)
+        if not mode:
+            raise PermissionError
+        if mode != expected_mode:
+            raise ConflictError
         config = GatewayConfig.model_validate(row["gateway"])
         body = bbc.payload(config, self.origin, key, amount)
-        record = await invoice(a, key, Method.GATEWAY, amount, sandbox=True)
+        record = await invoice(
+            a, key, Method.GATEWAY, amount, sandbox=mode == "sandbox"
+        )
         await a.db.execute(
             text("""
             INSERT INTO shop.payments(operation,key_id,return_id,webhook_id,revision,merchant,environment,
                     path,api_version,request,idempotency_key)
-            VALUES (:id,:key,:rid,:wid,:rev,:merchant,'sandbox','/v1/payments',:version,:body,:dedupe)
+            VALUES (:id,:key,:rid,:wid,:rev,:merchant,:environment,'/v1/payments',:version,:body,:dedupe)
             ON CONFLICT(operation) DO NOTHING
         """),
             {
@@ -260,6 +297,7 @@ class BezanCard:
                 "wid": row["webhook_id"],
                 "rev": row["revision"],
                 "merchant": config.merchant,
+                "environment": mode,
                 "version": bbc._VERSION,
                 "body": self.data.encrypt_bytes(
                     body, purpose=f"order:{key}", user_id=record.user_id
@@ -271,9 +309,12 @@ class BezanCard:
 
     async def payment(self, a: CustomerAction, key: UUID) -> Payment | None:
         record = await get_deposit(a, key)
-        if not record.sandbox:
+        if record.method != Method.GATEWAY:
             return None
         row = await _details(a.db, key)
+        if row is None:
+            return None  # Legacy orders have no checkout under the payments contract.
+        current = await provider(a.db, "gateway")
         url = ""
         if (
             row["checkout"]
@@ -281,7 +322,9 @@ class BezanCard:
             and not row["busy"]
             and not row["received_rial"]
             and row["expires_at"].timestamp() > time.time()
-            and await self.enabled(a)
+            and self._mode(a, current) == row["environment"]
+            and current["key_id"] == row["key_id"]
+            and current["gateway"].get("merchant") == row["merchant"]
         ):
             url = self.data.decrypt(
                 row["checkout"], purpose=f"checkout:{key}", user_id=record.user_id
@@ -308,10 +351,16 @@ class BezanCard:
     ) -> State:
         claim = uuid4()
         async with self.engine.begin() as db:
-            a, record = await _load(db, key, bound=True)
+            a, record = await _load(
+                db, key, bound=True, trial_owner_id=self.trial_owner_id
+            )
             row = await _details(db, key)
-            if not record.sandbox or row["owner_id"] != record.user_id:
+            if row is None:
+                return record.state
+            if row["sandbox"] != record.sandbox:
                 raise ConflictError
+            if not record.sandbox and not self.production_allowed:
+                raise PermissionError
             if row["busy"] or row["throttled"] or (not row["due"] and not refresh):
                 return record.state
             if row["flagged"] and not row["payment_id"]:
@@ -334,7 +383,7 @@ class BezanCard:
                 return record.state
             if create:
                 if (
-                    not await self.enabled(a)
+                    self._mode(a, current) != row["environment"]
                     or current["key_id"] != row["key_id"]
                     or current["revision"] != row["revision"]
                 ):
@@ -343,7 +392,7 @@ class BezanCard:
                 await _move(db, key, State.SENDING)
             await db.execute(
                 text("""
-                UPDATE shop.payments SET checking=:claim,lease_until=clock_timestamp()+interval '55 seconds',
+                UPDATE shop.payments SET checking=:claim,lease_until=clock_timestamp()+interval '75 seconds',
                     next_check=NULL,checks=checks+1 WHERE operation=:key
             """),
                 {"claim": claim, "key": key},
@@ -351,27 +400,49 @@ class BezanCard:
         secret = decrypt_key(
             self.data, "gateway", row["key_id"], row["owner_id"], row["encrypted"]
         )
+        contract = self.contract.for_environment(row["environment"])
         if create:
             body = self.data.decrypt_bytes(
                 row["request"], purpose=f"order:{key}", user_id=record.user_id
             )
             if row["path"] != "/v1/payments" or row["api_version"] != bbc._VERSION:
                 raise ConflictError
-            result = await self.contract.create(secret, row["idempotency_key"], body)
+            result = await contract.create(secret, row["idempotency_key"], body)
         elif row["payment_id"]:
-            result = await self.contract.get(secret, row["payment_id"])
+            result = await contract.get(secret, row["payment_id"])
         else:
-            result = await self.contract.search(secret, key)
+            result = await contract.search(secret, key)
             if result.status == "ok" and (
-                candidate := bbc.parse(result.data, key, record.amount)
+                candidate := bbc.parse(
+                    result.data, key, record.amount, environment=row["environment"]
+                )
             ):
-                result = await self.contract.get(secret, candidate.id)
+                result = await contract.get(secret, candidate.id)
                 if result.status == "ok" and result.data.get("id") != candidate.id:
                     result = bbc.Result("ambiguous")
+        # No current settings are used to settle an old order. A credential's
+        # account must still match the merchant captured when it was reserved.
+        if (
+            not create
+            and result.status == "ok"
+            and result.data.get("status") == "succeeded"
+        ):
+            account, _, retry = await check_account(
+                contract.client,
+                secret,
+                GatewayConfig(environment=row["environment"], merchant=row["merchant"]),
+            )
+            if account != "ok":
+                result = bbc.Result(
+                    "ambiguous" if account == "validation_error" else account,
+                    retry_after=retry,
+                )
         async with self.engine.begin() as db:
-            a, record = await _load(db, key, bound=True)
+            a, record = await _load(
+                db, key, bound=True, trial_owner_id=self.trial_owner_id
+            )
             row = await _details(db, key)
-            if row["checking"] != claim:
+            if row is None or row["checking"] != claim:
                 return record.state
             return await self._finish(a, record, row, result, create)
 
@@ -386,7 +457,13 @@ class BezanCard:
         db, key = a.db, record.id
         state = record.state
         p = (
-            bbc.parse(result.data, key, record.amount, row["payment_id"])
+            bbc.parse(
+                result.data,
+                key,
+                record.amount,
+                row["payment_id"],
+                environment=row["environment"],
+            )
             if result.status == "ok"
             else None
         )
@@ -412,19 +489,19 @@ class BezanCard:
                 )
                 await _save(db, row, label, result, delay=delay)
             return state
+        # Retain the original sandbox digest for 0010 settlements. Production
+        # payment ids live in a separate namespace even if the strings match.
+        external_id = p.id if record.sandbox else "production:" + p.id
+        digest = hashlib.sha256(external_id.encode()).digest()
         await db.execute(
             text("SELECT pg_advisory_xact_lock(:id)"),
-            {
-                "id": int.from_bytes(
-                    hashlib.sha256(p.id.encode()).digest()[:8], signed=True
-                )
-            },
+            {"id": int.from_bytes(digest[:8], signed=True)},
         )
         if await db.scalar(
             text(
-                "SELECT 1 FROM shop.payments WHERE payment_id=:pid AND operation<>:key"
+                "SELECT 1 FROM shop.payments WHERE environment=:env AND payment_id=:pid AND operation<>:key"
             ),
-            {"pid": p.id, "key": key},
+            {"pid": p.id, "key": key, "env": row["environment"]},
         ):
             await _save(db, row, "duplicate_transfer", result)
             return state
@@ -458,7 +535,7 @@ class BezanCard:
                 state = await _post(
                     a,
                     record,
-                    hashlib.sha256(p.id.encode()).hexdigest(),
+                    digest.hex(),
                     None,
                     "gateway_verified",
                 )
@@ -480,10 +557,12 @@ class BezanCard:
                     text("""
                 SELECT operation,d.state FROM shop.payments p JOIN shop.deposits d ON d.id=p.operation
                 WHERE (next_check<=clock_timestamp() OR lease_until<=clock_timestamp())
+                    AND (p.sandbox OR :production)
                     AND (retry_at IS NULL OR retry_at<=clock_timestamp())
                     AND (lease_until IS NULL OR lease_until<=clock_timestamp())
                 ORDER BY coalesce(next_check,lease_until) LIMIT 1
-            """)
+            """),
+                    {"production": self.production_allowed},
                 )
             ).first()
         if not entry:

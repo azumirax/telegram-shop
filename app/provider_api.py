@@ -6,6 +6,7 @@ import httpx
 from fastapi import APIRouter, Request
 from pydantic import Field, SecretStr, StrictBool
 
+from app.bezanbecard import Environment
 from app.finance_api import Confirmed
 from app.panel import Current, _shop
 from app.providers import GatewayConfig, Providers, Service
@@ -15,10 +16,12 @@ router = APIRouter(prefix="/api/providers")
 
 
 class TestRequest(Confirmed):
+    reason: str = Field(default="", max_length=160)
     revision: int = Field(strict=True, ge=0)
 
 
 class ProviderChange(TestRequest):
+    reason: str = Field(min_length=1, max_length=160)
     enabled: StrictBool
     api_key: SecretStr = Field(default=SecretStr(""), max_length=1024, repr=False)
     return_secret: SecretStr = Field(default=SecretStr(""), max_length=1024, repr=False)
@@ -36,12 +39,18 @@ def _providers(request: Request) -> Providers:
         state.data_key,
         phone_ready=state.phone_ready,
         panel_origin=state.panel_origin,
+        production_allowed=getattr(state, "production_allowed", False),
     )
 
 
 @router.get("/{name}")
-async def settings(request: Request, user: Current, name: Service) -> dict[str, Any]:
-    return await _providers(request).state(user.actor_id, name)
+async def settings(
+    request: Request,
+    user: Current,
+    name: Service,
+    environment: Environment | None = None,
+) -> dict[str, Any]:
+    return await _providers(request).state(user.actor_id, name, environment)
 
 
 @router.post("/{name}")

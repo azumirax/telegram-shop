@@ -13,7 +13,7 @@ from pydantic import SecretStr
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from app.bezanbecard import _payment_id, _unique
+from app.bezanbecard import Environment, _payment_id, _unique
 from app.payment_signatures import valid_return, valid_webhook
 from app.private_data import PrivateData
 from app.providers import signing_secret
@@ -22,16 +22,24 @@ router = APIRouter(prefix="/payments/bezanbecard")
 
 
 async def _wake(
-    db: AsyncConnection, payment: str, reference: str = "", signer: UUID | None = None
+    db: AsyncConnection,
+    payment: str,
+    environment: Environment,
+    reference: str = "",
+    signer: UUID | None = None,
 ) -> None:
     await db.execute(
         text("""
         UPDATE shop.payments p SET next_check=clock_timestamp()
         WHERE (p.payment_id=:payment OR (p.payment_id IS NULL AND p.operation::text=:reference))
-          AND (CAST(:signer AS uuid) IS NULL OR p.webhook_id=:signer OR
-            :signer=(SELECT webhook_id FROM shop.providers WHERE name='gateway'))
+          AND p.environment=:env AND (CAST(:signer AS uuid) IS NULL OR p.webhook_id=:signer)
     """),
-        {"payment": payment, "reference": reference, "signer": signer},
+        {
+            "payment": payment,
+            "env": environment,
+            "reference": reference,
+            "signer": signer,
+        },
     )
 
 
@@ -45,40 +53,50 @@ async def returned(request: Request) -> bool:
         return False
     state = request.app.state
     async with state.engine.begin() as db:
-        signer = await db.scalar(
-            text("SELECT return_id FROM shop.payments WHERE payment_id=:id"),
+        rows = await db.execute(
+            text(
+                "SELECT return_id,environment FROM shop.payments WHERE payment_id=:id"
+            ),
             {"id": q["payment"]},
         )
-        if not signer:
-            return False
-        secret = await signing_secret(db, PrivateData(state.data_key), "return", signer)
-        if not valid_return(q["payment"], q["status"], q["signature"], secret):
-            return False
-        await _wake(db, q["payment"])
-        return True
+        for signer, environment in rows:
+            secret = await signing_secret(
+                db, PrivateData(state.data_key), "return", signer
+            )
+            if valid_return(q["payment"], q["status"], q["signature"], secret):
+                await _wake(db, q["payment"], environment)
+                return True
+        return False
 
 
 async def _signer(
     db: AsyncConnection, key: SecretStr, body: bytes, header: str
-) -> UUID | None:
-    # The signature is checked on the exact bytes before any JSON decoding.
-    rows = await db.scalars(
+) -> tuple[UUID, Environment] | None:
+    # Verify raw bytes first. Include old webhook keys on in-flight orders,
+    # even when the deployment has since changed the selected environment.
+    rows = await db.execute(
         text("""
-        SELECT webhook_id FROM shop.providers WHERE name='gateway' AND webhook_id IS NOT NULL
-        UNION SELECT webhook_id FROM shop.payments
-        WHERE next_check IS NOT NULL OR checking IS NOT NULL OR created_at>now()-interval '4 days'
+        SELECT id,environment FROM shop.signing_keys WHERE kind='webhook' AND id IN (
+            SELECT webhook_id FROM shop.providers WHERE name='gateway'
+            UNION SELECT webhook_id FROM shop.gateway_standby
+            UNION SELECT webhook_id FROM shop.payments p
+            JOIN shop.deposits d ON p.operation=d.id
+            WHERE p.next_check IS NOT NULL OR p.checking IS NOT NULL OR d.state IN ('open','unknown','sending')
+                OR p.created_at>now()-interval '4 days'
+        )
     """)
     )
-    for uid in rows:
+    for uid, environment in rows:
         secret = await signing_secret(db, PrivateData(key), "webhook", uid)
         if valid_webhook(body, header, secret):
-            return UUID(str(uid))
+            return UUID(str(uid)), environment
     return None
 
 
-def _event(body: bytes) -> tuple[str, str, str, str]:
+def _event(body: bytes, environment: Environment) -> tuple[str, str, str, str]:
     data: Any = json.loads(body.decode("utf-8"), object_pairs_hook=_unique)
-    if not isinstance(data, dict) or data.get("livemode", False) is not False:
+    live = environment == "production"
+    if not isinstance(data, dict) or data.get("livemode", live) is not live:
         raise ValueError("Invalid event")
     uid, kind = data.get("id"), data.get("type")
     if (
@@ -91,9 +109,13 @@ def _event(body: bytes) -> tuple[str, str, str, str]:
     item = data.get("data")
     if not isinstance(item, dict):
         raise TypeError("Invalid event")
+    if item.get("livemode", live) is not live:
+        raise ValueError("Invalid event")
     if isinstance(item.get("object"), dict):
         item = item["object"]
-    if item.get("livemode", False) is not False:
+    if item.get("livemode", live) is not live or (
+        live and not data.get("livemode") and not item.get("livemode")
+    ):
         raise ValueError("Invalid event")
     pid = item.get("id" if kind.startswith("payment.") else "payment")
     if isinstance(pid, dict):
@@ -124,24 +146,34 @@ async def webhook(request: Request) -> Response:
     body = bytes(raw)
     state = request.app.state
     async with state.engine.begin() as db:
-        signer = await _signer(db, state.data_key, body, headers[0])
-        if not signer:
+        signature = await _signer(db, state.data_key, body, headers[0])
+        if not signature:
             return Response(status_code=400)
+        signer, environment = signature
         try:
-            uid, kind, pid, ref = _event(body)
+            uid, kind, pid, ref = _event(body, environment)
         except (TypeError, ValueError, RecursionError):
             return Response(status_code=400)
+        if environment == "production":
+            uid = "production:" + uid
         digest = hashlib.sha256(body).digest()
         saved = await db.scalar(
             text("""
-            INSERT INTO shop.payment_events(event_id,kind,payment_id,signing_key,digest)
-            VALUES (:id,:kind,nullif(:pid,''),:key,:digest)
+            INSERT INTO shop.payment_events(event_id,kind,payment_id,signing_key,digest,environment)
+            VALUES (:id,:kind,nullif(:pid,''),:key,:digest,:env)
             ON CONFLICT(event_id) DO NOTHING RETURNING event_id
         """),
-            {"id": uid, "kind": kind, "pid": pid, "key": signer, "digest": digest},
+            {
+                "id": uid,
+                "kind": kind,
+                "pid": pid,
+                "key": signer,
+                "digest": digest,
+                "env": environment,
+            },
         )
         if saved and pid:
-            await _wake(db, pid, ref, signer)
+            await _wake(db, pid, environment, ref, signer)
         elif not saved and digest != await db.scalar(
             text("SELECT digest FROM shop.payment_events WHERE event_id=:id"),
             {"id": uid},

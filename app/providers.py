@@ -1,5 +1,6 @@
 """چرخه تنظیم، تست و تعویض اتصال سرویس با کنترل زنده مالک در تراکنش."""
 
+import hmac
 import json
 import re
 from dataclasses import dataclass
@@ -12,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from sqlalchemy import RowMapping, text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
+from app.bezanbecard import Contract, Environment, key_matches
 from app.phone import PhoneResult, Sender, send_result
 from app.private_data import PrivateData
 from app.rules import Method, Rules, load_policy, owner_only, write_rules
@@ -28,7 +30,7 @@ class GatewayConfig(BaseModel):
     )
 
     merchant: str = Field(default="", pattern=r"^[A-Za-z0-9._-]{0,64}$")
-    environment: Literal["sandbox", "live"] = "sandbox"
+    environment: Environment = "sandbox"
     callback_url: str = Field(default="", max_length=2048)
     return_url: str = Field(default="", max_length=2048)
 
@@ -54,8 +56,8 @@ class GatewayConfig(BaseModel):
 
 def endpoints(config: GatewayConfig, origin: str) -> GatewayConfig:
     config.validate_origin(origin)
-    if config.environment != "sandbox":
-        raise ValueError("Only sandbox is supported")
+    if config.environment not in ("sandbox", "production"):
+        raise ValueError("Invalid payment environment")
     if config.merchant and not re.fullmatch(
         r"acct_[A-Za-z0-9_-]{1,59}", config.merchant
     ):
@@ -77,11 +79,7 @@ def endpoints(config: GatewayConfig, origin: str) -> GatewayConfig:
 async def check_account(
     client: httpx.AsyncClient, key: SecretStr, config: GatewayConfig
 ) -> tuple[str, str, int]:
-    from app.bezanbecard import Contract
-
-    if config.environment != "sandbox":
-        return "validation_error", "", 0
-    result = await Contract(client).account(key)
+    result = await Contract(client, config.environment).account(key)
     if result.status != "ok":
         return result.status, "", result.retry_after
     account = result.data
@@ -90,7 +88,7 @@ async def check_account(
         account.get("object") != "account"
         or not isinstance(uid, str)
         or not re.fullmatch(r"acct_[A-Za-z0-9_-]{1,59}", uid)
-        or account.get("livemode") is not False
+        or account.get("livemode") is not (config.environment == "production")
         or not isinstance(account.get("capabilities"), dict)
     ):
         return "invalid_response", "", 0
@@ -115,10 +113,13 @@ _READ = """
 
 
 async def _load(
-    db: AsyncConnection, name: Service, *, write: bool = False
+    db: AsyncConnection, name: Service, *, write: bool = False, standby: bool = False
 ) -> RowMapping:
     lock = " FOR UPDATE OF p" if write else " FOR SHARE OF p"
-    return (await db.execute(text(_READ + lock), {"name": name})).mappings().one()
+    query = (
+        _READ.replace("shop.providers", "shop.gateway_standby") if standby else _READ
+    )
+    return (await db.execute(text(query + lock), {"name": name})).mappings().one()
 
 
 def _cipher(key: SecretStr) -> PrivateData | None:
@@ -137,20 +138,31 @@ def decrypt_key(
 
 
 async def _replace_key(
-    db: AsyncConnection, cipher: PrivateData, name: Service, owner: int, raw: str
+    db: AsyncConnection,
+    cipher: PrivateData,
+    name: Service,
+    owner: int,
+    raw: str,
+    environment: Environment = "sandbox",
 ) -> UUID:
     if not re.fullmatch(r"[!-~]{1,1024}", raw):
         raise ValueError("Invalid provider key")
-    if name == "gateway" and not re.fullmatch(r"sk_test_[!-~]+", raw):
-        raise ValueError("Invalid sandbox key")
+    if name == "gateway" and not key_matches(raw, environment):
+        raise ValueError("Key does not match environment")
     uid = uuid4()
     encrypted = cipher.encrypt(raw, purpose=f"provider:{name}:{uid}", user_id=owner)
     await db.execute(
         text("""
-        INSERT INTO shop.provider_keys(id,service,owner_id,encrypted)
-        VALUES (:key,:name,:actor,:encrypted)
+        INSERT INTO shop.provider_keys(id,service,owner_id,encrypted,environment)
+        VALUES (:key,:name,:actor,:encrypted,:environment)
     """),
-        {"key": uid, "name": name, "actor": owner, "encrypted": encrypted},
+        {
+            "key": uid,
+            "environment": environment,
+            "name": name,
+            "actor": owner,
+            "encrypted": encrypted,
+        },
     )
     return uid
 
@@ -164,6 +176,7 @@ def _audit(provider: RowMapping, sms: SmsPolicy) -> dict[str, object]:
         if provider["name"] == "sms"
         else {
             "environment": config.get("environment", "sandbox"),
+            "config_revision": provider["config_revision"],
             "merchant": bool(config.get("merchant")),
             "return_configured": provider["return_id"] is not None,
             "webhook_configured": provider["webhook_id"] is not None,
@@ -181,7 +194,10 @@ async def _audit_change(
     before: SmsPolicy,
     after: SmsPolicy,
     result: str | None = None,
+    *,
+    profile: RowMapping | None = None,
 ) -> None:
+    previous_keys = profile if profile is not None else old
     latest = await _load(db, old["name"])
     await db.execute(
         text("""
@@ -196,7 +212,8 @@ async def _audit_change(
             "actor": actor,
             "reason": reason,
             "changed": any(
-                latest[k] != old[k] for k in ("key_id", "webhook_id", "return_id")
+                latest[k] != previous_keys[k]
+                for k in ("key_id", "webhook_id", "return_id")
             ),
             "enabled": latest["enabled"],
             "before": json.dumps(_audit(old, before)),
@@ -252,13 +269,38 @@ async def _signing(
         or raw in reason
     ):
         raise ValueError("Invalid signing secret")
+    environment = row["gateway"].get("environment", "sandbox")
+    # Old bindings remain valid for outstanding events. A key shared across
+    # environments would make a signed browser return ambiguous.
+    others = await db.execute(
+        text(
+            "SELECT id,environment,owner_id,encrypted FROM shop.signing_keys WHERE kind=:kind"
+        ),
+        {"kind": kind},
+    )
+    for other in others:
+        existing = cipher.decrypt(
+            other.encrypted,
+            purpose=f"payment:{kind}:{other.id}",
+            user_id=other.owner_id,
+        )
+        if hmac.compare_digest(raw, existing):
+            if other.environment != environment:
+                raise ValueError("Signing secrets must be independent")
+            return UUID(str(other.id))
     uid = uuid4()
     encrypted = cipher.encrypt(raw, purpose=f"payment:{kind}:{uid}", user_id=actor)
     await db.execute(
         text(
-            "INSERT INTO shop.signing_keys(id,kind,owner_id,encrypted) VALUES (:id,:kind,:owner,:value)"
+            "INSERT INTO shop.signing_keys(id,kind,owner_id,encrypted,environment) VALUES (:id,:kind,:owner,:value,:env)"
         ),
-        {"id": uid, "kind": kind, "owner": actor, "value": encrypted},
+        {
+            "id": uid,
+            "kind": kind,
+            "owner": actor,
+            "value": encrypted,
+            "env": environment,
+        },
     )
     return uid
 
@@ -272,32 +314,50 @@ def _limits(rules: Rules) -> bool:
 
 
 def _clean_reason(value: str) -> str:
-    if re.search(r"(?:rds_|whsec_|[sr]k_(?:live|test)_)", value):
+    if re.search(r"(?:rds_|whsec_|[sr]k_)", value):
         raise ValueError("Private value in reason")
     return _clean(value, 1, 160)
 
 
 class Providers:
     def __init__(
-        self, shop: Shop, key: SecretStr, *, phone_ready: bool, panel_origin: str
+        self,
+        shop: Shop,
+        key: SecretStr,
+        *,
+        phone_ready: bool,
+        panel_origin: str,
+        production_allowed: bool = False,
     ):
         self.shop = shop
         self.cipher = _cipher(key)
         self.phone_ready = phone_ready
         self.panel_origin = panel_origin
+        self.production_allowed = production_allowed
 
     async def _state(
         self,
         db: AsyncConnection,
         name: Service,
         templates: list[Template] | None = None,
+        environment: Environment | None = None,
     ) -> dict[str, Any]:
         rules = (await load_policy(db)).rules
         sms = rules.sms if name == "sms" else None
-        row = await _load(db, name)
+        selected = row = await _load(db, name)
+        mode = (
+            selected["gateway"].get("environment", "sandbox")
+            if name == "gateway"
+            else None
+        )
+        if environment is not None and environment != mode:
+            if name != "gateway":
+                raise ValueError("Wrong provider")
+            row = await _load(db, name, standby=True)
         history = await db.execute(
             text("""
-            SELECT revision,at,reason,key_changed,enabled,test_result
+            SELECT revision,at,reason,key_changed,enabled,test_result,
+                    current_value #>> '{settings,environment}' AS environment
             FROM shop.provider_changes WHERE service=:name ORDER BY revision DESC LIMIT 25
         """),
             {"name": name},
@@ -314,7 +374,7 @@ class Providers:
                 k: row[k]
                 for k in (
                     "name",
-                    "revision",
+                    "config_revision",
                     "enabled",
                     "last_test_at",
                     "last_test_result",
@@ -323,6 +383,11 @@ class Providers:
                     "last_operation_result",
                 )
             },
+            "revision": selected["revision"],
+            "selected_environment": mode,
+            "limits_ready": _limits(rules),
+            "encryption_ready": self.cipher is not None,
+            "production_allowed": self.production_allowed,
             "sms": sms,
             "gateway": GatewayConfig.model_validate(row["gateway"])
             if name == "gateway"
@@ -341,6 +406,8 @@ class Providers:
             ),
             "template_count": row["template_count"],
             "can_enable": tested
+            and selected is row
+            and (mode != "production" or self.production_allowed)
             and (
                 name == "sms"
                 or bool(
@@ -356,10 +423,12 @@ class Providers:
             "suggestion": candidates[0] if len(candidates) == 1 else None,
         }
 
-    async def state(self, actor: int, name: Service) -> dict[str, Any]:
+    async def state(
+        self, actor: int, name: Service, environment: Environment | None = None
+    ) -> dict[str, Any]:
         async with self.shop.engine.begin() as db:
             await owner_only(self.shop, db, actor)
-            return await self._state(db, name)
+            return await self._state(db, name, environment=environment)
 
     def _key(self, row: RowMapping, reason: str) -> SecretStr | None:
         if not row["key_id"] or self.cipher is None:
@@ -389,7 +458,7 @@ class Providers:
             )
             await db.execute(
                 text("""
-                UPDATE shop.providers SET key_id=:key, revision=1, enabled=false,
+                UPDATE shop.providers SET key_id=:key, revision=1, config_revision=1, enabled=false,
                     gateway=CASE WHEN name='gateway' THEN CAST(:config AS jsonb) ELSE gateway END
                 WHERE name=:name
             """),
@@ -418,14 +487,32 @@ class Providers:
             if row["revision"] != revision:
                 raise ConflictError
             reason = _clean_reason(reason)
-            self._key(row, reason)
+            current_key = self._key(row, reason)
             if (name == "sms") != (sms is not None) or (name == "gateway") != (
                 gateway is not None
             ):
                 raise ValueError("Wrong provider settings")
+            selected = row
+            switching = False
             if gateway:
                 gateway = endpoints(gateway, self.panel_origin)
+                switching = gateway.environment != row["gateway"].get(
+                    "environment", "sandbox"
+                )
+                if switching:
+                    if enabled:
+                        raise ValueError("Change environments while disabled")
+                    await db.execute(text("SELECT shop.switch_gateway()"))
+                    row = await _load(db, name, write=True)
+                    current_key = self._key(row, reason)
+                    if (
+                        row["gateway"].get("environment", "sandbox")
+                        != gateway.environment
+                    ):
+                        raise ConflictError
             raw = api_key.get_secret_value()
+            if current_key and raw == current_key.get_secret_value():
+                raw = ""
             key_id = row["key_id"]
             previous_gateway = GatewayConfig.model_validate(row["gateway"])
             rid = await _signing(
@@ -437,7 +524,14 @@ class Providers:
             if raw:
                 if not self.cipher or raw in reason:
                     raise ValueError("Invalid provider key")
-                key_id = await _replace_key(db, self.cipher, name, actor, raw)
+                key_id = await _replace_key(
+                    db,
+                    self.cipher,
+                    name,
+                    actor,
+                    raw,
+                    gateway.environment if gateway else "sandbox",
+                )
             old_sms = policy.rules.sms
             new_sms = sms or old_sms
             changed = bool(
@@ -448,14 +542,23 @@ class Providers:
                 or (old_sms.template_id, old_sms.parameter)
                 != (new_sms.template_id, new_sms.parameter)
             )
-            if not changed and new_sms == old_sms and enabled == row["enabled"]:
+            if (
+                not switching
+                and not changed
+                and new_sms == old_sms
+                and enabled == row["enabled"]
+            ):
                 raise ValueError("Unchanged settings")
             if enabled and (
                 (name == "sms" and (not self.phone_ready or not new_sms.template_id))
                 or (
                     gateway
                     and (
-                        not gateway.merchant
+                        (
+                            gateway.environment == "production"
+                            and not self.production_allowed
+                        )
+                        or not gateway.merchant
                         or not rid
                         or not wid
                         or not _limits(policy.rules)
@@ -481,6 +584,9 @@ class Providers:
             await db.execute(
                 text("""
                 UPDATE shop.providers SET revision=revision+1,key_id=:key,enabled=:enabled,
+                    config_revision=CASE WHEN :reset THEN revision+1 ELSE config_revision END,
+                    last_operation_at=CASE WHEN NOT :reset THEN last_operation_at END,
+                    last_operation_result=CASE WHEN NOT :reset THEN last_operation_result END,
                     gateway=CAST(:gateway AS jsonb),return_id=:rid, webhook_id=:wid,template_count=CASE WHEN NOT :reset THEN template_count END,testing=NULL,testing_until=NULL,
                     last_test_at=CASE WHEN NOT :reset THEN last_test_at END,
                     last_test_result=CASE WHEN NOT :reset THEN last_test_result END,
@@ -498,7 +604,9 @@ class Providers:
                     "gateway": gateway.model_dump_json() if gateway else "{}",
                 },
             )
-            await _audit_change(db, row, actor, reason, old_sms, new_sms)
+            await _audit_change(
+                db, selected, actor, reason, old_sms, new_sms, profile=row
+            )
             if raw and row["key_id"]:
                 await db.execute(
                     text("""
@@ -525,7 +633,7 @@ class Providers:
             row = await _load(db, name, write=True)
             if row["revision"] != revision or row["busy"] or row["throttled"]:
                 raise ConflictError
-            reason = _clean_reason(reason)
+            reason = _clean_reason(reason.strip() or "بررسی اتصال")
             key = self._key(row, reason)
             await db.execute(
                 text("""
