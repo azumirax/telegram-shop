@@ -9,7 +9,8 @@ from app.bot import run
 from app.bot.customer import Card
 from app.config import Settings
 from app.identity import Identity
-from app.phone import PhoneVerification, SmsIr
+from app.phone import PhoneVerification
+from app.providers import PanelSms
 
 
 async def main() -> None:
@@ -39,14 +40,13 @@ async def main() -> None:
                 identity = Identity(settings.data_key, settings.phone_secret)
             phone = None
             if (
-                settings.sms_api_key.get_secret_value()
-                and settings.phone_secret.get_secret_value()
+                settings.phone_secret.get_secret_value()
                 and settings.data_key.get_secret_value()
             ):
                 phone = PhoneVerification(
                     engine,
                     settings.phone_secret,
-                    SmsIr(settings.sms_api_key, client),
+                    PanelSms(engine, settings.data_key, client),
                     settings.data_key,
                 )
             await run(
@@ -55,6 +55,7 @@ async def main() -> None:
                 token,
                 panel_url,
                 phone=phone,
+                data_key=settings.data_key,
                 identity=identity,
                 card=Card(
                     settings.card_number, settings.card_holder, settings.phone_secret

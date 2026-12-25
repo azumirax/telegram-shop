@@ -7,7 +7,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any, cast
 from unittest.mock import AsyncMock
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from aiogram import Bot, Dispatcher
@@ -49,6 +49,7 @@ from app.bot import Worker
 from app.bot.customer import Card
 from app.bot.dialog import Dialog
 from app.bot.telegram import rich
+from app.bot.views import View
 from app.customers import CustomerAction, Customers, MembershipRequired, Profile
 from app.identity import Case, Identity
 from app.phone import PhoneResult, PhoneVerification, SmsPolicy
@@ -146,12 +147,16 @@ def customer_store(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(Customers, "action", action)
     monkeypatch.setattr(wallet, "statement", statement)
     monkeypatch.setattr(wallet, "recent", recent)
+    monkeypatch.setattr(wallet, "history", AsyncMock(return_value=([], False)))
+    monkeypatch.setattr("app.bot.customer.sms_enabled", AsyncMock(return_value=True))
 
 
 class FakeBot(Bot):
     def __init__(self) -> None:
         super().__init__("999:dummy")
         self.sent: list[SendMessage] = []
+        self.rich_sent: list[SendRichMessage] = []
+        self.rich_edits: list[EditMessageText] = []
         self.edits: list[EditMessageText] = []
         self.deleted: list[int] = []
         self.answered: list[AnswerCallbackQuery] = []
@@ -167,9 +172,16 @@ class FakeBot(Bot):
         if isinstance(method, SendRichMessage) or (
             isinstance(method, EditMessageText) and method.rich_message is not None
         ):
+            if isinstance(method, SendRichMessage):
+                self.rich_sent.append(method)
+            else:
+                self.rich_edits.append(method)
+            failure = "Bad Request: rich messages are not supported"
+            if self.fail in {"can't parse entities", "CUSTOM_EMOJI_ID_INVALID"}:
+                failure, self.fail = self.fail, ""
             raise TelegramBadRequest(
                 method=cast(TelegramMethod[object], method),
-                message="Bad Request: rich messages are not supported",
+                message=failure,
             )
         if isinstance(method, AnswerCallbackQuery):
             self.answered.append(method)
@@ -286,7 +298,7 @@ class ChatApp:
 
     async def edit(self, key: str = "guide") -> None:
         await self.say("/start appearance")
-        await self.clicks("catalog:main", "button:" + key)
+        await self.clicks("buttons", "catalog:main", "button:" + key)
 
 
 @pytest.mark.parametrize("key", CUSTOMER)
@@ -324,7 +336,9 @@ def test_real_back_deleted_message_and_restart() -> None:
         c.bot.fail = "message to edit not found"
         await c.clicks("back")
         assert c.dialog.active != original and c.dialog.page == "account"
-        await c.clicks("orders", "services", "back")
+        assert "orders" not in c.actions()
+        await c.say(BUTTONS["orders"].label)
+        await c.clicks("services", "back")
         assert c.dialog.page == "orders"
 
     asyncio.run(scenario())
@@ -370,7 +384,15 @@ def test_full_owner_edit_and_duplicate_save() -> None:
         await c.say(BUTTONS["manage"].label)
         await c.clicks("panel")
         assert "خصوصی" in (c.bot.edits[-1].text or "")
-        await c.clicks("back", "appearance", "catalog:main", "button:guide", "title")
+        await c.clicks(
+            "back",
+            "settings",
+            "appearance",
+            "buttons",
+            "catalog:main",
+            "button:guide",
+            "title",
+        )
         await c.say("راهنمای فروشگاه")
         await c.clicks("paint:primary", "icon")
         await c.say("🧭")
@@ -449,14 +471,17 @@ def test_message_template_and_invalid_variable() -> None:
     async def scenario() -> None:
         c = ChatApp()
         await c.say("/start appearance")
-        await c.clicks("messages", "message:welcome")
+        await c.clicks("messages", "texts:main", "message:welcome")
         await c.say("سلام {name}")
-        assert c.dialog.page == "message" and "{first_name}" in c.dialog.hint
+        assert c.dialog.page == "message" and c.dialog.hint
+        assert "{first_name}" in (c.bot.edits[-1].text or "")
         await c.say(
             "سلام {first_name} به {shop_name}",
             [MessageEntity(type="bold", offset=0, length=4)],
         )
-        assert "<b>سلام</b> سارا" in (c.bot.edits[-1].text or "")
+        assert "سلام سارا" in (c.bot.edits[-1].text or "")
+        shown = c.bot.rich_edits[-1].rich_message
+        assert shown and '"type":"bold"' in shown.model_dump_json()
         await c.say("تغییر پیام")
         await c.clicks("save")
         assert c.store.snap.appearance.messages["welcome"].html.startswith("<b>سلام")
@@ -469,11 +494,11 @@ def test_known_failure_fallback_unknown_no_repeat() -> None:
         c = ChatApp()
         c.bot.fail = "can't parse entities"
         await c.say("/start")
-        assert len(c.bot.sent) == 2
-        assert c.bot.sent[1].parse_mode is None and "<b>" not in c.bot.sent[1].text
+        assert len(c.bot.rich_sent) == 1 and len(c.bot.sent) == 1
+        assert c.bot.sent[0].parse_mode is None and "<b>" not in c.bot.sent[0].text
         c.bot.fail = "network"
         await c.say(BUTTONS["guide"].label)
-        assert len(c.bot.sent) == 3
+        assert len(c.bot.sent) == 2 and len(c.bot.rich_sent) == 2
 
     asyncio.run(scenario())
 
@@ -508,16 +533,13 @@ def test_wire_order_rtl_and_protected_recovery() -> None:
             BUTTONS["account"].label,
         ]
         await c.say("/start appearance")
-        await c.clicks("catalog:editor", "button:preview", "hide", "preview")
+        await c.clicks("buttons", "catalog:editor", "button:preview", "hide", "preview")
         await c.say("نمایش دوباره")
         await c.clicks("save")
         assert c.store.snap.appearance.buttons["preview"].visible
         await c.say(BUTTONS["account"].label)
         assert c.bot.inline
-        assert [b.text for b in c.bot.inline.inline_keyboard[0]] == [
-            BUTTONS["orders"].label,
-            BUTTONS["history"].label,
-        ]
+        assert "history" in c.actions() and "orders" not in c.actions()
 
     asyncio.run(scenario())
 
@@ -538,10 +560,17 @@ def test_switch_group_cancel_preview_and_pending_input() -> None:
         assert c.store.snap.appearance.buttons["guide"].group == "admin"
         await c.say(BUTTONS["manage"].label)
         assert "guide" in c.actions()
-        await c.clicks("appearance", "catalog:shared", "button:home", "title")
+        await c.clicks(
+            "settings",
+            "appearance",
+            "buttons",
+            "catalog:shared",
+            "button:home",
+            "title",
+        )
         await c.say("برگشت به خانه")
         await c.clicks("paint:default", "preview")
-        assert "هفت بخش" in (c.bot.edits[-1].text or "")
+        assert "مسیرهای مشترک" in (c.bot.edits[-1].text or "")
         await c.clicks("cancel")
         assert c.dialog.page == "button" and c.dialog.draft == c.store.snap.appearance
         await c.clicks("title")
@@ -591,7 +620,7 @@ def test_premium_button_explicit_rejection_uses_unicode() -> None:
         b.custom_emoji_id = "123"
         c.bot.fail = "CUSTOM_EMOJI_ID_INVALID"
         await c.say("/start")
-        rich, plain = [m.reply_markup for m in c.bot.sent]
+        rich, plain = c.bot.rich_sent[-1].reply_markup, c.bot.sent[-1].reply_markup
         assert isinstance(rich, ReplyKeyboardMarkup) and isinstance(
             plain, ReplyKeyboardMarkup
         )
@@ -605,20 +634,23 @@ def test_premium_button_explicit_rejection_uses_unicode() -> None:
 
 
 @pytest.mark.parametrize("actor", [OWNER, MANAGER])
-def test_editor_shortcut_respects_live_access_and_saves_custom_layout(
+def test_editor_via_settings_respects_access_and_saves_custom_layout(
     actor: int,
 ) -> None:
     async def scenario() -> None:
         c = ChatApp(actor)
         await c.say("/start")
         home = c.bot.sent[-1]
-        assert "/appearance" in home.text
+        assert "/appearance" not in home.text
         assert isinstance(home.reply_markup, ReplyKeyboardMarkup)
-        shortcut = BUTTONS["appearance"].label
-        assert shortcut in [b.text for b in home.reply_markup.keyboard[-1]]
-        await c.say(shortcut)
-        assert c.dialog.page == "appearance"
-        await c.clicks("catalog:main", "button:account")
+        assert [b.text for b in home.reply_markup.keyboard[-1]] == [
+            BUTTONS["manage"].label
+        ]
+        await c.say(BUTTONS["manage"].label)
+        assert "appearance" not in c.actions() and "settings" in c.actions()
+        await c.clicks(
+            "settings", "appearance", "buttons", "catalog:main", "button:account"
+        )
         assert {"title", "color", "layout"} <= c.actions().keys()
         await c.clicks("title")
         await c.say("حساب من")
@@ -634,7 +666,7 @@ def test_editor_shortcut_respects_live_access_and_saves_custom_layout(
         await c.say("/appearance")
         assert c.dialog.page == "appearance"
         await c.clicks("back")
-        assert c.dialog.page == "manage"
+        assert c.dialog.page == "settings"
         await c.clicks("appearance")
         assert c.dialog.page == "appearance"
 
@@ -725,7 +757,10 @@ def test_no_generic_help_on_submenus_and_direct_vs_nested_back() -> None:
         await c.say("/start")
         kb = c.bot.sent[-1].reply_markup
         assert isinstance(kb, ReplyKeyboardMarkup)
-        assert [b.style for b in kb.keyboard[1]] == ["primary", "primary"]
+        full = c.bot.rich_sent[-1].reply_markup
+        assert isinstance(full, ReplyKeyboardMarkup)
+        assert [b.style for b in full.keyboard[1]] == ["primary", "primary"]
+        assert all(b.style is None for b in kb.keyboard[1])
         assert BUTTONS["guide"].label in [b.text for b in kb.keyboard[3]]
         for k in CUSTOMER:
             await c.say(BUTTONS[k].label)
@@ -796,10 +831,10 @@ def enable_charges(c: ChatApp) -> None:
             methods=(Method.CARD,),
             minimum=50000,
             maximum=500000,
-            invoice_minutes=15,
             support="https://t.me/support_example",
         ),
     )
+    c.worker.customer.data_key = SecretStr("3" * 64)
     c.worker.customer.card = Card(
         SecretStr("0" * 16), SecretStr("نمونه"), SecretStr("x" * 32)
     )
@@ -901,14 +936,28 @@ def test_invoice_replay_receipt_and_tracking(monkeypatch: pytest.MonkeyPatch) ->
             200000,
             wallet.State.OPEN,
             now,
-            now,
             None,
             c.worker.customer.card.fingerprint,
         )
         issue = AsyncMock(return_value=record)
         lookup = AsyncMock(return_value=record)
 
-        async def submit(action: CustomerAction, ref: UUID, mid: int) -> wallet.State:
+        from app.receipts import Photo
+
+        monkeypatch.setattr(
+            Photo,
+            "fetch",
+            AsyncMock(
+                side_effect=lambda bot, m: Photo(
+                    m.message_id, "photo", "fake", b"image"
+                )
+            ),
+        )
+
+        async def submit(
+            action: CustomerAction, ref: UUID, photo: Photo, secret: SecretStr
+        ) -> wallet.State:
+            mid = photo.message_id
             assert ref == key
             lookup.return_value = replace(
                 record, state=wallet.State.REVIEW, receipt_message=mid
@@ -1006,7 +1055,7 @@ def test_rich_account_contains_daily_details_and_no_charge_shortcut() -> None:
         ]
         assert (
             view.accepts("history")
-            and view.accepts("orders")
+            and not view.accepts("orders")
             and not view.accepts("topup")
         )
         for text in ("سارا", "۶۵۰٬۰۰۰", "۲۵۰٬۰۰۰", "1234"):
@@ -1035,7 +1084,7 @@ def test_edit_kyc_pledge_with_custom_emoji_in_telegram() -> None:
     async def scenario() -> None:
         c = ChatApp()
         await c.say("/appearance")
-        await c.clicks("messages", "kyc_messages", "message:kyc_pledge_text")
+        await c.clicks("messages", "texts:kyc", "message:kyc_pledge_text")
         await c.say(
             "⭐ متن نمونه {shop_name}",
             [
@@ -1280,5 +1329,163 @@ def test_kyc_failed_download_keeps_only_the_current_step_and_cleans_input(
         c.store.offline = True
         await c.say("synthetic-document")
         assert c.index in c.bot.deleted
+
+    asyncio.run(scenario())
+
+
+def test_manual_credit_private_summary_double_confirmation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def scenario() -> None:
+        from app import operations
+
+        c = ChatApp()
+        enable_charges(c)
+        info = AsyncMock(
+            return_value={
+                "enabled": True,
+                "minimum": 1,
+                "maximum": 200000,
+                "customer": {"verified_at": "ok", "remaining": 99000, "balance": 4000},
+            }
+        )
+        post = AsyncMock(return_value=wallet.State.SETTLED)
+        monkeypatch.setattr(operations, "credit_info", info)
+        monkeypatch.setattr(wallet, "manual_credit", post)
+        await c.say(BUTTONS["manage"].label)
+        await c.clicks("manual_credit")
+        await c.say("۱۲۳۴۵۶۷")
+        info.assert_awaited_once_with(c.store, OWNER, 1234567)
+        await c.say("100000")
+        assert c.dialog.finance_step == "m.amount"
+        await c.say("۱۲۳۴۵")
+        await c.say("SAMPLE123456")
+        await c.say("bank checked")
+        assert "SAMPLE123456" not in str(c.cache.data) and "bank checked" not in str(
+            c.cache.data
+        )
+        ref = c.dialog.finance_id
+        assert ref and "f_match" in c.actions()
+        first, second = c.tap("f_match"), c.tap("f_match")
+        await asyncio.gather(c.feed(first), c.feed(second))
+        post.assert_awaited_once_with(
+            c.store, OWNER, 1234567, ref, 12345, "SAMPLE123456", "bank checked"
+        )
+        assert not c.dialog.finance_data
+
+    asyncio.run(scenario())
+
+
+def test_history_selects_only_specific_owned_record_after_restart(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def scenario() -> None:
+        c = ChatApp(CUSTOMER_ID)
+        c.store.verified = True
+        ref = uuid4()
+        record = wallet.Deposit(
+            ref,
+            CUSTOMER_ID,
+            Method.CARD,
+            300,
+            wallet.State.EXPIRED,
+            datetime.now(UTC),
+            None,
+        )
+        history = AsyncMock(
+            side_effect=[([record], True), ([record], False), ([record], False)]
+        )
+        lookup = AsyncMock(return_value=record)
+        monkeypatch.setattr(wallet, "history", history)
+        monkeypatch.setattr(wallet, "get_deposit", lookup)
+        await c.say(BUTTONS["account"].label)
+        await c.clicks("history", "f_next")
+        c.restart()
+        await c.clicks("h." + ref.hex)
+        assert c.dialog.deposit == ref and "unpaid" not in c.actions()
+        assert str(ref) in (c.bot.edits[-1].text or "")
+        await c.clicks("back")
+        assert c.dialog.page == "history" and c.dialog.history_page == 2
+        assert [x.args[1] for x in history.await_args_list] == [1, 2, 2]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("code", "amount"), [("a", 150), ("a", 170), ("r", 0), ("i", 0), ("x", 0)]
+)
+def test_receipt_photo_routes_use_shared_decision(
+    monkeypatch: pytest.MonkeyPatch, code: str, amount: int
+) -> None:
+    async def scenario() -> None:
+        from app import operations
+        from app.bot import finance
+
+        c = ChatApp()
+        enable_charges(c)
+        key = uuid4()
+        d = Dialog(
+            page="finance", finance_step=code, finance_id=key, finance_revision=3
+        )
+        decision = AsyncMock(
+            return_value=wallet.State.SETTLED if code == "a" else wallet.State.REJECTED
+        )
+        discrepancy = AsyncMock()
+        row = {
+            "method": "card",
+            "state": "review",
+            "user_id": 42,
+            "amount": 150,
+            "id": str(key),
+            "has_receipt": True,
+            "issue": code == "x",
+            "revision": 3,
+        }
+        monkeypatch.setattr(
+            operations, "report", AsyncMock(return_value={"items": [row]})
+        )
+        monkeypatch.setattr(wallet, "review", decision)
+        monkeypatch.setattr(wallet, "discrepancy", discrepancy)
+
+        async def show(cmd: str = "", input_text: str = "") -> View:
+            msg = c.update(input_text).message if input_text else None
+            return await finance.render(
+                c.worker.shop,
+                c.bot,
+                OWNER,
+                d,
+                c.store.snap,
+                cmd,
+                msg,
+                c.worker.customer.data_key,
+            )
+
+        await show("photo")
+        if amount:
+            await show(input_text=str(amount))
+            await show(input_text="ABC12345")
+        v = await show(input_text="checked")
+        assert "ABC12345" not in d.model_dump_json()
+        decision.assert_not_awaited()
+        discrepancy.assert_not_awaited()
+        final = (
+            "f_match"
+            if amount == 150
+            else "f_final_reject"
+            if code == "r"
+            else "f_confirm"
+        )
+        assert v.accepts(final)
+        await show(final)
+        fn = decision if amount == 150 or code == "r" else discrepancy
+        fn.assert_awaited_once()
+        assert fn.await_args and fn.await_args.args == (c.store, OWNER, 42, key)
+        assert fn.await_args.kwargs["revision"] == 3 and fn.await_args.kwargs[
+            "bank_amount"
+        ] == (amount or None)
+        assert fn.await_args.kwargs["resolved"] == (code in {"x", "r"})
+        if amount == 170:
+            decision.assert_not_awaited()
+        assert not d.finance_data
 
     asyncio.run(scenario())

@@ -9,25 +9,26 @@ from aiogram.types import Message as Incoming
 from pydantic import BaseModel, Field
 
 from app.access import Permission, Role
-from app.appearance import BUTTONS, CUSTOMER, MESSAGES, Appearance, Button, Message
+from app.appearance import (
+    BUTTONS,
+    CUSTOMER,
+    MESSAGES,
+    Appearance,
+    Button,
+    Message,
+    optional_fields,
+    required_fields,
+    validate_message,
+    variables,
+)
+from app.appearance_text import BUTTON_GROUPS
 
 if TYPE_CHECKING:
     from app.shop import Snapshot
 
-GROUPS = {
-    "main": "منوی اصلی مشتری‌ها",
-    "identity": "عضویت و حساب",
-    "kyc": "احراز کامل",
-    "payments": "افزایش موجودی",
-    "management": "دکمه مدیریت",
-    "admin": "منوی مدیریت",
-    "shared": "دکمه‌های مشترک",
-    "editor": "دکمه‌های ویرایش",
-}
-COLORS = {"default": "پیش‌فرض", "primary": "آبی", "success": "سبز", "danger": "قرمز"}
+GROUPS = BUTTON_GROUPS
 LINKS = {
     "guide": ["account"],
-    "account": ["orders"],
     "orders": ["services"],
 }
 
@@ -49,6 +50,8 @@ def can_open_web(shop: "Snapshot", actor: int) -> bool:
             Permission.VIEW_SETTINGS,
             Permission.REVIEW_IDENTITY,
             Permission.VIEW_HISTORY,
+            Permission.REVIEW_RECEIPT,
+            Permission.MANUAL_CREDIT,
             Permission.MANAGE_ACCESS,
         )
     )
@@ -77,11 +80,8 @@ def keyboard(
     app: Appearance, manager: bool, *, editor: bool = False
 ) -> list[list[str]]:
     result = rows(app, group_keys(app, "main"))
-    if manager:
-        actions = ["appearance", "manage"] if editor else ["manage"]
-        visible = [k for k in actions if app.buttons[k].visible]
-        if visible:
-            result.append(visible)
+    if manager and app.buttons["manage"].visible:
+        result.append(["manage"])
     return result
 
 
@@ -165,6 +165,9 @@ class Dialog(BaseModel):
     reason: str = ""
     reset: bool = False
     hint: str = ""
+    hint_fields: list[str] = Field(default_factory=list)
+    extra_fields: list[str] = Field(default_factory=list)
+    catalog_page: int = 1
     previous_input: int = 0
     recovery: str = ""
     issued: list[str] = Field(default_factory=list)
@@ -174,6 +177,15 @@ class Dialog(BaseModel):
     case_revision: int = -1
     case_step: str = ""
     case_return: str = ""
+    finance_step: str = ""
+    finance_id: UUID | None = None
+    finance_page: int = 1
+    finance_revision: int = 0
+    finance_user: int = 0
+    finance_amount: int = 0
+    finance_bank: int = 0
+    finance_data: str = ""
+    history_page: int = 1
     deposit: UUID | None = None
     amount: int = 0
     undo: dict[str, Button] | None = None
@@ -183,6 +195,8 @@ class Dialog(BaseModel):
         return self.page not in (
             *CUSTOMER_PAGES,
             "manage",
+            "settings",
+            "finance",
             "denied",
             "panel",
             "unavailable",
@@ -203,6 +217,13 @@ class Dialog(BaseModel):
 
     def start(self, page: str = "home") -> None:
         self.page = page
+        self.finance_step = self.finance_data = ""
+        self.finance_id = None
+        self.finance_revision = self.finance_user = 0
+        self.finance_amount = self.finance_bank = 0
+        self.finance_page = self.history_page = self.catalog_page = 1
+        self.hint_fields = []
+        self.extra_fields = []
         self.deposit = None
         self.case_id = 0
         self.case_revision = -1
@@ -218,7 +239,7 @@ class Dialog(BaseModel):
     def saved(self) -> None:
         self.page = "saved"
         self.draft = None
-        self.trail = ["home", "manage", "appearance"]
+        self.trail = ["home", "manage", "settings", "appearance"]
         self.reason = self.hint = ""
         self.reset = False
         self.undo = None
@@ -231,10 +252,13 @@ class Dialog(BaseModel):
         if self.page in {
             "home",
             "manage",
+            "settings",
             "appearance",
             "catalog",
             "messages",
-            "kyc_messages",
+            "simple_messages",
+            "buttons",
+            "texts",
         }:
             self.draft = None
             self.reason = self.target = ""
@@ -247,9 +271,9 @@ class Dialog(BaseModel):
             return
         if self.page in {"preview", "confirm"} or self.reset:
             self.draft = app.model_copy(deep=True)
-            self.hint = "ویرایش لغو شد. مقدار قبلی باقی موند."
+            self.hint = "edit_cancelled"
         else:
-            self.hint = "ورودی لغو شد."
+            self.hint = "input_cancelled"
         self.reason = ""
         self.reset = False
         while self.page != origin:
@@ -303,11 +327,13 @@ class Dialog(BaseModel):
         self.undo = None
         while self.page != "button" and self.trail:
             self.back()
-        self.hint = "تغییر در پیش‌نویس قرار گرفت."
+        self.hint = "draft_changed"
 
     def act(self, action: str, app: Appearance) -> None:
         """Called only with actions issued for the current page, actor and revision."""
         self.hint = ""
+        self.hint_fields = []
+        self.extra_fields = []
         command, _, value = action.partition(":")
         if command in {"home", "manage"}:
             self.start(command)
@@ -327,15 +353,25 @@ class Dialog(BaseModel):
             assert self.draft is not None
             self.undo = {k: v.model_copy() for k, v in self.draft.buttons.items()}
             self.goto(command)
-        elif command == "catalog":
+        elif command in {"catalog", "texts"}:
             self.group = value
-            self.goto("catalog")
+            self.catalog_page = 1
+            self.goto(command)
+        elif command == "catalog_page":
+            self.catalog_page = int(value)
+        elif command == "auto_plain":
+            assert self.draft is not None
+            m = self.draft.messages[self.key]
+            self.draft.messages[self.key] = Message(html=m.html, plain=m.source)
+            self.goto("preview")
         elif command in {"button", "message"}:
             self.target = action if command == "message" else value
             self.draft = app.model_copy(deep=True)
             self.reset = False
             self.reason = ""
             self.goto(command)
+            if command == "message" and "simple_messages" in self.trail:
+                self.goto("plain")
         elif command in {
             "reset",
             "paint",
@@ -348,11 +384,11 @@ class Dialog(BaseModel):
         }:
             self._edit(command, value)
         elif command == "sample":
-            self.hint = "این فقط پیش‌نمایش دکمه است."
+            self.hint = "sample_button"
         elif command == "reason":
-            self.hint = "دلیل تغییر رو در یک پیام کوتاه بفرست."
+            self.hint = "edit_reason"
         elif command == "edit_again":
-            while self.page not in {"button", "message"} and self.trail:
+            while self.page not in {"button", "message", "plain"} and self.trail:
                 self.back()
             self.reason = ""
             self.reset = False
@@ -362,8 +398,10 @@ class Dialog(BaseModel):
     def input(self, msg: Incoming) -> None:
         text = (msg.text or "").strip()
         self.hint = ""
+        self.hint_fields = []
+        self.extra_fields = []
         if not text or self.draft is None:
-            self.hint = "یکی از دکمه‌های منو رو انتخاب کن."
+            self.hint = "choose_menu"
             return
         if self.page == "title":
             self._change(title=text)
@@ -379,10 +417,30 @@ class Dialog(BaseModel):
             else:
                 self._change(emoji=emoji, custom_emoji_id=custom)
                 self.goto("icon_preview")
-        elif self.page == "message":
-            self.draft.messages[self.key] = Message(
-                html=msg.html_text, plain=msg.text or ""
-            )
+        elif self.page in {"message", "plain"}:
+            provided = variables(text)
+            required = required_fields(self.key)
+            extra = provided - required - optional_fields(self.key)
+            if missing := required - provided:
+                self.hint = "missing_fields"
+                self.hint_fields = sorted(missing)
+                self.extra_fields = sorted(extra)
+                return
+            if extra:
+                self.hint = "extra_fields"
+                self.hint_fields = sorted(extra)
+                return
+            old = self.draft.messages[self.key]
+            if self.page == "plain":
+                proposal = Message(html=old.html, plain=text, custom_plain=True)
+            else:
+                proposal = Message(
+                    html=msg.html_text,
+                    plain=old.plain if old.custom_plain else (msg.text or ""),
+                    custom_plain=old.custom_plain,
+                )
+            validate_message(self.key, proposal)
+            self.draft.messages[self.key] = proposal
             self.goto("preview")
         elif self.page == "preview":
             if len(text) > 160:
@@ -390,4 +448,4 @@ class Dialog(BaseModel):
             self.reason = text
             self.goto("confirm")
         else:
-            self.hint = "برای ادامه یکی از دکمه‌ها رو بزن."
+            self.hint = "choose_menu"

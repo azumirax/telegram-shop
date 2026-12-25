@@ -1,31 +1,29 @@
 """تایید شماره با تماس تلگرام و کد یک‌بارمصرف SMS.ir."""
 
-import asyncio
 import hmac
 import re
 import secrets
 from datetime import datetime, timedelta
 from enum import StrEnum
+from typing import Protocol
 
-import httpx
 from aiogram.enums import ChatType
 from aiogram.types import Message
-from pydantic import BaseModel, ConfigDict, Field, SecretStr
+from pydantic import SecretStr
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.private_data import PrivateData
+from app.sms_ir import SmsClient, SmsPolicy
 
-
-class SmsPolicy(BaseModel):
-    model_config = ConfigDict(frozen=True, strict=True, extra="forbid")
-
-    template_id: int | None = Field(default=None, ge=1, lt=2**31)
-    parameter: str = Field(default="CODE", pattern=r"^[a-zA-Z][a-zA-Z0-9_]{0,31}$")
-    ttl_seconds: int = Field(default=120, ge=60, le=900)
-    resend_seconds: int = Field(default=60, ge=30, le=900)
-    max_attempts: int = Field(default=5, ge=1, le=10)
-    hourly_limit: int = Field(default=5, ge=1, le=10)
+__all__ = [
+    "PhoneResult",
+    "PhoneVerification",
+    "SmsIr",
+    "SmsPolicy",
+    "own_mobile",
+    "purge_expired",
+]
 
 
 class PhoneResult(StrEnum):
@@ -71,45 +69,34 @@ def own_mobile(message: Message, *, waiting_for_contact: bool) -> str | None:
     return "+98" + match[1] if match else None
 
 
-class SmsIr:
-    def __init__(self, api_key: SecretStr, client: httpx.AsyncClient):
-        if not re.fullmatch("[!-~]+", api_key.get_secret_value()):
-            raise ValueError("Invalid SMS key")
-        self._key = api_key
-        self._client = client
+class Sender(Protocol):
+    async def send(self, mobile: str, code: str, policy: SmsPolicy) -> PhoneResult: ...
+
+
+class SenderSource(Protocol):
+    async def prepare(
+        self, db: AsyncConnection, policy: SmsPolicy
+    ) -> Sender | PhoneResult: ...
+
+
+def send_result(status: str) -> PhoneResult:
+    if status == "sent":
+        return PhoneResult.SENT
+    if status == "disabled":
+        return PhoneResult.DISABLED
+    if status == "rate_limited":
+        return PhoneResult.LIMITED
+    if status in ("validation_error", "unauthenticated", "forbidden", "rejected"):
+        return PhoneResult.REJECTED
+    return PhoneResult.UNKNOWN
+
+
+class SmsIr(SmsClient):
+    async def prepare(self, db: AsyncConnection, policy: SmsPolicy) -> Sender:
+        return self
 
     async def send(self, mobile: str, code: str, policy: SmsPolicy) -> PhoneResult:
-        if policy.template_id is None:
-            return PhoneResult.DISABLED
-        payload = {
-            "Mobile": "0" + mobile[3:],
-            "TemplateId": policy.template_id,
-            "Parameters": [{"Name": policy.parameter, "Value": code}],
-        }
-        try:
-            async with asyncio.timeout(10):
-                response = await self._client.post(
-                    "https://api.sms.ir/v1/send/verify",
-                    headers={"X-API-KEY": self._key.get_secret_value()},
-                    json=payload,
-                    follow_redirects=False,
-                )
-            if response.status_code >= 500 or response.is_redirect:
-                return PhoneResult.UNKNOWN
-            result = response.json()
-        except (httpx.HTTPError, TimeoutError, ValueError, RecursionError):
-            return PhoneResult.UNKNOWN
-
-        if isinstance(result, dict):
-            status = result.get("status", result.get("Status"))
-            if type(status) is int and status != 1:
-                return PhoneResult.REJECTED
-            data = result.get("data", result.get("Data"))
-            if response.is_success and type(status) is int and isinstance(data, dict):
-                message_id = data.get("messageId", data.get("MessageId"))
-                if type(message_id) is int and message_id > 0:
-                    return PhoneResult.SENT
-        return PhoneResult.UNKNOWN
+        return send_result(await self.send_status(mobile, code, policy))
 
 
 async def _lock_mobile(db: AsyncConnection, digest: bytes) -> datetime:
@@ -150,7 +137,11 @@ async def _discard(db: AsyncConnection, user_id: int, message_id: int) -> None:
 
 class PhoneVerification:
     def __init__(
-        self, engine: AsyncEngine, secret: SecretStr, sender: SmsIr, data_key: SecretStr
+        self,
+        engine: AsyncEngine,
+        secret: SecretStr,
+        sender: SenderSource,
+        data_key: SecretStr,
     ):
         if len(secret.get_secret_value()) < 32 or secret == data_key:
             raise ValueError("Invalid verification secret")
@@ -174,12 +165,13 @@ class PhoneVerification:
             return PhoneResult.DISABLED
         uid, mid = message.chat.id, message.message_id
         code = f"{secrets.randbelow(1_000_000):06}"
-        refused = await self._reserve(uid, mid, message.date, mobile, code, policy)
-        if refused:
-            return refused
+        sender = await self._reserve(uid, mid, message.date, mobile, code, policy)
+        if isinstance(sender, PhoneResult):
+            return sender
 
         # در وقفه پس از ثبت، sending تا انقضا مانند نتیجه نامعلوم رفتار می‌کند.
-        outcome = await self._sender.send(mobile, code, policy)
+        outcome = await sender.send(mobile, code, policy)
+        rejected = outcome not in (PhoneResult.SENT, PhoneResult.UNKNOWN)
         async with self._engine.begin() as db:
             await db.execute(
                 text("""
@@ -191,8 +183,8 @@ class PhoneVerification:
                 {
                     "uid": uid,
                     "mid": mid,
-                    "outcome": outcome.value,
-                    "rejected": outcome == PhoneResult.REJECTED,
+                    "outcome": "rejected" if rejected else outcome.value,
+                    "rejected": rejected,
                 },
             )
         return outcome
@@ -205,9 +197,12 @@ class PhoneVerification:
         mobile: str,
         code: str,
         policy: SmsPolicy,
-    ) -> PhoneResult | None:
+    ) -> PhoneResult | Sender:
         phone = self._digest("mobile:" + mobile)
         async with self._engine.begin() as db:
+            sender = await self._sender.prepare(db, policy)
+            if isinstance(sender, PhoneResult):
+                return sender
             if not await _locked_unverified(db, uid):
                 return PhoneResult.ALREADY_VERIFIED
             now = await _lock_mobile(db, phone)
@@ -272,7 +267,7 @@ class PhoneVerification:
                     "attempts": policy.max_attempts,
                 },
             )
-        return None
+        return sender
 
     async def confirm(self, user_id: int, message_id: int, code: str) -> PhoneResult:
         """شناسه پیام مربوط به ارسال تماس است. فقط فرستنده همان گفتگو مجاز است."""
@@ -352,6 +347,19 @@ class PhoneVerification:
                 {**params, "state": "verified" if linked else "closed"},
             )
             return PhoneResult.VERIFIED if linked else PhoneResult.NUMBER_IN_USE
+
+    async def wait_seconds(self, user_id: int, message_id: int) -> int | None:
+        async with self._engine.connect() as db:
+            value = await db.scalar(
+                text("""
+                SELECT greatest(0,ceil(extract(epoch FROM
+                    ((CASE WHEN state IN ('sending','unknown') THEN greatest(resend_at,expires_at)
+                           ELSE resend_at END)-clock_timestamp()))))::int
+                FROM shop.phone_challenges WHERE user_id=:uid AND message_id=:mid
+            """),
+                {"uid": user_id, "mid": message_id},
+            )
+            return int(value) if value is not None else None
 
     async def cancel(self, user_id: int, message_id: int) -> None:
         async with self._engine.begin() as db:

@@ -20,12 +20,43 @@ export interface Customer {
 export interface Deposit {
   id: string
   user_id: number
+  level: 0 | 1 | 2
   method: Method
   amount: number
   state: DepositState
   created_at: string
-  expires_at: string
-  receipt_message: number | null
+  revision: number
+  has_receipt: boolean
+  received_at: string | null
+  issue: boolean
+  reason: string
+  issue_reason: string
+  related_id?: string | null
+  history?: {
+    actor_id: number | null
+    created_at: string
+    event: string
+    reason: string
+    related_id: string | null
+    bank_amount: number | null
+  }[] | null
+}
+const depositLabels: Record<string, string> = {
+  received: 'دریافت رسید', receipt: 'تصویر رسید دریافت شد.', late: 'دریافت رسید پس از بسته شدن درخواست',
+  late_payment: 'کاربر پس از بسته شدن درخواست رسید فرستاده است.', claim: 'درخواست پیگیری کاربر',
+  payment_followup: 'کاربر پیگیری واریز را درخواست کرده است.', issue: 'ثبت مغایرت', resolved: 'رفع مغایرت',
+  duplicate: 'شناسه بانکی تکراری', duplicate_transfer: 'شناسه بانکی برای واریز دیگری ثبت شده است.',
+  mismatch: 'مغایرت مبلغ', amount_mismatch: 'مبلغ واریزی با مبلغ درخواست برابر نیست.',
+  rejected: 'رد رسید', settled: 'تایید واریز', customer_cancelled: 'کاربر درخواست را لغو کرد.',
+  gateway: 'پاسخ درگاه پرداخت', gateway_verified: 'واریز در درگاه تایید شد.',
+}
+export const depositEvent = (code: string) => Object.hasOwn(depositLabels, code) ? depositLabels[code] : 'بررسی واریز'
+export const depositReason = (value: string) => Object.hasOwn(depositLabels, value) ? depositLabels[value] : value
+export interface CreditInfo {
+  customer: Customer
+  minimum: number | null
+  maximum: number | null
+  enabled: boolean
 }
 export interface Journal {
   id: number
@@ -92,9 +123,8 @@ export interface Rules {
   day_start_minutes: number
   minimum: number | null
   maximum: number | null
-  invoice_minutes: number | null
   methods: Method[]
-  notify_owner: boolean
+  notify_reviewers: boolean
 }
 export interface Policy { revision: number; rules: Rules }
 export interface RuleChange {
@@ -145,8 +175,8 @@ export function rulesIssue(r: Rules): string {
   if ([r.phone_limit, r.full_limit, r.minimum, r.maximum].some(v => v !== null &&
     (!Number.isSafeInteger(v) || v < 1 || v > 10 ** 15))) return 'مبلغ را به تومان و با عدد صحیح مثبت وارد کنید.'
   if (r.minimum && r.maximum && r.minimum > r.maximum) return 'حداقل شارژ نباید بیشتر از حداکثر باشد.'
-  if (r.methods.length && !(r.minimum && r.maximum && r.invoice_minutes))
-    return 'برای فعال کردن شارژ، حداقل، حداکثر و مهلت پرداخت را تعیین کنید.'
+  if (r.methods.length && !(r.minimum && r.maximum))
+    return 'برای فعال کردن شارژ، حداقل و حداکثر را تعیین کنید.'
   return ''
 }
 
@@ -168,8 +198,7 @@ export function summarize(r: Audited | Rules): Record<string, string> {
     'شناسه قالب': String(r.sms.template_id ?? 'تعیین نشده'), 'نام پارامتر': r.sms.parameter,
     'پشتیبانی': yn(!!r.support), 'روش‌های شارژ': r.methods.map(m => methodNames[m]).join('، ') || 'غیرفعال',
     'حداقل شارژ': money(r.minimum), 'حداکثر شارژ': money(r.maximum),
-    'مهلت فاکتور': r.invoice_minutes ? r.invoice_minutes + ' دقیقه' : 'تعیین نشده',
-    'اعلان مالک': yn(r.notify_owner),
+    'اعلان مدیران مجاز': yn(r.notify_reviewers),
   }
 }
 export function diff(old: Audited | Rules, next: Audited | Rules) {

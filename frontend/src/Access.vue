@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { ChevronLeft, CircleCheck, Eye, History, Info, LockKeyhole, Palette, Settings2, ShieldCheck, X } from '@lucide/vue'
+import { ChevronLeft, CircleCheck, Eye, History, Info, LockKeyhole, Palette, ReceiptText, Wallet, Settings2, ShieldCheck, X } from '@lucide/vue'
 import ReasonField from './ReasonField.vue'
 import { digits, permissions, toggleGrant, validReason, type Change, type Grant, type Session } from './model'
 
@@ -10,6 +10,8 @@ const descriptions = {
   'appearance.manage': { title: 'مدیریت ظاهر و منوها', hint: 'ویرایش پیام‌ها و دکمه‌ها در تلگرام', icon: Palette },
   'settings.view': { title: 'مشاهده تنظیمات', hint: 'دیدن تنظیمات فروشگاه در پنل وب', icon: Eye },
   'settings.edit': { title: 'ویرایش تنظیمات', hint: 'تغییر و بازنشانی تنظیمات فروشگاه', icon: Settings2 },
+  'receipt.review': { title: 'بررسی رسید', hint: 'مشاهده و بررسی رسید و ثبت مغایرت', icon: ReceiptText },
+  'wallet.credit': { title: 'شارژ دستی', hint: 'افزایش اعتبار یک کاربر با شناسه بانکی', icon: Wallet },
   'identity.review': { title: 'بررسی احراز کامل', hint: 'مشاهده مدارک و ثبت نتیجه بررسی هویت', icon: ShieldCheck },
   'history.view': { title: 'مشاهده تاریخچه', hint: 'دیدن تغییرات ثبت‌شده در وب و تلگرام', icon: History },
 }

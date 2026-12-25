@@ -67,6 +67,7 @@ services:
     environment:
       <<: *staff
       SHOP_DATA_KEY: ${SHOP_DATA_KEY:-}
+      SHOP_PHONE_READY: "${SHOP_PHONE_SECRET:+true}"
       SHOP_OWNER_USERNAME: ${SHOP_OWNER_USERNAME:-}
       SHOP_MANAGER_USERNAME: ${SHOP_MANAGER_USERNAME:-}
       SHOP_OWNER_HASH: ${SHOP_OWNER_HASH:-}
@@ -94,7 +95,6 @@ services:
       SHOP_BOT_TOKEN: ${SHOP_BOT_TOKEN:-}
       SHOP_CARD_NUMBER: ${SHOP_CARD_NUMBER:-}
       SHOP_CARD_HOLDER: ${SHOP_CARD_HOLDER:-}
-      SHOP_SMS_API_KEY: ${SHOP_SMS_API_KEY:-}
       SHOP_DATA_KEY: ${SHOP_DATA_KEY:-}
       SHOP_PHONE_SECRET: ${SHOP_PHONE_SECRET:-}
     networks: [default, edge]

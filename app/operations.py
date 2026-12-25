@@ -5,6 +5,7 @@ from enum import StrEnum
 
 from sqlalchemy import text
 
+from app.access import Permission, Role
 from app.rules import Policy, load_policy, owner_only
 from app.shop import Shop
 from app.wallet import State, start_of_day
@@ -41,8 +42,7 @@ _ACCOUNTS = """
     ) j USING (user_id)
     LEFT JOIN (
         SELECT user_id,sum(amount) FILTER (WHERE state='settled') AS total,
-            sum(amount) FILTER (WHERE state IN ('review','unknown','sending')
-                OR (state='open' AND expires_at>:now)) AS reserved
+            sum(amount) FILTER (WHERE state IN ('review','unknown','sending','open')) AS reserved
         FROM shop.deposits GROUP BY user_id
     ) d USING (user_id)
 """
@@ -59,13 +59,25 @@ _QUERIES = {
         ORDER BY matches,user_id DESC
     """,
     Report.DEPOSITS: """
-        SELECT * FROM (
-            SELECT id,user_id,method,amount,created_at,expires_at,receipt_message,
-                CASE WHEN state='open' AND expires_at<=:now THEN 'expired' ELSE state END AS state
-            FROM shop.deposits
-        ) AS orders
-        WHERE (:q='' OR user_id::text=:q OR id::text=:q) AND (:state='' OR state=:state)
-        ORDER BY created_at DESC,id DESC
+        SELECT d.id,d.user_id,d.method,d.amount,d.created_at,d.state,r.received_at,
+            CASE WHEN c.full_at IS NOT NULL THEN 2 WHEN c.verified_at IS NOT NULL THEN 1 ELSE 0 END AS level,
+            CASE WHEN :owner THEN (
+                SELECT jsonb_agg(h ORDER BY h.created_at DESC) FROM (
+                    SELECT actor_id,event,reason,related_id,bank_amount,at AS created_at
+                    FROM shop.receipt_history WHERE deposit_id=d.id
+                ) h
+            ) END AS history,
+            COALESCE(r.revision,0) AS revision,COALESCE(r.issue,false) AS issue,
+            COALESCE(r.issue_reason,'') AS issue_reason, r.image IS NOT NULL AS has_receipt,
+            COALESCE((SELECT reason FROM shop.deposit_events WHERE deposit_id=d.id
+                    AND state=d.state AND state IN ('settled','rejected')),'') AS reason,
+            (SELECT related_id FROM shop.receipt_history WHERE deposit_id=d.id AND related_id IS NOT NULL
+                AND :owner ORDER BY revision DESC LIMIT 1) AS related_id
+        FROM shop.deposits d JOIN shop.customers c ON c.user_id=d.user_id LEFT JOIN shop.receipts r ON r.deposit_id=d.id
+        WHERE (:q='' OR d.user_id::text=:q OR d.id::text=:q)
+            AND (:state='' OR d.state=:state OR (:state='issue' AND r.issue) OR (:state='queue' AND (r.issue OR d.state='review')))
+            AND (:owner OR (d.method='card' AND (r.deposit_id IS NOT NULL OR d.state='review')))
+        ORDER BY r.issue DESC NULLS LAST, d.created_at DESC,d.id DESC
     """,
     Report.JOURNAL: """
         SELECT j.id,j.deposit_id,j.user_id,j.amount,j.balance_after,d.method,j.at
@@ -91,10 +103,14 @@ async def report(
 ) -> dict[str, object]:
     if not 1 <= page <= 1_000_000 or not 1 <= size <= 30 or len(q) > 64:
         raise ValueError("Invalid filters")
-    if state:
+    if state and state not in {"issue", "queue"}:
         State(state)
     async with shop.engine.begin() as db:
-        await owner_only(shop, db, actor)
+        policy = await shop.lock_policy(db)
+        if kind == Report.DEPOSITS:
+            policy.require(actor, Permission.REVIEW_RECEIPT)
+        elif policy.role_for(actor) != Role.OWNER:
+            raise PermissionError
         rules = (await load_policy(db)).rules
         now: datetime = (
             await db.execute(text("SELECT clock_timestamp()"))
@@ -104,7 +120,7 @@ async def report(
             "state": state,
             "size": size,
             "offset": (page - 1) * size,
-            "now": now,
+            "owner": policy.role_for(actor) == Role.OWNER,
             "since": start_of_day(now, rules.day_start_minutes),
             "phone": rules.phone_limit or 0,
             "full": rules.full_limit or 0,
@@ -119,7 +135,7 @@ async def report(
                'credited_today',(SELECT COALESCE(sum(amount),0) FROM shop.journal WHERE at>=:since))
                FROM shop.deposits) AS summary
         """
-            if kind is Report.DEPOSITS
+            if kind is Report.DEPOSITS and policy.role_for(actor) == Role.OWNER
             else ""
         )
         rows = (
@@ -134,3 +150,29 @@ async def report(
             )
         ).one()
         return {**dict(rows._mapping), "items": rows.items or []}
+
+
+async def credit_info(shop: Shop, actor: int, user_id: int) -> dict[str, object]:
+    from app.customers import CustomerAction, locked_profile
+    from app.rules import Method
+    from app.wallet import statement
+
+    async with shop.engine.begin() as db:
+        (await shop.lock_policy(db)).require(actor, Permission.MANUAL_CREDIT)
+        policy = await load_policy(db)
+        p = await locked_profile(db, user_id)
+        info = await statement(CustomerAction(db, p, policy))
+        return {
+            "customer": {
+                "user_id": user_id,
+                "created_at": p.created_at,
+                "phone_suffix": p.phone_suffix,
+                "verified_at": p.verified_at,
+                "full_at": p.full_at,
+                "remaining": info.remaining,
+                "balance": info.balance,
+            },
+            "minimum": policy.rules.minimum,
+            "maximum": policy.rules.maximum,
+            "enabled": Method.MANUAL in policy.rules.methods and info.matches,
+        }

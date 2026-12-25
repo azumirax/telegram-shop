@@ -8,10 +8,13 @@ from enum import StrEnum
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
+from pydantic import SecretStr
 from sqlalchemy import RowMapping, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from app.access import Permission
 from app.customers import CustomerAction, Profile, locked_profile
+from app.receipts import Photo, attach, record_event
 from app.rules import Method, Rules, load_policy, owner_only
 from app.shop import ConflictError, Shop, _clean
 
@@ -36,6 +39,10 @@ class LimitExceeded(ValueError):
 class DuplicateTransfer(ConflictError):
     """این مرجع برای واریز دیگری استفاده شده است."""
 
+    def __init__(self, related: UUID | None = None):
+        self.related = related
+        super().__init__("Duplicate transfer")
+
 
 @dataclass(frozen=True)
 class Deposit:
@@ -45,9 +52,12 @@ class Deposit:
     amount: int
     state: State
     created_at: datetime
-    expires_at: datetime
     receipt_message: int | None
     destination: bytes | None = None
+    issue: bool = False
+    has_image: bool = False
+    reason: str = ""
+    followed: bool = False
 
 
 @dataclass(frozen=True)
@@ -112,8 +122,7 @@ async def _event(
         INSERT INTO shop.notifications(event_id)
         SELECT e.id FROM event e JOIN shop.deposits d ON d.id=:id
         WHERE e.state='settled' OR (e.state='rejected' AND d.receipt_message IS NOT NULL)
-            OR (e.state='review' AND
-                (SELECT value->>'notify_owner' FROM shop.rules WHERE singleton)='true')
+
     """),
         {
             "id": key,
@@ -124,26 +133,9 @@ async def _event(
     )
 
 
-async def _expire(db: AsyncConnection, uid: int, now: datetime) -> None:
-    # No release after receiving evidence or before reconciliation with a provider.
-    await db.execute(
-        text("""
-        WITH expired AS (
-            UPDATE shop.deposits SET state='expired'
-            WHERE user_id=:uid AND state='open' AND expires_at <= :now
-            RETURNING id
-        )
-        INSERT INTO shop.deposit_events(deposit_id,state,reason)
-        SELECT id,'expired','timeout' FROM expired
-    """),
-        {"uid": uid, "now": now},
-    )
-
-
 async def _statement(action: CustomerAction, now: datetime) -> Statement:
     uid = action.profile.user_id
     rules = action.policy.rules
-    await _expire(action.db, uid, now)
     row = (
         await action.db.execute(
             text("""
@@ -185,21 +177,35 @@ def _deposit(row: RowMapping) -> Deposit:
         row["amount"],
         State(row["state"]),
         row["created_at"],
-        row["expires_at"],
         row["receipt_message"],
         row["destination"],
+        row.get("issue", False),
+        row.get("has_image", False),
+        row.get("reason", ""),
+        row.get("followed", False),
     )
+
+
+_CUSTOMER_DEPOSITS = """
+    SELECT id,user_id,method,amount,state,created_at,receipt_message,destination,
+        COALESCE(r.issue,false) AS issue,r.image IS NOT NULL AS has_image,
+        EXISTS(SELECT 1 FROM shop.receipt_history h WHERE h.deposit_id=d.id AND
+            h.event IN ('late','claim')) AS followed,
+        COALESCE((SELECT e.reason FROM shop.deposit_events e WHERE e.deposit_id=d.id
+                  AND e.state='rejected' AND d.receipt_message IS NOT NULL),'') AS reason
+    FROM shop.deposits d LEFT JOIN shop.receipts r ON r.deposit_id=d.id
+"""
 
 
 async def recent(action: CustomerAction) -> list[Deposit]:
     uid = action.profile.user_id
-    await _expire(action.db, uid, await _now(action.db))
     rows = await action.db.execute(
-        text("""
-        SELECT id,user_id,method,amount,state,created_at,expires_at,receipt_message,destination
-        FROM shop.deposits WHERE user_id=:uid
+        text(
+            _CUSTOMER_DEPOSITS
+            + """ WHERE user_id=:uid
         ORDER BY (state IN ('open','review','sending','unknown')) DESC,created_at DESC LIMIT 10
-    """),
+    """
+        ),
         {"uid": uid},
     )
     return [_deposit(row) for row in rows.mappings()]
@@ -221,10 +227,11 @@ async def cancel_invoice(action: CustomerAction, key: UUID) -> State:
 async def find_deposit(db: AsyncConnection, key: UUID, uid: int) -> Deposit | None:
     row = (
         await db.execute(
-            text("""
-        SELECT id,user_id,method,amount,state,created_at,expires_at,receipt_message,destination
-        FROM shop.deposits WHERE id=:key AND user_id=:uid
-    """),
+            text(
+                _CUSTOMER_DEPOSITS
+                + """ WHERE id=:key AND user_id=:uid
+    """
+            ),
             {"key": key, "uid": uid},
         )
     ).one_or_none()
@@ -234,7 +241,6 @@ async def find_deposit(db: AsyncConnection, key: UUID, uid: int) -> Deposit | No
 
 
 async def get_deposit(action: CustomerAction, key: UUID) -> Deposit:
-    await _expire(action.db, action.profile.user_id, await _now(action.db))
     record = await find_deposit(action.db, key, action.profile.user_id)
     if record is None:
         raise PermissionError
@@ -286,13 +292,11 @@ async def _reserve(
             raise ConflictError
         return old
     check_request(rules, profile, method, amount, wallet)
-    assert rules.invoice_minutes is not None
-    expires = now + timedelta(minutes=rules.invoice_minutes)
     inserted = await db.scalar(
         text("""
-        INSERT INTO shop.deposits(id,user_id,method,amount,state,created_at,expires_at,
+        INSERT INTO shop.deposits(id,user_id,method,amount,state,created_at,
                                   policy_revision,daily_limit,destination)
-        VALUES (:id,:uid,:method,:amount,'open',:now,:expires,:revision,:cap,:destination)
+        VALUES (:id,:uid,:method,:amount,'open',:now,:revision,:cap,:destination)
         ON CONFLICT (id) DO NOTHING RETURNING id
     """),
         {
@@ -301,7 +305,6 @@ async def _reserve(
             "method": method.value,
             "amount": amount,
             "now": now,
-            "expires": expires,
             "revision": action.policy.revision,
             "cap": _limit(profile, rules),
             "destination": destination,
@@ -317,7 +320,6 @@ async def _reserve(
         amount,
         State.OPEN,
         now,
-        expires,
         None,
         destination,
     )
@@ -338,33 +340,70 @@ async def invoice(
     )
 
 
-async def submit_receipt(action: CustomerAction, key: UUID, message_id: int) -> State:
+async def submit_receipt(
+    action: CustomerAction, key: UUID, photo: Photo, secret: SecretStr
+) -> State:
     record = await get_deposit(action, key)
-    if (
-        record.method is not Method.CARD
-        or type(message_id) is not int
-        or message_id <= 0
-    ):
-        raise ValueError("Invalid receipt")
-    if record.state is not State.OPEN:
-        if record.receipt_message and record.receipt_message != message_id:
-            raise ConflictError
-        return record.state
-    if await action.db.scalar(
-        text("""
-        SELECT 1 FROM shop.deposits WHERE user_id=:uid AND receipt_message=:mid
-    """),
-        {"uid": record.user_id, "mid": message_id},
+    if record.method != Method.CARD or record.state not in (
+        State.OPEN,
+        State.REVIEW,
+        State.REJECTED,
+        State.EXPIRED,
     ):
         raise ConflictError
+    late = record.state in (State.REJECTED, State.EXPIRED)
+    attached = await attach(
+        action.db,
+        key,
+        record.user_id,
+        photo,
+        secret,
+        late=late,
+        notify=action.policy.rules.notify_reviewers,
+    )
+    if not attached or record.state != State.OPEN:
+        return record.state
     await action.db.execute(
         text("""
         UPDATE shop.deposits SET receipt_message=:mid,state='review' WHERE id=:id
     """),
-        {"mid": message_id, "id": key},
+        {"mid": photo.message_id, "id": key},
     )
     await _event(action.db, key, State.REVIEW, record.user_id, "receipt")
     return State.REVIEW
+
+
+async def follow_up(action: CustomerAction, key: UUID) -> None:
+    record = await get_deposit(action, key)
+    if (
+        record.method != Method.CARD
+        or record.state not in {State.REJECTED, State.EXPIRED}
+        or not record.has_image
+        or record.issue
+        or record.followed
+    ):
+        raise ConflictError
+    await record_event(
+        action.db, key, record.user_id, "claim", "payment_followup", issue=True
+    )
+
+
+async def history(
+    action: CustomerAction, page: int = 1, size: int = 6
+) -> tuple[list[Deposit], bool]:
+    if not 1 <= page <= 1_000_000 or not 1 <= size <= 20:
+        raise ValueError("Invalid page")
+    result = await action.db.execute(
+        text(
+            _CUSTOMER_DEPOSITS
+            + """ WHERE user_id=:uid
+        ORDER BY created_at DESC,id DESC LIMIT :limit OFFSET :offset
+    """
+        ),
+        {"uid": action.profile.user_id, "limit": size + 1, "offset": (page - 1) * size},
+    )
+    rows = [_deposit(row) for row in result.mappings()]
+    return rows[:size], len(rows) > size
 
 
 async def _post(
@@ -387,7 +426,7 @@ async def _post(
     if used == record.id and record.state is State.SETTLED:
         return State.SETTLED
     if used:
-        raise DuplicateTransfer
+        raise DuplicateTransfer(used)
     allowed = {
         Method.MANUAL: (State.OPEN,),
         Method.CARD: (State.REVIEW,),
@@ -421,9 +460,9 @@ async def _post(
 
 
 async def _staff_account(
-    shop: Shop, db: AsyncConnection, actor: int, user_id: int
+    shop: Shop, db: AsyncConnection, actor: int, user_id: int, permission: Permission
 ) -> CustomerAction:
-    await owner_only(shop, db, actor)
+    (await shop.lock_policy(db)).require(actor, permission)
     policy = await load_policy(db)
     return CustomerAction(db, await locked_profile(db, user_id), policy)
 
@@ -438,9 +477,84 @@ async def manual_credit(
     reason: str,
 ) -> State:
     async with shop.engine.begin() as db:
-        account = await _staff_account(shop, db, actor, user_id)
+        account = await _staff_account(
+            shop, db, actor, user_id, Permission.MANUAL_CREDIT
+        )
         record = await _reserve(account, key, Method.MANUAL, amount, actor)
         return await _post(account, record, transfer, actor, reason)
+
+
+async def _details(
+    action: CustomerAction, key: UUID, amount: int, revision: int
+) -> tuple[Deposit, bool]:
+    record = await get_deposit(action, key)
+    if (
+        record.method != Method.CARD
+        or type(amount) is not int
+        or amount != record.amount
+    ):
+        raise ConflictError
+    row = (
+        await action.db.execute(
+            text("""
+        SELECT revision,issue FROM shop.receipts WHERE deposit_id=:key
+    """),
+            {"key": key},
+        )
+    ).one_or_none()
+    if revision != (row.revision if row else 0):
+        raise ConflictError
+    return record, bool(row and row.issue)
+
+
+async def discrepancy(
+    shop: Shop,
+    actor: int,
+    user_id: int,
+    key: UUID,
+    *,
+    amount: int,
+    revision: int,
+    reason: str,
+    resolved: bool,
+    bank_amount: int | None = None,
+    transfer: str | None = None,
+) -> str:
+    async with shop.engine.begin() as db:
+        if resolved:
+            await owner_only(shop, db, actor)
+        account = await _staff_account(
+            shop, db, actor, user_id, Permission.REVIEW_RECEIPT
+        )
+        record, issue = await _details(account, key, amount, revision)
+        if (
+            record.state
+            not in (State.REVIEW, State.REJECTED, State.EXPIRED, State.SETTLED)
+            or issue != resolved
+        ):
+            raise ConflictError
+        reference = transfer_key(Method.CARD, transfer) if transfer else None
+        related = (
+            await db.scalar(
+                text("SELECT id FROM shop.deposits WHERE transfer=:ref"),
+                {"ref": reference},
+            )
+            if reference
+            else None
+        )
+        event = "resolved" if resolved else "issue"
+        await record_event(
+            db,
+            key,
+            actor,
+            event,
+            reason,
+            issue=not resolved,
+            related=related,
+            bank_amount=bank_amount,
+            bank_ref=reference,
+        )
+        return event
 
 
 async def review(
@@ -450,26 +564,77 @@ async def review(
     key: UUID,
     *,
     amount: int,
+    revision: int,
     transfer: str | None,
     reason: str,
+    bank_amount: int | None,
+    matched: bool,
+    resolved: bool,
 ) -> State:
+    if transfer is None:
+        if resolved is not True or matched or bank_amount is not None:
+            raise ValueError("Funds must be accounted for")
+    elif (
+        matched is not True
+        or type(bank_amount) is not int
+        or bank_amount <= 0
+        or resolved
+    ):
+        raise ValueError("Bank confirmation required")
+    duplicate = None
     async with shop.engine.begin() as db:
-        account = await _staff_account(shop, db, actor, user_id)
-        record = await get_deposit(account, key)
+        account = await _staff_account(
+            shop, db, actor, user_id, Permission.REVIEW_RECEIPT
+        )
+        record, issue = await _details(account, key, amount, revision)
         if (
-            record.method is not Method.CARD
-            or type(amount) is not int
-            or amount != record.amount
+            issue
+            or record.state != State.REVIEW
+            or not await db.scalar(
+                text(
+                    "SELECT image IS NOT NULL FROM shop.receipts WHERE deposit_id=:key"
+                ),
+                {"key": key},
+            )
         ):
             raise ConflictError
-        if transfer is not None:
-            return await _post(account, record, transfer, actor, reason)
-        if record.state is State.REJECTED:
-            return record.state
-        if record.state is not State.REVIEW:
-            raise ConflictError
-        await db.execute(
-            text("UPDATE shop.deposits SET state='rejected' WHERE id=:id"), {"id": key}
+        if transfer is None:
+            await db.execute(
+                text("UPDATE shop.deposits SET state='rejected' WHERE id=:key"),
+                {"key": key},
+            )
+            await _event(db, key, State.REJECTED, actor, reason)
+            await record_event(db, key, actor, "rejected", reason)
+            return State.REJECTED
+        reference = transfer_key(Method.CARD, transfer)
+        if bank_amount == amount:
+            try:
+                state = await _post(account, record, transfer, actor, reason)
+            except DuplicateTransfer as exc:
+                duplicate = exc
+            else:
+                await record_event(
+                    db,
+                    key,
+                    actor,
+                    "settled",
+                    reason,
+                    bank_amount=bank_amount,
+                    bank_ref=reference,
+                )
+                return state
+        await record_event(
+            db,
+            key,
+            actor,
+            "duplicate" if duplicate else "mismatch",
+            reason,
+            issue=True,
+            related=duplicate.related if duplicate else None,
+            bank_amount=bank_amount,
+            bank_ref=reference,
         )
-        await _event(db, key, State.REJECTED, actor, reason)
-        return State.REJECTED
+    # Persist the discrepancy before reporting a conflict to either client.
+    if duplicate:
+        raise duplicate
+    raise ConflictError

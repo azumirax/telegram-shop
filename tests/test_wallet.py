@@ -20,7 +20,6 @@ RULES = Rules(
     methods=(Method.CARD,),
     minimum=1,
     maximum=1_000_000,
-    invoice_minutes=20,
     phone_limit=650_000,
 )
 WALLET = Statement(400_000, 400_000, 400_000, 0, 250_000)

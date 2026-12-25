@@ -4,20 +4,24 @@ from dataclasses import dataclass, field
 from html import escape as esc
 from typing import TYPE_CHECKING
 
-from aiogram.types import InputRichBlockParagraph, InputRichBlockUnion
+from aiogram.types import InputRichBlockUnion
 
-from app.access import Role
+from app.access import Permission
 from app.appearance import (
     BUTTONS,
     CUSTOMER,
-    KYC_MESSAGES,
-    MESSAGE_LABELS,
+    MESSAGE_GROUP,
     Appearance,
     Button,
+    Message,
+    example,
+    message_limit,
+    optional_fields,
     required_fields,
+    system,
 )
+from app.appearance_text import MESSAGE_GROUPS
 from app.bot.dialog import (
-    COLORS,
     GROUPS,
     LINKS,
     Dialog,
@@ -28,6 +32,9 @@ from app.bot.dialog import (
     rows,
     staff,
 )
+from app.bot.formatting import plain_text, rich_blocks, rich_text
+
+__all__ = ["Option", "View", "choice", "render", "rich_text", "unavailable"]
 
 if TYPE_CHECKING:
     from app.shop import Snapshot
@@ -52,12 +59,26 @@ class View:
     contact: bool = False
     hide_keyboard: bool = False
 
-    def notice(self, hint: str) -> None:
-        self.text = esc(hint) + "\n\n" + self.text
-        if self.plain:
-            self.plain = hint + "\n\n" + self.plain
+    def __post_init__(self) -> None:
+        if self.blocks is None:
+            self.blocks = rich_blocks(self.text)
+
+    def notice(
+        self, hint: str, app: Appearance | None = None, fields: list[str] | None = None
+    ) -> None:
+        if app is not None and hint in app.messages:
+            msg = app.messages[hint]
+            html, simple = msg.html, msg.plain
+        else:
+            # Dialogs created before the catalog used a literal notice.
+            html, simple = esc(hint), hint
+        if fields:
+            html += "\n" + _codes(fields)
+            simple += "\n" + plain_text(_codes(fields))
+        self.plain = simple + "\n\n" + (self.plain or plain_text(self.text))
+        self.text = html + "\n\n" + self.text
         if self.blocks is not None:
-            self.blocks.insert(0, InputRichBlockParagraph(text=hint))
+            self.blocks[:0] = rich_blocks(html)
 
     def accepts(self, action: str) -> bool:
         return any(
@@ -68,7 +89,7 @@ class View:
 def choice(
     b: Button, action: str, *, show_hidden: bool = False, url: str = ""
 ) -> Option:
-    suffix = " · پنهان" if show_hidden and not b.visible else ""
+    suffix = " ◌" if show_hidden and not b.visible else ""
     return Option(
         action,
         (b.title if b.custom_emoji_id else b.label) + suffix,
@@ -79,57 +100,91 @@ def choice(
     )
 
 
+def _key(app: Appearance, key: str, action: str = "", *, suffix: str = "") -> Option:
+    b = app.buttons[key]
+    if suffix:
+        b = b.model_copy(update={"title": b.title + suffix})
+    return choice(b, action or key)
+
+
 def _controls(app: Appearance, *keys: str) -> list[Option]:
     selected = [k for k in keys if app.buttons[k].visible]
     return [
-        choice(app.buttons[k], k)
-        for k in sorted(selected, key=lambda k: app.buttons[k].position)
+        _key(app, k) for k in sorted(selected, key=lambda k: app.buttons[k].position)
     ]
 
 
-def _location(b: Button) -> str:
-    state = "نمایان" if b.visible else "پنهان"
-    return f"{GROUPS[b.group]} · {state}\nرنگ {COLORS[b.color]} · ردیف {b.row} · جایگاه {b.position}"
+def _codes(fields: list[str]) -> str:
+    return " ".join("<code>{" + esc(k) + "}</code>" for k in fields)
 
 
-def _before_after(app: Appearance, draft: Appearance, d: Dialog) -> str:
+def _page(m: Message, keys: list[list[Option]] | None = None) -> View:
+    return View(m.html, keys or [], m.plain)
+
+
+def _location(app: Appearance, b: Button) -> Message:
+    return app.messages["edit_location"].render(
+        "",
+        "",
+        field=app.buttons["buttons_" + b.group].title,
+        status=system(app, "edit_visible" if b.visible else "edit_hidden"),
+        title=app.buttons[b.color].title,
+        number=str(b.row),
+        page=str(b.position),
+    )
+
+
+def _description(app: Appearance, b: Button) -> str:
+    kind = system(app, "edit_premium" if b.custom_emoji_id else "edit_normal")
+    return f"{b.label}\n{_location(app, b).plain} · {kind}"
+
+
+def _comparison(app: Appearance, draft: Appearance, d: Dialog) -> str:
     if d.is_message:
-        old = app.messages[d.key].plain
-        new = draft.messages[d.key].plain
+        old = app.messages[d.key]
+        new = draft.messages[d.key]
+        # A custom fallback can change independently from the formatted message.
+        if old.html == new.html and old.plain != new.plain:
+            before, after = esc(old.plain), esc(new.plain)
+        else:
+            before, after = old.html, new.html
     else:
-        b, n = app.buttons[d.key], draft.buttons[d.key]
-        old = f"{b.label}\n{_location(b)}"
-        new = f"{n.label}\n{_location(n)}"
-        if b.custom_emoji_id != n.custom_emoji_id:
-            new += " · آیکون پرمیوم" if n.custom_emoji_id else " · آیکون معمولی"
-    after = "پیش‌فرض" if d.reset else "جدید"
-    return f"قبلی\n<blockquote>{esc(old)}</blockquote>\n{after}\n<blockquote>{esc(new)}</blockquote>"
+        before = esc(_description(app, app.buttons[d.key]))
+        after = esc(_description(app, draft.buttons[d.key]))
+    previous = app.messages["edit_previous"].html
+    label = app.messages["edit_default" if d.reset else "edit_new"].html
+    return f"{previous}\n<blockquote>{before}</blockquote>\n{label}\n<blockquote>{after}</blockquote>"
 
 
-def _layout(d: Dialog, app: Appearance) -> View:
-    b = app.buttons[d.key]
-    indexes = sorted({p.row for p in app.buttons.values() if p.group == b.group})
-    slots = sum(p.group == b.group and p.row == b.row for p in app.buttons.values())
+def _layout(d: Dialog, app: Appearance, draft: Appearance) -> View:
+    b = draft.buttons[d.key]
+    indexes = sorted({p.row for p in draft.buttons.values() if p.group == b.group})
+    slots = sum(p.group == b.group and p.row == b.row for p in draft.buttons.values())
     choices = [
-        Option(f"row:{n}", f"ردیف {n}" + (" ✓" if n == b.row else "")) for n in indexes
+        _key(app, "row", f"row:{n}", suffix=f" {n}" + (" ✓" if n == b.row else ""))
+        for n in indexes
     ]
     lines = [choices[i : i + 3] for i in range(0, len(choices), 3)]
     if indexes[-1] < 99 and slots > 1:
-        lines.append([Option(f"row:{indexes[-1] + 1}", "یک ردیف جداگانه")])
+        lines.append([_key(app, "new_row", f"row:{indexes[-1] + 1}")])
     if slots > 1:
         lines.append(
             [
-                Option(
+                _key(
+                    app,
+                    ("right" if n == 1 else "left") if slots == 2 else "place",
                     f"place:{n}",
-                    (("سمت راست" if n == 1 else "سمت چپ") if slots == 2 else str(n))
+                    suffix=("" if slots == 2 else f" {n}")
                     + (" ✓" if n == b.position else ""),
                 )
                 for n in range(1, slots + 1)
             ]
         )
-    lines.append([Option("place:" + str(b.position), "تأیید جایگاه", "primary")])
-    return View(
-        f"<b>چینش در {GROUPS[b.group]}</b>\nجای دکمه «{esc(b.title)}» رو انتخاب کن. ترتیب هر ردیف از راست به چپه.",
+    lines.append([_key(app, "place", "place:" + str(b.position))])
+    return _page(
+        app.messages["edit_layout"].render(
+            "", "", field=app.buttons["buttons_" + b.group].title, title=b.title
+        ),
         lines,
     )
 
@@ -137,240 +192,260 @@ def _layout(d: Dialog, app: Appearance) -> View:
 def _button_editor(d: Dialog, app: Appearance, draft: Appearance) -> View:
     b = draft.buttons[d.key]
     page = d.page
-    label = esc(b.label)
     if page == "button":
         lines = []
-        # The editor can always repair its own hidden controls.
-        recovery = BUTTONS[d.key].group == "editor"
+        # Structural controls stay reachable while repairing the editor itself.
+        recovery = BUTTONS[d.key].group in {"editor", "editor_tools", "menus"}
         for line in rows(app, group_keys(app, "editor", hidden=recovery)):
             line = [k for k in line if k != "group" or d.key in CUSTOMER]
+            if b.group in {"menus", "editor_tools"}:
+                line = [k for k in line if k not in {"layout", "hide"}]
             if line:
                 lines.append(
                     [
-                        Option(k, "نمایش دکمه")
-                        if k == "hide" and not b.visible
-                        else choice(app.buttons[k], k)
+                        _key(app, "show" if k == "hide" and not b.visible else k, k)
                         for k in line
                     ]
                 )
-        return View(f"<b>{label}</b>\n{_location(b)}", lines)
-    if page == "title":
+        loc = _location(app, b)
         return View(
-            f"<b>ویرایش عنوان دکمه</b>\n<blockquote>{label}</blockquote>\nعنوان جدید رو بدون آیکون بفرست. حداکثر ۳۲ نویسه."
+            f"<b>{esc(b.label)}</b>\n{loc.html}", lines, b.label + "\n" + loc.plain
         )
-    if page == "color":
-        opts = [
-            Option("paint:" + k, v + (" ✓" if b.color == k else ""), k)
-            for k, v in COLORS.items()
-        ]
-        return View(
-            f"<b>رنگ دکمه</b>\n<blockquote>{label}</blockquote>\nچه رنگی برای این دکمه می‌خوای؟",
-            [opts[:2], opts[2:]],
-        )
+    if page in {"title", "color"}:
+        keys: list[list[Option]] = []
+        if page == "color":
+            keys = [
+                [
+                    _key(app, k, "paint:" + k, suffix=" ✓" if b.color == k else "")
+                    for k in row
+                ]
+                for row in (("default", "primary"), ("success", "danger"))
+            ]
+        return _page(app.messages["edit_" + page].render("", "", title=b.label), keys)
     if page == "group":
-        return View(
-            "<b>گروه منو</b>\nاگه دکمه رو به منوی مدیریت ببری، مشتری‌ها دیگه اون رو نمی‌بینن.",
+        return _page(
+            app.messages["edit_group"],
             [
-                [Option("switch:" + g, GROUPS[g] + (" ✓" if b.group == g else ""))]
-                for g in ("main", "admin")
+                [
+                    _key(
+                        app,
+                        "buttons_" + group,
+                        "switch:" + group,
+                        suffix=" ✓" if b.group == group else "",
+                    )
+                ]
+                for group in ("main", "admin")
             ],
         )
     if page == "layout":
-        return _layout(d, draft)
+        return _layout(d, app, draft)
     if page == "icon":
-        return View(
-            f"<b>آیکون {esc(b.title)}</b>\nیک ایموجی معمولی یا پرمیوم بفرست. شناسه پرمیوم رو از پیامت می‌گیرم.",
-            [[Option("clear_icon", "حذف آیکون")]],
+        return _page(
+            app.messages["edit_icon"].render("", "", title=b.title),
+            [[_key(app, "clear_icon")]],
         )
     if page == "fallback":
-        return View("یک ایموجی معمولی برای جایگزین بفرست.")
+        return _page(app.messages["edit_fallback"])
     if page == "icon_preview":
-        title = (
-            "شناسه ایموجی پرمیوم رو از پیام گرفتم."
-            if b.custom_emoji_id
-            else "پیش‌نمایش آیکون معمولی"
-        )
-        return View(
-            f"<b>{title}</b>\nجایگزین ساده · {label}",
-            [
-                [choice(b, "sample")],
-                [Option("use_icon", "استفاده در پیش‌نویس", "primary")],
-            ]
-            + ([[Option("fallback", "تغییر جایگزین")]] if b.custom_emoji_id else []),
+        label = "edit_custom_icon" if b.custom_emoji_id else "edit_plain_icon"
+        return _page(
+            app.messages[label].render("", "", title=b.label),
+            [[choice(b, "sample")], [_key(app, "use_icon")]]
+            + ([[_key(app, "fallback")]] if b.custom_emoji_id else []),
         )
     raise ValueError("Unknown button view")
 
 
 def _preview(d: Dialog, app: Appearance, draft: Appearance, shop_name: str) -> View:
     if d.page == "confirm":
-        text = _before_after(app, draft, d)
-        save = Option(
-            "save",
-            "تأیید بازنشانی" if d.reset else "ذخیره تغییرات",
-            "danger" if d.reset else "success",
-        )
+        message = app.messages["edit_confirm"].render("", "", reason=d.reason)
+        comparison = _comparison(app, draft, d)
         return View(
-            f"<b>تأیید تغییرات</b>\n{text}\nاین تغییر برای همه اعمال می‌شه.\n<b>دلیل</b> · {esc(d.reason)}",
+            message.html + "\n" + comparison,
             [
-                [save],
-                [Option("edit_again", "ویرایش پیش‌نویس"), Option("cancel", "انصراف")],
+                [_key(app, "save_reset" if d.reset else "save", "save")],
+                [_key(app, "edit_again"), _key(app, "cancel")],
             ],
+            message.plain + "\n" + plain_text(comparison),
         )
     if d.is_message:
-        message = draft.messages[d.key].render(shop_name, "سارا")
-        title = "بازنشانی به پیش‌فرض" if d.reset else "پیش‌نمایش برای سارا"
+        message = draft.messages[d.key].sample(shop_name)
+        title = app.messages["edit_reset" if d.reset else "edit_preview"]
+        simple = app.messages["edit_simple"]
         return View(
-            f"<b>{title}</b>\n{message.html}\n\n<b>نسخه ساده</b>\n{esc(message.plain)}\nبرای ادامه، دلیل تغییر رو بفرست.",
-            [[Option("reason", "ثبت دلیل و ادامه", "primary")]],
+            f"{title.html}\n{message.html}\n<blockquote expandable>{simple.html}\n{esc(message.plain)}</blockquote>",
+            [[_key(app, "reason")]],
+            f"{title.plain}\n{message.source}\n\n{simple.plain}\n{message.plain}",
         )
     b = draft.buttons[d.key]
-    explanation = "هر جا این دکمه نمایش داده می‌شه، این تغییر هم اعمال می‌شه."
-    if d.key == "home":
-        explanation = "عنوان دکمه در هر هفت بخش تغییر می‌کنه."
-    title = "بازنشانی به پیش‌فرض" if d.reset else "پیش‌نمایش تغییرات"
-    keys = (
-        keyboard(draft, False)
-        if b.group == "main"
-        else rows(draft, group_keys(draft, b.group))
+    title = app.messages["edit_reset" if d.reset else "edit_preview_button"]
+    keys = keyboard(draft, False) if b.group == "main" else [[d.key]]
+    return _page(
+        title,
+        [[choice(draft.buttons[k], "sample") for k in line] for line in keys]
+        + [[_key(app, "reason")]],
     )
-    detail = (
-        _before_after(app, draft, d)
-        if d.reset or b.group != "main" or not b.visible
-        else ""
+
+
+_PAGE_SIZE = 12
+
+
+def _catalog_page(d: Dialog, app: Appearance) -> View:
+    buttons = d.page == "catalog"
+    if buttons:
+        keys = group_keys(app, d.group, hidden=True)
+        lines = [
+            [choice(app.buttons[k], "button:" + k, show_hidden=True) for k in line]
+            for line in rows(app, keys)
+        ]
+    else:
+        ids = [
+            "label_" + key
+            for key, group in MESSAGE_GROUP.items()
+            if group == d.group and app.buttons["label_" + key].visible
+        ]
+        lines = [
+            [_key(app, label, "message:" + label.removeprefix("label_"))]
+            for row in rows(app, ids)
+            for label in row
+        ]
+    label = app.buttons[("buttons_" if buttons else "messages_") + d.group]
+    heading = app.messages["edit_pick_button" if buttons else "edit_pick_message"]
+    start = (d.catalog_page - 1) * _PAGE_SIZE
+    page = lines[start : start + _PAGE_SIZE]
+    nav = []
+    if start:
+        nav.append(_key(app, "previous_page", f"catalog_page:{d.catalog_page - 1}"))
+    if start + _PAGE_SIZE < len(lines):
+        nav.append(_key(app, "next_page", f"catalog_page:{d.catalog_page + 1}"))
+    if nav:
+        page.append(nav)
+    return _page(heading.render("", "", title=label.title), page)
+
+
+def _edit_message(d: Dialog, app: Appearance, draft: Appearance) -> View:
+    plain = d.page == "plain"
+    label = app.buttons["label_" + d.key].title
+    intro = app.messages["edit_plain" if plain else "edit_message"].render(
+        "", "", title=label, maximum=str(message_limit(d.key))
     )
-    return View(
-        f"<b>{title}</b>\n{detail}\n{explanation}\nدلیل تغییر رو در یک پیام کوتاه بفرست.",
-        [[choice(draft.buttons[k], "sample") for k in row] for row in keys],
-    )
+    html, simple = intro.html, intro.plain
+    for key, fields in (
+        ("edit_required", required_fields(d.key)),
+        ("edit_optional", optional_fields(d.key)),
+    ):
+        if fields:
+            codes = "\n".join(
+                _codes([field]) + " · " + esc(example(field))
+                for field in sorted(fields)
+            )
+            html += (
+                "\n<blockquote expandable>"
+                + app.messages[key].html
+                + "\n"
+                + codes
+                + "</blockquote>"
+            )
+            simple += "\n" + system(app, key) + "\n" + plain_text(codes)
+    keys = [[_key(app, "current")]]
+    if not plain:
+        keys.extend([[_key(app, "plain")], [_key(app, "reset")]])
+        if draft.messages[d.key].custom_plain:
+            html += "\n" + app.messages["edit_custom"].html
+            simple += "\n" + system(app, "edit_custom")
+    elif draft.messages[d.key].custom_plain:
+        keys.append([_key(app, "auto_plain")])
+    return View(html, keys, simple)
 
 
 def _editor(d: Dialog, app: Appearance, shop_name: str) -> View:
     if d.page == "appearance":
-        lines = [[Option("catalog:" + group, title)] for group, title in GROUPS.items()]
-        return View(
-            "<b>مدیریت ظاهر و منوها</b>\nبرای تغییر عنوان، رنگ یا چینش، اول گروه و بعد دکمه رو انتخاب کن. برای تغییر متن‌ها «پیام‌های ربات» رو بزن.",
-            lines + [[Option("messages", "پیام‌های ربات")]],
+        return _page(
+            app.messages["edit_home"], [[_key(app, "messages")], [_key(app, "buttons")]]
         )
-    if d.page == "catalog":
-        lines = [
-            [choice(app.buttons[k], "button:" + k, show_hidden=True) for k in line]
-            for line in rows(app, group_keys(app, d.group, hidden=True))
+    if d.page in {"buttons", "messages", "simple_messages"}:
+        buttons = d.page == "buttons"
+        category = "buttons" if buttons else "messages"
+        groups = GROUPS.keys() if buttons else MESSAGE_GROUPS.keys()
+        actions = [
+            _key(
+                app,
+                category + "_" + group,
+                ("catalog:" if buttons else "texts:") + group,
+            )
+            for group in groups
+            if (
+                group_keys(app, group, hidden=True)
+                if buttons
+                else group in MESSAGE_GROUP.values()
+            )
         ]
-        return View(
-            f"<b>{GROUPS[d.group]}</b>\nروی دکمه‌ای که می‌خوای تغییر بدی بزن.", lines
-        )
-    if d.page == "messages":
-        return View(
-            "<b>پیام‌های ربات</b>\nمتنی رو که می‌خوای تغییر بدی انتخاب کن.",
-            [
-                [Option("message:" + k, v)]
-                for k, v in MESSAGE_LABELS.items()
-                if k not in KYC_MESSAGES
-            ]
-            + [[Option("kyc_messages", "متن‌های احراز کامل", "primary")]],
-        )
-    if d.page == "kyc_messages":
-        return View(
-            "<b>متن‌های احراز کامل</b>\nمتن رو انتخاب کن. ایموجی معمولی یا پرمیوم رو همراه پیام بفرست. هشدارهای امنیتی همیشه نمایش داده می‌شن.",
-            [[Option("message:" + k, v)] for k, v in KYC_MESSAGES.items()],
-        )
-    draft = d.draft
-    assert draft is not None
-    if d.page == "message":
-        needed = sorted(required_fields(d.key))
-        detail = (
-            "\nاین متغیرها رو نگه دار\n"
-            + " ".join("<code>{" + k + "}</code>" for k in needed)
-            if needed
-            else ""
-        )
-        return View(
-            f"<b>{MESSAGE_LABELS[d.key]}</b>\nمتن جدید رو با قالب‌بندی تلگرام بفرست. حداکثر ۷۵۰ نویسه.\n<code>{{first_name}}</code> نام مشتری\n<code>{{shop_name}}</code> نام فروشگاه\nنسخه ساده از همین متن ساخته می‌شه.{detail}",
-            [
-                [Option("current", "دیدن پیام فعلی")],
-                [choice(app.buttons["reset"], "reset")],
+        lines = [actions[i : i + 2] for i in range(0, len(actions), 2)]
+        if d.page == "messages":
+            lines.append([_key(app, "simple_messages")])
+        return _page(
+            app.messages[
+                "edit_simple" if d.page == "simple_messages" else "edit_" + category
             ],
+            lines,
         )
+    if d.page in {"catalog", "texts"}:
+        return _catalog_page(d, app)
+    draft = d.draft
+    if draft is None:
+        return _page(app.messages["edit_conflict"], [[_key(app, "appearance")]])
+    if d.page in {"message", "plain"}:
+        return _edit_message(d, app, draft)
     if d.page == "current":
-        return View(draft.messages[d.key].html)
+        message = draft.messages[d.key]
+        if d.trail[-1:] == ["plain"]:
+            return View(esc(message.plain), plain=message.plain)
+        return View(message.html, plain=message.source)
     if d.page in {"preview", "confirm"}:
         return _preview(d, app, draft, shop_name)
     return _button_editor(d, app, draft)
 
 
-def unavailable() -> View:
-    return View(
-        "<b>این بخش باز نشد</b>\nکمی بعد دوباره امتحان کن یا به منوی اصلی برگرد.",
-        [
-            [Option("retry", "تلاش دوباره", "primary")],
-            [Option("home", "بازگشت به منوی اصلی")],
-        ],
+def unavailable(app: Appearance | None = None) -> View:
+    app = app or Appearance()
+    return _page(
+        app.messages["load_error"], [[_key(app, "retry")], [_key(app, "home")]]
     )
 
 
-def render(d: Dialog, shop: "Snapshot", actor: int, name: str, panel_url: str) -> View:
+def _management(shop: "Snapshot", actor: int, page: str, panel_url: str) -> View:
     app = shop.appearance
-    page = d.page
-    if page == "home":
-        m = app.messages["welcome"].render(shop.shop_name, name)
-        hint = ""
-        if can_edit(shop, actor):
-            shortcut = app.buttons["appearance"]
-            path = f"«{shortcut.title}» یا " if shortcut.visible else ""
-            hint = f"\n\nبرای تغییر عنوان، رنگ و چینش دکمه‌ها، {path}/appearance رو بزن."
-        view = View(m.html + esc(hint), plain=m.plain + hint)
-    elif page in CUSTOMER:
-        b = app.buttons[page]
-        msg = app.messages[page].render(shop.shop_name, name)
-        title = b.label
-        if page == "guide" and b == BUTTONS[page]:
-            title = f"📖 راهنمای فروشگاه {shop.shop_name}"
-        links = [
-            choice(app.buttons[k], k)
-            for k in LINKS.get(page, [])
-            if app.buttons[k].visible and app.buttons[k].group == "main"
-        ]
-        view = View(
-            f"<b>{esc(title)}</b>\n{msg.html}",
-            [links] if links else [],
-            f"{title}\n{msg.plain}",
-        )
-        if d.trail and d.trail[-1] != "home":
-            prev = d.trail[-1]
-            title = app.buttons[prev].title if prev in app.buttons else "صفحه قبل"
-            back = app.buttons["back"]
-            if back.visible:
+    editor = can_edit(shop, actor)
+    web = can_open_web(shop, actor)
+    key = {
+        "denied": "menu_denied",
+        "manage": "menu_management",
+        "settings": "menu_settings",
+    }[page]
+    view = _page(app.messages[key].render(shop.shop_name, ""))
+    if staff(shop, actor):
+        if page == "settings":
+            if editor and app.buttons["appearance"].visible:
+                view.keys.append([_key(app, "appearance")])
+            if web and app.buttons["web_settings"].visible:
                 view.keys.append(
                     [
                         choice(
-                            back.model_copy(
-                                update={"title": back.title + " به " + title}
-                            ),
-                            "back",
+                            app.buttons["web_settings"],
+                            "panel",
+                            url=panel_url if panel_url.startswith("https://") else "",
                         )
                     ]
                 )
         else:
-            view.keys.append(_controls(app, "home"))
-    elif page in {"manage", "denied"}:
-        owner = shop.policy.role_for(actor) == Role.OWNER
-        person = esc(shop.owner_name if owner else shop.manager_name)
-        heading = f"<b>مدیریت فروشگاه {esc(shop.shop_name)}</b>"
-        if page == "denied":
-            heading = "<b>دسترسی به مدیریت</b>\nاین حساب اجازه ویرایش ظاهر رو نداره. اگر مالک هستی، با حساب تلگرامی که برای فروشگاه ثبت شده وارد شو."
-        elif owner:
-            heading += f"\n{person}، تو مالک فروشگاه هستی.\nدکمه‌ها و پیام‌ها رو همین‌جا ویرایش کن. تنظیمات و دسترسی‌ها توی پنل وب هستن."
-        else:
-            heading += f"\n{person}، بخش‌های در دسترس رو اینجا می‌بینی."
-        view = View(heading)
-        if staff(shop, actor):
-            allowed = [
-                k
-                for k in group_keys(app, "admin")
-                if (k != "appearance" or can_edit(shop, actor))
-                and (k != "panel" or can_open_web(shop, actor))
-            ]
-            for line in rows(app, allowed):
+            allowed = {
+                "receipt_queue": shop.policy.allows(actor, Permission.REVIEW_RECEIPT),
+                "manual_credit": shop.policy.allows(actor, Permission.MANUAL_CREDIT),
+                "settings": editor or web,
+                "panel": web,
+            }
+            ids = [k for k in group_keys(app, "admin") if allowed.get(k, k in CUSTOMER)]
+            for row in rows(app, ids):
                 view.keys.append(
                     [
                         choice(
@@ -380,36 +455,83 @@ def render(d: Dialog, shop: "Snapshot", actor: int, name: str, panel_url: str) -
                             if k == "panel" and panel_url.startswith("https://")
                             else "",
                         )
-                        for k in line
+                        for k in row
                     ]
                 )
-        view.keys.append(_controls(app, "home"))
-    elif page == "panel":
+    view.keys.append(_controls(app, "back" if page == "settings" else "home"))
+    return view
+
+
+def render(d: Dialog, shop: "Snapshot", actor: int, name: str, panel_url: str) -> View:
+    app = shop.appearance
+    page = "denied" if d.editing and not can_edit(shop, actor) else d.page
+    if page == "home":
+        m = app.messages["welcome"].render(shop.shop_name, name)
+        view = _page(m)
+        if can_edit(shop, actor) and not all(
+            app.buttons[k].visible for k in ("manage", "settings", "appearance")
+        ):
+            hint = app.messages["menu_recovery"]
+            view = View(
+                m.html + "\n\n" + hint.html, plain=m.plain + "\n\n" + hint.plain
+            )
+    elif page in CUSTOMER:
+        b = app.buttons[page]
+        msg = app.messages[page].render(shop.shop_name, name)
+        heading = esc(b.label)
+        simple = b.label
+        if page == "guide" and b == BUTTONS[page]:
+            title = app.messages["menu_guide"].render(shop.shop_name, name)
+            heading, simple = title.html, title.plain
+        links = [
+            _key(app, k)
+            for k in LINKS.get(page, [])
+            if app.buttons[k].visible and app.buttons[k].group == "main"
+        ]
         view = View(
-            "<b>پنل وب فروشگاه</b>\nپنل فقط از مسیر خصوصی فروشگاه در دسترسه. برای ورود از اتصال امنی که مالک در اختیارت گذاشته استفاده کن.",
-            [_controls(app, "back")],
+            f"<b>{heading}</b>\n{msg.html}",
+            [links] if links else [],
+            f"{simple}\n{msg.plain}",
         )
+        if d.trail and d.trail[-1] != "home":
+            prev = d.trail[-1]
+            back = app.buttons["back"]
+            if back.visible:
+                if prev in app.buttons:
+                    title = app.messages["acct_back"].render(
+                        shop.shop_name,
+                        name,
+                        action=back.title,
+                        title=app.buttons[prev].title,
+                    )
+                    back = back.model_copy(update={"title": title.plain})
+                view.keys.append([choice(back, "back")])
+        else:
+            view.keys.append(_controls(app, "home"))
+    elif page in {"manage", "settings", "denied"}:
+        view = _management(shop, actor, page, panel_url)
+    elif page == "panel":
+        view = _page(app.messages["menu_panel"], [_controls(app, "back")])
     elif page == "unavailable":
-        view = unavailable()
+        view = unavailable(app)
     elif page == "uncertain":
-        view = View(
-            "<b>نتیجه ذخیره هنوز مشخص نیست</b>\nدرخواست دوباره ارسال نمی‌شه. نتیجه همین تغییر رو بررسی کن.",
-            [
-                [Option("check", "بررسی نتیجه", "primary")],
-                [Option("manage", "بازگشت به مدیریت")],
-            ],
+        view = _page(
+            app.messages["save_unknown"],
+            [[_key(app, "check")], [_key(app, "return_manage", "manage")]],
         )
     elif page == "saved":
-        view = View(
-            "<b>✅ تغییرات ذخیره شد</b>\nمنوی تازه رو پایین صفحه می‌بینی.",
+        view = _page(
+            app.messages["saved"],
             [
                 [
-                    Option(
+                    _key(
+                        app,
+                        "return_edit",
                         d.target if d.is_message else "button:" + d.key,
-                        "بازگشت به ویرایش",
                     )
                 ],
-                [Option("manage", "بازگشت به مدیریت")],
+                [_key(app, "appearance")],
+                [_key(app, "return_manage", "manage")],
             ],
         )
     else:
@@ -421,6 +543,12 @@ def render(d: Dialog, shop: "Snapshot", actor: int, name: str, panel_url: str) -
                 else _controls(app, "back")
             )
     if d.hint:
-        view.notice(d.hint)
+        if d.hint == "missing_fields" and d.extra_fields:
+            view.notice("extra_fields", app, d.extra_fields)
+        view.notice(
+            d.hint,
+            app,
+            d.hint_fields if d.hint in {"missing_fields", "extra_fields"} else None,
+        )
     view.keys = [line for line in view.keys if line]
     return view

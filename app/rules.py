@@ -88,8 +88,7 @@ class Rules(RuleModel):
     )
     minimum: Amount | None = None
     maximum: Amount | None = None
-    invoice_minutes: int | None = Field(default=None, ge=1, le=1440)
-    notify_owner: bool = False
+    notify_reviewers: bool = True
 
     @model_validator(mode="after")
     def check_rules(self) -> Self:
@@ -99,7 +98,7 @@ class Rules(RuleModel):
             raise ValueError("Duplicate payment method")
         if self.minimum and self.maximum and self.minimum > self.maximum:
             raise ValueError("Invalid amount range")
-        if self.methods and not all((self.minimum, self.maximum, self.invoice_minutes)):
+        if self.methods and not all((self.minimum, self.maximum)):
             raise ValueError("Missing payment limits")
         return self
 
@@ -143,6 +142,8 @@ async def change_policy(
         if current.revision != revision:
             raise ConflictError
         rules = Rules.model_validate(rules.model_dump())
+        if current.rules.sms != rules.sms:
+            raise ValueError("Use the SMS provider settings")
         if current.rules == rules:
             raise ValueError("Unchanged rules")
         reason = _clean(reason, 1, 160)

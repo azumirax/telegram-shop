@@ -6,12 +6,55 @@ from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.appearance_text import (
+    BUTTON_GROUPS,
+    EDITOR_BUTTONS,
+    EDITOR_TEXT,
+    ERROR_TEXT,
+    MANAGEMENT_TEXT,
+    MESSAGE_GROUPS,
+    SYSTEM_TEXT,
+)
+from app.payment_text import PAYMENT_BUTTONS, PAYMENT_TEXT
+
 Color = Literal["default", "primary", "success", "danger"]
 CONTROLS = re.compile(r"[\x00-\x09\x0b-\x1f\x7f\u202a-\u202e\u2066-\u2069]")
 # Single emoji incl. flags, skin tones, ZWJ sequences and keycaps. Not several icons.
 _BASE = r"[\U0001f000-\U0001faff\u2300-\u23ff\u2600-\u27ff\u2b00-\u2bff©®™↔-↙↩↪‼⁉ℹ〰〽㊗㊙]️?[🏻-🏿]?"
 EMOJI = re.compile(rf"(?:{_BASE})(?:\u200d{_BASE})*|[🇦-🇿]{{2}}|[0-9#*]️?\u20e3")
 _EXAMPLE = {
+    "amount": "۲۰۰٬۰۰۰ تومان",
+    "remaining": "۵۰٬۰۰۰ تومان",
+    "uid": "1024",
+    "reference": "H-2754",
+    "bank_ref": "R-384102",
+    "holder": "فروشگاه نمونه",
+    "card_number": "0000000000000000",
+    "level": "سطح اول",
+    "status": "در حال بررسی",
+    "balance": "۴۸۰٬۰۰۰ تومان",
+    "clock": "۰۰:۰۰",
+    "date": "۱۴۰۵/۰۹/۲۴",
+    "period": "۲۴ ساعت",
+    "page": "۱",
+    "minimum": "۵۰٬۰۰۰ تومان",
+    "maximum": "۶۵۰٬۰۰۰ تومان",
+    "phone": "09•• ••• 1234",
+    "seconds": "۶۰",
+    "number": "۳",
+    "title": "نمونه",
+    "method": "کارت به کارت",
+    "count": "۲",
+    "actor": "مدیر",
+    "action": "بررسی رسید",
+    "detail": "پیگیری واریز",
+    "currency": "تومان",
+    "transfer": "۲٬۰۰۰٬۰۰۰ ریال",
+    "used": "۴۰۰٬۰۰۰ تومان",
+    "limit": "۶۵۰٬۰۰۰ تومان",
+    "reserved": "۲۰۰٬۰۰۰ تومان",
+    "current": "۱",
+    "time": "۱۴:۲۵",
     "draft_hours": "۲۴",
     "pending_days": "۷",
     "approved_hours": "۲۴",
@@ -22,7 +65,7 @@ _EXAMPLE = {
     "case_id": "K-1024",
     "suffix": "۱۲۳۴",
     "field": "تعهدنامه",
-    "reason": "امضا در عکس پیدا نیست.",
+    "reason": "توضیح نمونه",
 }
 _VARIABLE = re.compile(r"\{(first_name|shop_name|" + "|".join(_EXAMPLE) + r")\}")
 _TAG = re.compile(
@@ -92,27 +135,49 @@ def _plain(source: str) -> str:
     return "".join(parts) + html.unescape(tail)
 
 
+def variables(text: str) -> set[str]:
+    return set(_VARIABLE.findall(text))
+
+
+def example(field: str) -> str:
+    """Only shown in the editor. Delivery always needs the actual value."""
+    if field == "first_name":
+        return "سارا"
+    if field == "shop_name":
+        return "هما"
+    return _EXAMPLE[field]
+
+
 class Message(Model):
     html: str = Field(min_length=1, max_length=3000)
     plain: str = Field(min_length=1, max_length=750)
 
+    custom_plain: bool = Field(default=False, exclude_if=lambda value: not value)
+
     @model_validator(mode="after")
     def check_template(self) -> Self:
-        if (
-            not self.plain.strip()
-            or CONTROLS.search(self.plain)
-            or _plain(self.html) != self.plain
-        ):
-            raise ValueError("Invalid rich text or fallback")
-        for text in (self.html, self.plain):
+        source = _plain(self.html)
+        if not self.custom_plain and source != self.plain:
+            raise ValueError("Invalid fallback")
+        for text in (source, self.plain, self.html):
+            if not text.replace("‌", "").strip() or CONTROLS.search(text):
+                raise ValueError("Empty message or control character")
             rest = _VARIABLE.sub("", text)
-            if "{" in rest or "}" in rest or len(_VARIABLE.findall(text)) > 6:
+            if "{" in rest or "}" in rest or len(_VARIABLE.findall(text)) > 12:
                 raise ValueError("Invalid template variable")
+        if len(source) > 750 or variables(source) != variables(self.html):
+            raise ValueError("Invalid message body")
         return self
+
+    @property
+    def source(self) -> str:
+        return _plain(self.html)
+
+    def sample(self, shop_name: str) -> Self:
+        return self.render(shop_name, "سارا", **_EXAMPLE)
 
     def render(self, shop_name: str, first_name: str, **fields: str) -> Self:
         values = {
-            **_EXAMPLE,
             "shop_name": shop_name,
             "first_name": first_name[:64],
             **fields,
@@ -137,7 +202,23 @@ def _buttons() -> dict[str, Button]:
         "management": [[("manage", "مدیریت", "⚙️")]],
         "admin": [
             [("appearance", "مدیریت ظاهر و منوها", "")],
+            [],
+            [
+                ("receipt_queue", "صف رسیدها", "🧾"),
+                ("manual_credit", "شارژ دستی", "💳"),
+            ],
+            [("settings", "تنظیمات", "")],
             [("panel", "پنل وب فروشگاه", "")],
+        ],
+        "finance": PAYMENT_BUTTONS,
+        "settings": [[("web_settings", "تنظیمات فروشگاه در وب", "")]],
+        "editor_tools": EDITOR_BUTTONS,
+        "menus": [
+            *[[("buttons_" + key, title, "")] for key, title in BUTTON_GROUPS.items()],
+            *[
+                [("messages_" + key, title, "")]
+                for key, title in MESSAGE_GROUPS.items()
+            ],
         ],
         "shared": [
             [("home", "بازگشت به منوی اصلی", "")],
@@ -149,9 +230,10 @@ def _buttons() -> dict[str, Button]:
             [("send_contact", "ارسال شماره من", "📱")],
             [("resend_code", "ارسال دوباره کد", "")],
             [("retry", "تلاش دوباره", "")],
-            [("history", "گردش کیف پول", "🧾")],
+            [("history", "سوابق واریز", "🧾")],
             [("upgrade", "ارتقای سطح", "⬆️")],
             [("contact_support", "ارتباط با پشتیبانی", "🎧")],
+            [("channel", "عضویت در", "")],
         ],
         "payments": [
             [("card", "کارت به کارت", "💳")],
@@ -188,16 +270,38 @@ def _buttons() -> dict[str, Button]:
     }
     colors: dict[str, Color] = {
         "get_card": "success",
+        "save": "success",
+        "save_reset": "danger",
+        "primary": "primary",
+        "danger": "danger",
+        "success": "success",
+        "f_approve": "success",
+        "f_confirm": "success",
+        "f_resolve": "success",
+        "f_reject": "danger",
+        "f_final_reject": "danger",
         "kyc_submit": "success",
         "kyc_discard": "danger",
         "cancel_invoice": "danger",
     }
     for key in (
+        "receipt_queue",
+        "manual_credit",
+        "messages",
+        "reason",
+        "place",
+        "use_icon",
+        "check",
+        "f_next",
+        "f_open",
+        "f_follow",
+        "f_match",
         "services",
         "account",
         "topup",
         "appearance",
         "preview",
+        "channel",
         "check_join",
         "verify_phone",
         "send_contact",
@@ -253,7 +357,9 @@ MESSAGES = {
     "orders": _message(
         "هنوز امکان ثبت سفارش وجود نداره. وقتی خرید فعال بشه، سفارش‌ها و وضعیت هر کدوم رو اینجا می‌بینی."
     ),
-    "support": _message("برای پیگیری پرداخت یا تغییر شماره با پشتیبانی در تماس باش."),
+    "support": _message(
+        "برای پیگیری پرداخت یا دریافت راهنمایی با پشتیبانی در تماس باش."
+    ),
     "invite": _message(
         "دعوت دوستان هنوز فعال نیست. وقتی فعال بشه، لینک دعوتت رو از همین‌جا می‌گیری."
     ),
@@ -361,8 +467,150 @@ MESSAGES.update({"kyc_" + key: _message(text) for key, (_, text) in _KYC.items()
 MESSAGE_LABELS.update(KYC_MESSAGES)
 
 
+def _payment_group(key: str) -> str:
+    if key == "notice_photo" or "caption" in key:
+        return "captions"
+    if key in {"admin_uid", "admin_amount", "admin_disabled"}:
+        return "manual"
+    if key in {
+        "pay_card",
+        "pay_gateway",
+        "pay_method",
+        "pay_before",
+        "pay_precise",
+        "pay_holder",
+        "pay_copy",
+        "pay_disabled",
+        "pay_uncertain",
+        "pay_no_repeat",
+    }:
+        return "gateways"
+    if key in {
+        "pay_trace",
+        "pay_unpaid",
+        "pay_cancel",
+        "pay_send",
+        "pay_bad_photo",
+        "pay_photo_error",
+        "pay_choose",
+        "pay_paid",
+        "pay_waiting",
+        "pay_old",
+        "pay_closed",
+        "pay_denied",
+        "pay_no_more",
+        "pay_late",
+        "pay_reason",
+    }:
+        return "receipts"
+    return {
+        "acct": "account",
+        "otp": "sms",
+        "notice": "receipts",
+        "admin": "admin",
+    }.get(key.partition("_")[0], "payments")
+
+
+MESSAGE_GROUP = {k: "kyc" if k in KYC_MESSAGES else "main" for k in MESSAGES}
+for _group, _catalog in (
+    ("system", SYSTEM_TEXT),
+    ("errors", ERROR_TEXT),
+    ("settings", MANAGEMENT_TEXT),
+    ("editor", EDITOR_TEXT),
+    ("", PAYMENT_TEXT),
+):
+    for _id, (_label, _body) in _catalog.items():
+        if _id in MESSAGES:
+            raise ValueError("Duplicate message ID")
+        MESSAGES[_id] = _message(_body)
+        MESSAGE_LABELS[_id] = _label
+        MESSAGE_GROUP[_id] = _group or _payment_group(_id)
+
+
+# The editor lists labels in subject order. IDs remain unrelated to editable text.
+for _index, (_id, _label) in enumerate(MESSAGE_LABELS.items()):
+    BUTTONS["label_" + _id] = Button(
+        title=_label, group="labels", row=_index // 4 + 1, position=_index % 4 + 1
+    )
+
+
+def optional_fields(key: str) -> set[str]:
+    if (
+        key in SYSTEM_TEXT
+        or key in EDITOR_TEXT
+        or key in ERROR_TEXT
+        or key in PAYMENT_TEXT
+    ):
+        return set()
+    if key in MANAGEMENT_TEXT:
+        return {"shop_name"} if "{shop_name}" in MESSAGES[key].plain else set()
+    return {"shop_name", "first_name"}
+
+
 def required_fields(key: str) -> set[str]:
-    return set(_VARIABLE.findall(MESSAGES[key].plain)) - {"shop_name", "first_name"}
+    return variables(MESSAGES[key].plain) - optional_fields(key)
+
+
+def message_limit(key: str) -> int:
+    if key in {"stale", "unavailable", "saving", "admin_denied"}:
+        return 200
+    if key in {
+        "acct_verified",
+        "acct_unverified",
+        "acct_full",
+        "pay_open",
+        "pay_review",
+        "pay_settled",
+        "pay_rejected",
+        "pay_issue",
+        "pay_cancelled",
+        "pay_expired",
+        "pay_sending",
+        "pay_unknown",
+    }:
+        return 96
+    if key == "acct_unit":
+        return 32
+    if key in {
+        "edit_visible",
+        "edit_hidden",
+        "edit_normal",
+        "edit_premium",
+        "edit_previous",
+        "edit_default",
+        "edit_new",
+    }:
+        return 32
+    return 750
+
+
+def validate_message(key: str, message: Message) -> None:
+    if key not in MESSAGES:
+        raise ValueError("Unknown message ID")
+    required, optional = required_fields(key), optional_fields(key)
+    for text in (message.html, message.plain):
+        if variables(text) - optional != required:
+            raise ValueError("Invalid message variables")
+    if max(len(message.source), len(message.plain)) > message_limit(key):
+        raise ValueError("Message exceeds length limit")
+    if key == "notice_photo":
+        # A Telegram caption is capped at 1024 characters after substitution.
+        widths = {
+            "uid": 16,
+            "level": 96,
+            "amount": 128,
+            "reference": 36,
+            "time": 16,
+            "status": 96,
+        }
+        for part in (message.source, message.plain):
+            if len(_VARIABLE.sub(lambda m: "0" * widths[m[1]], part)) > 1024:
+                raise ValueError("Caption may exceed limit")
+
+
+def system(app: "Appearance | None", key: str) -> str:
+    """Plain text for short Telegram responses without HTML or keyboard support."""
+    return (app.messages if app else MESSAGES)[key].plain
 
 
 class Appearance(Model):
@@ -377,21 +625,41 @@ class Appearance(Model):
     @classmethod
     def extend_legacy_buttons(cls, value: dict[str, Button]) -> dict[str, Button]:
         # تنظیمات ذخیره شده و پیش‌نویس باز فاز دوم گروه‌های تازه را ندارند.
+        occupied = {(b.group, b.row, b.position) for b in value.values()}
         for key, default in BUTTONS.items():
-            if default.group in {"identity", "payments", "kyc"} and key not in value:
-                value[key] = default.model_copy()
+            if key in value or not (
+                default.group
+                in {
+                    "identity",
+                    "payments",
+                    "kyc",
+                    "finance",
+                    "editor_tools",
+                    "settings",
+                    "menus",
+                    "labels",
+                }
+                or key in {"receipt_queue", "manual_credit", "settings"}
+            ):
+                continue
+            button = default.model_copy()
+            # Existing phase-two customer controls can occupy any admin position.
+            while (button.group, button.row, button.position) in occupied:
+                button.row += 1
+                if button.row > 99:
+                    raise ValueError("No free menu row")
+            occupied.add((button.group, button.row, button.position))
+            value[key] = button
         return value
 
     @field_validator("messages")
     @classmethod
     def extend_legacy_messages(cls, value: dict[str, Message]) -> dict[str, Message]:
-        for key in KYC_MESSAGES:
-            if key not in value:
+        for key, group in MESSAGE_GROUP.items():
+            if group != "main" and key not in value:
                 value[key] = MESSAGES[key].model_copy()
         for key, message in value.items():
-            fields = set(_VARIABLE.findall(message.plain)) - {"first_name", "shop_name"}
-            if key not in MESSAGES or fields != required_fields(key):
-                raise ValueError("Invalid message variables")
+            validate_message(key, message)
         return value
 
     @model_validator(mode="after")

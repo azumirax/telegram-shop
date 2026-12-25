@@ -117,8 +117,8 @@ def test_contact_replaces_keyboard_with_request_and_configured_cancel() -> None:
     app, bot = Appearance(), _bot()
     app.buttons["cancel"].title = "لغو"
     view = View("ارسال شماره", contact=True)
-    assert asyncio.run(display(bot, 1, view, Dialog(active=7), anchor=app)) == 8
-    keyboard = bot.send_message.await_args.kwargs["reply_markup"]
+    assert asyncio.run(display(bot, 1, view, Dialog(active=7), anchor=app)) == 7
+    keyboard = bot.send_rich_message.await_args.kwargs["reply_markup"]
     assert isinstance(keyboard, ReplyKeyboardMarkup) and keyboard.one_time_keyboard
     (request,), (cancel,) = keyboard.keyboard
     assert request.request_contact and request.style == "primary"

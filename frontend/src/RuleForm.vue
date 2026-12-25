@@ -50,8 +50,7 @@ const proposed = computed<Rules | undefined>(() => {
   const r = form.value
   return { ...r, support: r.support?.trim() || null, day_start_minutes: h * 60 + m,
     phone_limit: amount(values.value.phone_limit) ?? NaN, full_limit: amount(values.value.full_limit) ?? NaN,
-    minimum: amount(values.value.minimum), maximum: amount(values.value.maximum),
-    invoice_minutes: r.invoice_minutes || null, sms: { ...r.sms, template_id: r.sms.template_id || null } }
+    minimum: amount(values.value.minimum), maximum: amount(values.value.maximum) }
 })
 const issue = computed(() => proposed.value ? rulesIssue(proposed.value) : '')
 const dirty = computed(() => JSON.stringify(previous.value?.rules) !== JSON.stringify(proposed.value))
@@ -162,15 +161,6 @@ async function save() {
             <label>احراز کامل<input v-model="values.full_limit" inputmode="numeric" class="field" /></label>
           </div>
           <label>شروع روز به وقت تهران<input v-model="start" type="time" class="field" required /></label>
-          <h2 class="pt-4 border-t border-line">پیامک تایید شماره <bdi>SMS.ir</bdi></h2>
-          <div class="pair">
-            <label>اعتبار کد به ثانیه<input v-model.number="form.sms.ttl_seconds" type="number" min="60" max="900" required class="field" /></label>
-            <label>فاصله ارسال به ثانیه<input v-model.number="form.sms.resend_seconds" type="number" min="30" max="900" required class="field" /></label>
-            <label>تعداد تلاش<input v-model.number="form.sms.max_attempts" type="number" min="1" max="10" required class="field" /></label>
-            <label>سقف ارسال در ساعت<input v-model.number="form.sms.hourly_limit" type="number" min="1" max="10" required class="field" /></label>
-            <label>شناسه قالب پیامک<input v-model.number="form.sms.template_id" type="number" min="1" max="2147483647" class="field" /></label>
-            <label>نام پارامتر کد<input v-model.trim="form.sms.parameter" pattern="[a-zA-Z][a-zA-Z0-9_]{0,31}" required class="field" dir="ltr" /></label>
-          </div>
           <label>لینک پشتیبانی<input v-model.trim="form.support" type="url" class="field" placeholder="https://t.me/…" dir="ltr" /></label>
         </template>
         <template v-else>
@@ -183,8 +173,7 @@ async function save() {
             <label>حداقل مبلغ<input v-model="values.minimum" inputmode="numeric" class="field" /></label>
             <label>حداکثر مبلغ<input v-model="values.maximum" inputmode="numeric" class="field" /></label>
           </div>
-          <label>مهلت پرداخت به دقیقه<input v-model.number="form.invoice_minutes" type="number" min="1" max="1440" class="field" /></label>
-          <label class="flex items-center gap-2"><input v-model="form.notify_owner" type="checkbox" />ارسال رسید جدید برای مالک در تلگرام</label>
+          <label class="flex items-center gap-2"><input v-model="form.notify_reviewers" type="checkbox" />اعلان رسید برای مدیران مجاز در تلگرام</label>
         </template>
         <p v-if="issue" class="invalid" role="alert">{{ issue }}</p>
         <div class="border-t border-line">
@@ -216,9 +205,9 @@ async function save() {
         </template>
         <template v-else>
           <h2>بررسی واریز</h2>
-          <div class="detail"><span>بررسی رسید</span><b>مالک</b></div>
+          <div class="detail"><span>بررسی رسید</span><b>مالک و مدیر مجاز</b></div>
           <div class="detail"><span>درگاه</span><b>استعلام از سرور</b></div>
-          <p class="mt-4 text-sm">مشخصات کارت مقصد و اتصال به درگاه در تنظیمات خصوصی سرور نگهداری می‌شوند.</p>
+          <p class="mt-4 text-sm">رسیدها حتی اگر اعلان ارسال نشود، در بخش واریزها در دسترس هستند.</p>
         </template>
       </section>
       <Confirmation ref="modal" title="تغییرات ذخیره شوند؟" action="تایید و ذخیره" :pending="pending" :reason="reason" @confirm="save">

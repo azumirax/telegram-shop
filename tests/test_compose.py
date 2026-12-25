@@ -132,7 +132,7 @@ def test_panel() -> None:
                    WHERE value->>'group' IN ('identity','payments')""")
             == "0"
         )
-    assert sql("SELECT version_num FROM alembic_version") == "0007"
+    assert sql("SELECT version_num FROM alembic_version") == "0009"
     assert sql("SELECT to_regnamespace('phase2_saved') IS NULL") == "t"
     assert saved_state("shop") == before
 
@@ -182,3 +182,16 @@ def test_identity_review_and_rollback() -> None:
         assert sql(query.format("phase3_saved")) == before
     assert sql(query.format("shop")) == before
     assert sql("SELECT count(*) FROM shop.identity_files") == "0"
+
+
+def test_providers_and_review_delivery() -> None:
+    run_probe("provider")
+    run_probe("delivery")
+    query = "SELECT jsonb_agg((deposit_id,revision,issue) ORDER BY deposit_id) FROM {}.receipts"
+    before = sql(query.format("shop"))
+    options = sql("SELECT value FROM shop.rules")
+    with downgraded("0007"):
+        assert sql(query.format("phase3_saved")) == before
+        assert sql("SELECT count(*) FROM phase3_saved.provider_keys") != "0"
+    assert sql(query.format("shop")) == before
+    assert sql("SELECT value FROM shop.rules") == options

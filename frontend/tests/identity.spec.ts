@@ -18,7 +18,7 @@ async function panel(page: Page, manager = false) {
     expires_at: '2026-12-31T10:00:00Z', phone_suffix: '0000', suffix: '1234', checks: ['تصویر خوانا است.', 'رضایت تایید شد.'],
     correction: null, reason: '', events: [] }
   const rules = { channels: [], support: null, phone_limit: 650000, full_limit: 10000000, day_start_minutes: 0,
-    methods: [], notify_owner: false, maximum: null, minimum: null, invoice_minutes: null,
+    methods: [], notify_reviewers: true, maximum: null, minimum: null,
     sms: { template_id: 333, ttl_seconds: 120, resend_seconds: 60, max_attempts: 5, hourly_limit: 5, parameter: 'CODE' },
     kyc: { draft_hours: 24, approved_hours: 24, pending_days: 7, rejected_days: 7, correction_days: 7, checks: item.checks } }
   const mock = { session, item, rules, calls: [] as string[], queries: [] as string[], media: [] as string[],

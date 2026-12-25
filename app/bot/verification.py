@@ -1,33 +1,24 @@
 """احراز کامل. شناسه و نسخه پرونده در گفتگو می‌مانند، مدارک فقط در سرویس هویت."""
 
 from dataclasses import dataclass
-from html import escape, unescape
-from html.parser import HTMLParser
+from html import escape
 
 from aiogram.types import (
     InputRichBlockBlockQuotation,
     InputRichBlockDetails,
     InputRichBlockParagraph,
-    InputRichBlockSectionHeading,
     InputRichBlockTable,
     Message,
     RichBlockTableCell,
     RichTextBold,
-    RichTextCode,
-    RichTextCustomEmoji,
-    RichTextItalic,
-    RichTextSpoiler,
-    RichTextStrikethrough,
-    RichTextUnderline,
-    RichTextUnion,
-    RichTextUrl,
 )
 from sqlalchemy.exc import SQLAlchemyError
 
 from app import evidence, identity
 from app.appearance import Message as Template
 from app.bot.dialog import Dialog, rows
-from app.bot.views import View, choice
+from app.bot.payment_views import money
+from app.bot.views import View, choice, rich_text
 from app.customers import CustomerAction, Customers, MembershipRequired
 from app.identity import Case, Identity
 from app.rules import Rules
@@ -35,66 +26,6 @@ from app.shop import ConflictError, Snapshot
 
 STEPS = ("card", "pledge", "video", "pan")
 _DIGITS = str.maketrans("0123456789,", "۰۱۲۳۴۵۶۷۸۹٬")
-_SAFE_BANK = "رمز، کد پیامکی بانک، تاریخ انقضا و CVV2 رو نفرست."
-_COVER_CARD = "روی کارت فقط نام و چهار رقم آخر پیدا باشه. بقیه اطلاعات رو بپوشون و پشت کارت رو نفرست."
-_COVER_ID = "مدرک باید عکس‌دار باشه. کد ملی، شماره سریال و بارکد رو بپوشون."
-
-
-class _Formatting(HTMLParser):
-    """Translate the existing validated Telegram markup, including premium emoji."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.parts: list[RichTextUnion] = []
-        self.stack: list[tuple[list[RichTextUnion], dict[str, str | None]]] = []
-
-    def handle_data(self, data: str) -> None:
-        self.parts.append(data)
-
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        self.stack.append((self.parts, dict(attrs)))
-        self.parts = []
-
-    def handle_endtag(self, tag: str) -> None:
-        content = self.parts
-        self.parts, attrs = self.stack.pop()
-        if tag == "tg-emoji":
-            value = "".join(p for p in content if isinstance(p, str))
-            if value:
-                self.parts.append(
-                    RichTextCustomEmoji(
-                        custom_emoji_id=attrs["emoji-id"] or "", alternative_text=value
-                    )
-                )
-            else:
-                self.parts.extend(content)
-        elif tag == "a":
-            self.parts.append(RichTextUrl(text=content, url=attrs["href"] or ""))
-        elif tag in {"b", "strong"}:
-            self.parts.append(RichTextBold(text=content))
-        elif tag in {"i", "em", "blockquote"}:
-            self.parts.append(RichTextItalic(text=content))
-        elif tag in {"u", "ins"}:
-            self.parts.append(RichTextUnderline(text=content))
-        elif tag in {"s", "strike", "del"}:
-            self.parts.append(RichTextStrikethrough(text=content))
-        elif tag == "tg-spoiler":
-            self.parts.append(RichTextSpoiler(text=content))
-        else:
-            self.parts.append(RichTextCode(text=content))
-
-
-def _rich(html: str) -> RichTextUnion:
-    if "<" not in html:
-        return unescape(html)
-    parser = _Formatting()
-    parser.feed(html)
-    parser.close()
-    return parser.parts
-
-
-def _amount(amount: int | None) -> str:
-    return f"{amount:,}".translate(_DIGITS) + " تومان" if amount else "تعیین نشده"
 
 
 @dataclass(frozen=True)
@@ -117,6 +48,7 @@ class Book:
             if correction in STEPS
             else ""
         )
+        missing = self.snap.appearance.messages["kyc_no_limit"].plain
         return self.snap.appearance.messages["kyc_" + key].render(
             self.snap.shop_name,
             self.name,
@@ -125,8 +57,12 @@ class Book:
             approved_hours=str(r.approved_hours).translate(_DIGITS),
             correction_days=str(r.correction_days).translate(_DIGITS),
             rejected_days=str(r.rejected_days).translate(_DIGITS),
-            phone_limit=_amount(self.rules.phone_limit),
-            full_limit=_amount(self.rules.full_limit),
+            phone_limit=money(self.rules.phone_limit, self.snap.appearance)
+            if self.rules.phone_limit
+            else missing,
+            full_limit=money(self.rules.full_limit, self.snap.appearance)
+            if self.rules.full_limit
+            else missing,
             reason=reason,
             field=field,
             case_id=f"K-{record.id}" if record else "",
@@ -149,9 +85,7 @@ class Book:
         )
         if key == "intro":
             _append(v, self.message("privacy"), details=True)
-            _safety(
-                v, "با شروع احراز، نگهداری و بررسی مدارکت رو برای احراز هویت می‌پذیری."
-            )
+            _safety(v, self.message("consent"))
             self.buttons(v, "kyc_start")
             self.buttons(v, "back")
         elif key == "resume":
@@ -182,7 +116,9 @@ class Book:
                     cells=[
                         [
                             RichBlockTableCell(
-                                align="left", valign="middle", text=_rich(value.html)
+                                align="left",
+                                valign="middle",
+                                text=rich_text(value.html),
                             ),
                             RichBlockTableCell(
                                 align="right", valign="middle", text=label
@@ -238,10 +174,10 @@ class Book:
         elif kind == "video":
             _append(v, self.message("statement"), quote=True)
         if kind in {"card", "video"}:
-            _safety(v, _COVER_CARD)
+            _safety(v, self.message("cover_card"))
         if kind in {"pledge", "video"}:
-            _safety(v, _COVER_ID)
-        _safety(v, _SAFE_BANK)
+            _safety(v, self.message("cover_id"))
+        _safety(v, self.message("bank_warning"))
         if fix:
             self.buttons(v, "back")
         else:
@@ -250,16 +186,7 @@ class Book:
 
 
 def _view(m: Template) -> View:
-    title, _, body = m.html.partition("\n")
-    v = View(m.html, plain=m.plain, blocks=[])
-    assert v.blocks is not None
-    if title.count("<") != 2 * title.count("</"):
-        v.blocks.append(InputRichBlockParagraph(text=_rich(m.html)))
-    else:
-        v.blocks.append(InputRichBlockSectionHeading(text=_rich(title), size=3))
-        if body:
-            v.blocks.append(InputRichBlockParagraph(text=_rich(body)))
-    return v
+    return View(m.html, plain=m.plain)
 
 
 def _append(
@@ -272,24 +199,27 @@ def _append(
     if details and body and title.count("<") == 2 * title.count("</"):
         v.blocks.append(
             InputRichBlockDetails(
-                summary=_rich(title), blocks=[InputRichBlockParagraph(text=_rich(body))]
+                summary=rich_text(title),
+                blocks=[InputRichBlockParagraph(text=rich_text(body))],
             )
         )
     elif quote:
         v.blocks.append(
             InputRichBlockBlockQuotation(
-                blocks=[InputRichBlockParagraph(text=_rich(m.html))]
+                blocks=[InputRichBlockParagraph(text=rich_text(m.html))]
             )
         )
     else:
-        v.blocks.append(InputRichBlockParagraph(text=_rich(m.html)))
+        v.blocks.append(InputRichBlockParagraph(text=rich_text(m.html)))
 
 
-def _safety(v: View, text: str) -> None:
+def _safety(v: View, text: Template) -> None:
     assert v.blocks is not None
-    v.blocks.append(InputRichBlockParagraph(text=RichTextBold(text=text)))
-    v.text += "\n<b>" + escape(text) + "</b>"
-    v.plain += "\n" + text
+    v.blocks.append(
+        InputRichBlockParagraph(text=RichTextBold(text=rich_text(text.html)))
+    )
+    v.text += "\n<b>" + text.html + "</b>"
+    v.plain += "\n" + text.plain
 
 
 def decision_view(

@@ -23,7 +23,6 @@ def test_default_rules_and_roundtrip() -> None:
         methods=(Method.CARD,),
         minimum=100,
         maximum=1000,
-        invoice_minutes=30,
         support=FIRST.url,
     )
     assert Rules.model_validate_json(rules.model_dump_json()) == rules

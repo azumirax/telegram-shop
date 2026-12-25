@@ -4,7 +4,7 @@ import { ShieldCheck, X } from '@lucide/vue'
 const props = defineProps<{ title: string; reason: string; action: string; pending: boolean }>()
 const emit = defineEmits<{ confirm: [] }>()
 const modal = ref<HTMLDialogElement>()
-defineExpose({ show: () => modal.value?.showModal() })
+defineExpose({ show: () => modal.value?.showModal(), dismiss: () => modal.value?.close() })
 function confirm() {
   if (props.pending || !modal.value?.open) return
   modal.value.close()

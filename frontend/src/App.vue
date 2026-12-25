@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { Users, Wallet, Ellipsis, CalendarDays, ChevronLeft, History, House, LogOut, PanelsTopLeft,
   RefreshCw, Settings, ShieldAlert, ShieldCheck } from '@lucide/vue'
 import Login from './Login.vue'
 import Appearance from './Appearance.vue'
 import SettingsPanel from './SettingsPanel.vue'
 import Finance from './Finance.vue'
+import FinanceAction from './FinanceAction.vue'
 import Customers from './Customers.vue'
 import Access from './Access.vue'
 import Activity from './Activity.vue'
@@ -21,6 +22,7 @@ const destinations = computed(() => {
   return state.value?.role === 'owner' ? order.filter(item => allowed.value.includes(item)) : allowed.value
 })
 const menu = {
+  credit: { label: 'شارژ دستی', short: 'شارژ', icon: Wallet },
   finance: { label: 'امور مالی', short: 'مالی', icon: Wallet },
   identity: { label: 'احراز کامل', short: 'احراز', icon: ShieldCheck },
   customers: { label: 'کاربران', short: 'کاربران', icon: Users },
@@ -30,7 +32,15 @@ const menu = {
   history: { label: 'تاریخچه فعالیت‌ها', short: 'تاریخچه', icon: History },
 }
 
+const creditVersion = ref(0)
+const creditResult = ref('')
+watch(() => state.value?.csrf, () => { creditResult.value = '' })
+function startCredit(msg = '') {
+  creditVersion.value++
+  creditResult.value = msg
+}
 async function navigate(target: Section) {
+  creditResult.value = ''
   if (pending.value) return
   more.value?.close()
   await refresh(target)
@@ -55,8 +65,8 @@ async function navigate(target: Section) {
       </div>
       <nav v-if="allowed.length" aria-label="منوی مدیریت">
         <template v-for="item in destinations" :key="item">
-          <div v-if="item === destinations[0] || item === 'access'" class="nav-label">
-            {{ item === 'access' || item === 'history' ? 'مدیریت' : 'فروشگاه' }}
+          <div v-if="item === destinations[0] || item === 'settings'" class="nav-label">
+            {{ ['settings', 'access', 'history'].includes(item) ? 'مدیریت' : 'فروشگاه' }}
           </div>
           <button :aria-current="section === item ? 'page' : undefined" :disabled="pending"
             @click="navigate(item)" :class="{ overflowItem: overflow(item) }">
@@ -101,7 +111,13 @@ async function navigate(target: Section) {
         <Activity v-else-if="section === 'history'" @unauthorized="refresh(section)" />
         <Customers v-else-if="section === 'customers' || section === 'identity'" :state="state"
           v-model:pending="pending" @unauthorized="refresh(section)" />
+        <template v-else-if="section === 'credit'">
+          <div v-if="creditResult" role="status" class="success mb-4">{{ creditResult }}</div>
+          <FinanceAction :key="creditVersion" mode="credit" :csrf="state.csrf" :standalone="true"
+            v-model:pending="pending" @close="startCredit" @unauthorized="refresh(section)" />
+        </template>
         <Finance v-else-if="section === 'finance'" :section="section"
+          :owner="state.role === 'owner'" :credit="state.role === 'owner' || state.permissions.includes('wallet.credit')"
           :csrf="state.csrf" v-model:pending="pending" @unauthorized="refresh(section)" />
         <SettingsPanel v-else-if="section === 'settings'" :state="state" :saved="saved"
           v-model:pending="pending" @save="save" @unauthorized="refresh(section)" @history="navigate('history')" />

@@ -29,7 +29,7 @@ class Settings(BaseSettings):
     bot_token: SecretStr = SecretStr("")
     card_number: SecretStr = SecretStr("")
     card_holder: SecretStr = SecretStr("")
-    sms_api_key: SecretStr = SecretStr("")
+    phone_ready: Literal["true", ""] = ""
     data_key: SecretStr = SecretStr("")
     phone_secret: SecretStr = SecretStr("")
     bot_username: str = Field(default="", pattern=r"^(?:[A-Za-z][A-Za-z0-9_]{4,31})?$")

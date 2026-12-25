@@ -121,6 +121,18 @@ def exercise(settings: Settings, tag: str) -> None:
     ):
         manager.call(path, expected=403)
         assert owner.call(path)
+    for name in ("sms", "gateway"):
+        path = "providers/" + name
+        manager.call(path, expected=403)
+        provider = owner.call(path)
+        assert "api_key" not in provider and not provider["enabled"]
+        manager.call(
+            path + "/test", {"revision": 0, "confirmed": True, "reason": tag}, 403
+        )
+    path = "deposits/00000000-0000-0000-0000-000000000000/receipt"
+    manager.call(path, expected=403)
+    owner.call(path, expected=404)
+    manager.call("credit-info?user_id=101", expected=403)
     manager.call("identity", expected=403)
     assert not owner.call("identity")["items"]
     sample = {"id": 1, "revision": 1, "kind": "card"}

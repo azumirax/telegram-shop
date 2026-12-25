@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { validCaseQuery, validDecisionReason } from '../src/identity'
 import { kycIssue, amount, validTransfer, validQuery, validUser, latin, operationError } from '../src/business'
+import { resultLabel, validDestination } from '../src/providers'
 import { ApiError, errorMessage } from '../src/api'
 import { availableSections, botLink, lengthOf, menuRows, sampleMessage, time,
   toggleGrant, validName, validReason } from '../src/model'
@@ -110,5 +111,31 @@ describe('identity verification', () => {
       expect(kycIssue({ ...policy, checks })).not.toBe('')
     for (const change of [{draft_hours: 0}, {approved_hours: 169}, {pending_days: 0}, {rejected_days: 31}, {correction_days: 2.5}])
       expect(kycIssue({ ...policy, ...change })).not.toBe('')
+  })
+})
+
+describe('service controls', () => {
+  it('payment callbacks must use a clean path on the exact HTTPS panel origin', () => {
+    const origin = 'https://panel.example.invalid'
+    expect(validDestination(origin + '/gateway/return', origin)).toBe(true)
+    expect(validDestination('', origin)).toBe(true)
+    for (const target of [origin, origin + '.example.invalid/x', origin + '/x?secret=1', origin + '/x#bad',
+      origin + '/x/../path', origin + '//return', origin + '/%2e', 'https://name@panel.example.invalid/cb'])
+      expect(validDestination(target, origin)).toBe(false)
+    expect(validDestination('http://example.invalid/x', 'http://example.invalid')).toBe(false)
+  })
+  it('keeps unknown results private and distinguishes SMS acceptance from verification', () => {
+    expect(resultLabel('private-data')).not.toContain('private-data')
+    expect(resultLabel('sent')).toContain('پذیرفته شد')
+    expect(resultLabel('sent')).not.toContain('تایید')
+  })
+  it('receipt and credit permission grants are independent', () => {
+    const state = owner()
+    state.role = 'manager'
+    state.permissions = ['wallet.credit']
+    expect(availableSections(state)).toEqual(['credit'])
+    state.permissions = ['receipt.review']
+    expect(availableSections(state)).toEqual(['finance'])
+    expect(toggleGrant(['receipt.review', 'wallet.credit'], 'receipt.review')).toEqual(['wallet.credit'])
   })
 })

@@ -1,9 +1,7 @@
 """Telegram transport. A keyboard anchor and at most one active inline page per chat."""
 
 import asyncio
-import re
 from contextlib import suppress
-from html import unescape
 
 from aiogram import Bot
 from aiogram.exceptions import (
@@ -28,6 +26,7 @@ from aiogram.types import (
 
 from app.appearance import Appearance, Button
 from app.bot.dialog import Dialog, keyboard
+from app.bot.formatting import plain_text
 from app.bot.views import Option, View
 
 
@@ -120,12 +119,20 @@ def rich(view: View, nonce: str) -> InputRichMessage:
 def _unsupported(reason: str, *, using_rich: bool) -> bool:
     if using_rich:
         normalized = reason.replace("_", " ")
-        feature = ("rich message", "rich text", "rich block", "sendrichmessage")
+        feature = (
+            "rich message",
+            "rich text",
+            "rich block",
+            "richmessage",
+            "richtext",
+            "richblock",
+        )
         unsupported = (
             "not supported",
             "unsupported",
             "invalid",
             "can't parse",
+            "cannot parse",
             "not found",
         )
         if (
@@ -169,11 +176,7 @@ async def display(
     delayed = False
     while True:
         using_rich = view.blocks is not None and not simple
-        text = (
-            (view.plain or unescape(re.sub("<[^>]+>", "", view.text)))
-            if simple
-            else view.text
-        )
+        text = (view.plain or plain_text(view.text)) if simple else view.text
         markup: ReplyKeyboardMarkup | ReplyKeyboardRemove | InlineKeyboardMarkup | None
         if view.hide_keyboard:
             markup = ReplyKeyboardRemove()

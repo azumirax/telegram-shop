@@ -17,7 +17,7 @@ function showQueue(uid?: number) {
 </script>
 
 <template>
-  <Finance v-if="state.role === 'owner' && !queue" section="customers" :csrf="state.csrf"
+  <Finance v-if="state.role === 'owner' && !queue" section="customers" :owner="true" :credit="true" :csrf="state.csrf"
     v-model:pending="pending" @unauthorized="emit('unauthorized')" @identity="showQueue">
     <div class="subnav">
       <button aria-current="page">کاربران</button>

@@ -20,6 +20,7 @@ from app.config import Settings
 from app.finance_api import router as finance_router
 from app.identity_api import router as identity_router
 from app.panel import router
+from app.provider_api import router as provider_router
 from app.shop import ConflictError
 from app.wallet import DuplicateTransfer, LimitExceeded
 
@@ -37,6 +38,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             max_connections=5,
             socket_timeout=settings.timeout,
         ) as cache:
+            app.state.phone_ready = settings.phone_ready == "true"
+            app.state.panel_origin = settings.panel_origin
             app.state.data_key = settings.data_key
             app.state.engine = engine
             app.state.cache = cache
@@ -58,6 +61,7 @@ app = FastAPI(lifespan=lifespan, openapi_url=None)
 app.include_router(router)
 app.include_router(finance_router)
 app.include_router(identity_router)
+app.include_router(provider_router)
 assets = Path(__file__).resolve().parent.parent / "frontend" / "dist"
 if assets.is_dir():
     app.mount("/admin", StaticFiles(directory=assets, html=True), name="admin")
@@ -115,7 +119,7 @@ async def live() -> dict[str, str]:
 async def check_database(engine: AsyncEngine) -> bool:
     async with engine.connect() as conn:
         return bool(
-            await conn.scalar(text("SELECT version_num FROM alembic_version")) == "0007"
+            await conn.scalar(text("SELECT version_num FROM alembic_version")) == "0009"
         )
 
 

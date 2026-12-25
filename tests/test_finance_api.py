@@ -31,21 +31,49 @@ def payment() -> dict[str, object]:
         {"actor_id": 101},
         {"id": "invalid"},
         {"amount": -50},
+        {"bank_amount": None},
+        {"resolved": True},
+        {"revision": -1},
     ],
 )
 def test_review_requires_explicit_match(changes: dict[str, object]) -> None:
     with pytest.raises(ValidationError):
         Review.model_validate(
-            {**payment(), "approve": True, "matched": True, **changes}
+            {
+                **payment(),
+                "approve": True,
+                "matched": True,
+                "bank_amount": 50000,
+                "revision": 1,
+                "resolved": False,
+                **changes,
+            }
         )
 
 
 def test_valid_review_and_credit_are_distinct() -> None:
     data = payment()
     assert Credit.model_validate(data).confirmed
-    assert Review.model_validate({**data, "approve": True, "matched": True}).approve
+    assert Review.model_validate(
+        {
+            **data,
+            "approve": True,
+            "matched": True,
+            "bank_amount": 50000,
+            "revision": 1,
+            "resolved": False,
+        }
+    ).approve
     assert not Review.model_validate(
-        {**data, "approve": False, "matched": False, "transfer": None}
+        {
+            **data,
+            "approve": False,
+            "matched": False,
+            "bank_amount": None,
+            "revision": 1,
+            "resolved": True,
+            "transfer": None,
+        }
     ).approve
     with pytest.raises(ValidationError):
         Review.model_validate({**data, "approve": True})

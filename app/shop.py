@@ -11,6 +11,8 @@ from app.appearance import MESSAGE_LABELS, Appearance, Button
 
 DEFAULT_NAME = "هما"
 _GRANT_LABELS = {
+    Permission.REVIEW_RECEIPT: "بررسی رسید",
+    Permission.MANUAL_CREDIT: "شارژ دستی",
     Permission.MANAGE_APPEARANCE: "مدیریت ظاهر و منوها",
     Permission.VIEW_SETTINGS: "مشاهده تنظیمات",
     Permission.EDIT_SETTINGS: "ویرایش تنظیمات",
@@ -19,6 +21,11 @@ _GRANT_LABELS = {
 }
 _COLORS = {"primary": "آبی", "success": "سبز", "danger": "قرمز", "default": "پیش‌فرض"}
 _GROUPS = {
+    "labels": "عنوان پیام‌ها",
+    "finance": "امور مالی",
+    "menus": "گروه‌های ظاهر",
+    "editor_tools": "ابزار ویرایش",
+    "settings": "تنظیمات",
     "kyc": "احراز کامل",
     "identity": "عضویت و حساب",
     "payments": "افزایش موجودی",
@@ -73,6 +80,8 @@ def _appearance_diff(left: Appearance, right: Appearance) -> tuple[str, str]:
             msg = a.messages[k]
             kind = "ساده" if msg.html == msg.plain else "قالب‌دار"
             lines.append(f"{MESSAGE_LABELS[k]} ({kind}) · {msg.plain}")
+            if msg.custom_plain:
+                lines.append(msg.html)
         return "\n".join(lines)
 
     return describe(left), describe(right)

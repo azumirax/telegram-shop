@@ -52,6 +52,11 @@ async function send(path: string, body?: object, csrf?: string, signal?: AbortSi
   return response
 }
 
+export async function receiptImage(id: string, signal: AbortSignal) {
+  const response = await send('deposits/' + encodeURIComponent(id) + '/receipt', undefined, undefined, signal)
+  return response.blob()
+}
+
 export async function privateMedia(body: object, csrf: string, signal: AbortSignal) {
   const response = await send('identity/media', body, csrf, signal)
   return response.blob()

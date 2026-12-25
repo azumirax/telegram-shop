@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef } from 'vue'
 import { ArrowRight, ChevronLeft, CircleCheck, Clock3, FileClock, Plus, RefreshCw, Search } from '@lucide/vue'
+import ReceiptReview from './ReceiptReview.vue'
 import FinanceAction from './FinanceAction.vue'
 import Pager from './Pager.vue'
 import { latin, level, methodNames, stamp, stateNames, validQuery, validUser, type Customer,
@@ -8,7 +9,7 @@ import { latin, level, methodNames, stamp, stateNames, validQuery, validUser, ty
 import { digits } from './model'
 import { useListing } from './useListing'
 
-const props = defineProps<{ section: 'customers' | 'finance'; csrf: string }>()
+const props = defineProps<{ section: 'customers' | 'finance'; csrf: string; owner: boolean; credit: boolean }>()
 const pending = defineModel<boolean>('pending', { required: true })
 const emit = defineEmits<{ unauthorized: []; identity: [uid: number] }>()
 const tabs = { deposits: 'واریزها', journal: 'دفترکل', reconciliation: 'تطبیق موجودی' }
@@ -70,7 +71,9 @@ function close(msg = '') {
 </script>
 
 <template>
-  <FinanceAction v-if="detail" :key="detail.mode" v-bind="detail" :csrf="csrf" v-model:pending="pending"
+  <ReceiptReview v-if="detail?.mode === 'review'" :record="detail.deposit" :owner="owner" :csrf="csrf"
+    v-model:pending="pending" @close="close" @unauthorized="emit('unauthorized')" />
+  <FinanceAction v-else-if="detail" :key="detail.mode" :owner="owner" v-bind="detail" :csrf="csrf" v-model:pending="pending"
     @close="close" @unauthorized="emit('unauthorized')" @credit="open({ mode: 'credit', user: $event })"
     @journal="showJournal" @identity="emit('identity', $event)" />
   <template v-else>
@@ -82,14 +85,14 @@ function close(msg = '') {
       </div>
       <button v-if="returnTo" class="btn white" @click="backToDetails"><ArrowRight />بازگشت</button>
       <button v-else-if="users && tab !== 'customers'" class="btn white" @click="select('customers')"><ArrowRight />بازگشت به کاربران</button>
-      <button v-else-if="tab === 'deposits'" class="btn" :disabled="pending" @click="open({ mode: 'credit' })"><Plus />شارژ دستی</button>
+      <button v-else-if="tab === 'deposits' && credit" class="btn" :disabled="pending" @click="open({ mode: 'credit' })"><Plus />شارژ دستی</button>
     </header>
     <slot v-if="users && tab === 'customers'" />
-    <div v-if="!users" class="subnav">
+    <div v-if="!users && owner" class="subnav">
       <button v-for="(label, key) in tabs" :key="key" :aria-current="tab === key ? 'page' : undefined"
         @click="select(key)">{{ label }}</button>
     </div>
-    <div v-if="tab === 'deposits' && data?.summary" class="stats">
+    <div v-if="owner && tab === 'deposits' && data?.summary" class="stats">
       <div class="panel"><div class="icon peach"><Clock3 /></div><div><small>در انتظار بررسی</small>
         <strong>{{ digits(data.summary.review) }}</strong> رسید</div></div>
       <div class="panel"><div class="icon"><FileClock /></div><div><small>نتیجه نامشخص</small>
@@ -111,6 +114,7 @@ function close(msg = '') {
         <div class="flex gap-2">
           <select v-if="tab === 'deposits'" v-model="stateFilter" class="field text-sm" aria-label="وضعیت واریز">
             <option value="">همه وضعیت‌ها</option>
+            <option value="issue">در انتظار پیگیری</option>
             <option v-for="(label, key) in stateNames" :key="key" :value="key">{{ label }}</option>
           </select>
           <button class="btn white px-3" :disabled="loading" @click="retry++" aria-label="دریافت دوباره"><RefreshCw /></button>
@@ -140,10 +144,11 @@ function close(msg = '') {
               <span class="block text-xs text-muted">{{ stamp('at' in row ? row.at : row.created_at) }}</span>
             </div>
             <template v-if="'state' in row">
-              <span class="pill" :class="row.state">{{ stateNames[row.state] }}</span>
+              <span v-if="row.issue" class="pill review">در انتظار پیگیری</span>
+              <span v-else class="pill" :class="row.state">{{ stateNames[row.state] }}</span>
               <button class="btn" :class="{ white: row.state !== 'review' }"
                 @click="open({ mode: 'review', deposit: row })">
-                {{ row.state === 'review' ? 'بررسی' : 'مشاهده' }}<ChevronLeft />
+                {{ row.issue ? 'پیگیری' : row.state === 'review' ? 'بررسی' : 'مشاهده' }}<ChevronLeft />
               </button>
             </template>
             <template v-else>

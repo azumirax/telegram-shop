@@ -12,20 +12,19 @@ from aiogram.exceptions import (
     TelegramForbiddenError,
     TelegramRetryAfter,
 )
-from aiogram.types import (
-    InputRichBlockParagraph,
-    InputRichBlockSectionHeading,
-    RichTextCode,
-)
+from pydantic import SecretStr
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.appearance import Appearance
 from app.bot.dialog import Dialog
+from app.bot.payment_views import money
 from app.bot.telegram import display
 from app.bot.verification import decision_view
 from app.bot.views import View
 from app.identity import purge
 from app.phone import purge_expired
+from app.receipt_delivery import process_receipt, sync_one
 from app.rules import KycPolicy, load_policy
 from app.shop import Shop
 
@@ -39,11 +38,9 @@ class Notice:
     deposit_id: UUID
     user_id: int
     amount: int
-    receipt_message: int | None
+    reason: str
     balance_after: int | None
     method: str
-    owner: int
-    notify: bool
 
 
 async def claim(shop: Shop) -> Notice | None:
@@ -62,12 +59,10 @@ async def claim(shop: Shop) -> Notice | None:
                 FROM selected WHERE n.event_id=selected.event_id RETURNING n.event_id
             )
             SELECT c.event_id,e.state,e.deposit_id,d.user_id,d.amount,
-                d.receipt_message,j.balance_after,d.method,
-                (d.state='review' AND COALESCE(r.value->>'notify_owner','false')='true') AS notify
+                e.reason,j.balance_after,d.method
             FROM claimed c JOIN shop.deposit_events e ON c.event_id=e.id
             JOIN shop.deposits d ON e.deposit_id=d.id
             LEFT JOIN shop.journal j ON j.deposit_id=d.id
-            CROSS JOIN shop.rules r
         """)
                 )
             )
@@ -76,53 +71,26 @@ async def claim(shop: Shop) -> Notice | None:
         )
         if row is None:
             return None
-        return Notice(**row, owner=(await shop.lock_policy(db)).owner_id)
+        return Notice(**row)
 
 
-def _money(amount: int) -> str:
-    return (
-        f"{amount:,}".translate(str.maketrans("0123456789,", "۰۱۲۳۴۵۶۷۸۹٬")) + " تومان"
-    )
-
-
-async def send_notice(bot: Bot, n: Notice) -> None:
-    if n.state == "review":
-        if n.notify and n.receipt_message:
-            await bot.copy_message(
-                chat_id=n.owner,
-                from_chat_id=n.user_id,
-                message_id=n.receipt_message,
-                caption=f"رسید کارت به کارت ‌ · ‌ {_money(n.amount)}\nشناسه پیگیری <code>{n.deposit_id}</code>",
-                parse_mode="HTML",
-                protect_content=True,
-            )
-        return
+async def send_notice(bot: Bot, n: Notice, app: Appearance) -> None:
     if n.state == "settled":
         if n.balance_after is None:
             raise ValueError("Missing balance")
-        method = {
-            "card": "کارت به کارت",
-            "manual": "شارژ دستی",
-            "gateway": "بزن به کارت",
-        }[n.method]
-        title = "✅ کیف پولت شارژ شد"
-        body = (
-            f"{method} ‌ · ‌ {_money(n.amount)}\nموجودی جدید ‌ {_money(n.balance_after)}"
+        message = app.messages["notice_success"].render(
+            "",
+            "",
+            method=app.messages["pay_" + n.method].render("", "").plain,
+            amount=money(n.amount, app),
+            balance=money(n.balance_after, app),
+            reference=str(n.deposit_id),
         )
     else:
-        title = "رسیدت تایید نشد"
-        body = "اگه واریز کردی، این شناسه رو برای پشتیبانی بفرست."
-    view = View(
-        f"<b>{title}</b>\n{body}\nشناسه پیگیری <code>{n.deposit_id}</code>",
-        blocks=[
-            InputRichBlockSectionHeading(size=3, text=title),
-            InputRichBlockParagraph(text=body),
-            InputRichBlockParagraph(
-                text=["شناسه پیگیری ‌ ", RichTextCode(text=str(n.deposit_id))]
-            ),
-        ],
-    )
-    await display(bot, n.user_id, view, Dialog())
+        message = app.messages["notice_reject"].render(
+            "", "", reason=n.reason, reference=str(n.deposit_id)
+        )
+    await display(bot, n.user_id, View(message.html, plain=message.plain), Dialog())
 
 
 async def process(shop: Shop, bot: Bot) -> bool:
@@ -132,10 +100,10 @@ async def process(shop: Shop, bot: Bot) -> bool:
     state = "sent"
     delay = 0
     try:
-        if n.state == "review" and not n.notify:
+        if n.state not in ("settled", "rejected"):
             state = "skipped"
         else:
-            await send_notice(bot, n)
+            await send_notice(bot, n, (await shop.snapshot()).appearance)
     except TelegramRetryAfter as error:
         state, delay = "queued", max(1, error.retry_after)
     except (TelegramBadRequest, TelegramForbiddenError):
@@ -211,7 +179,7 @@ async def identity_notice(shop: Shop, bot: Bot) -> bool:
     return True
 
 
-async def deliver(shop: Shop, bot: Bot) -> None:
+async def deliver(shop: Shop, bot: Bot, data_key: SecretStr) -> None:
     cleanup_at = 0.0
     loop = asyncio.get_running_loop()
     while True:
@@ -232,9 +200,18 @@ async def deliver(shop: Shop, bot: Bot) -> None:
                         WHERE state='sending' AND available_at<now()-interval '10 minutes'
                     """)
                     )
+                    await db.execute(
+                        text("""
+                        UPDATE shop.receipt_delivery SET state='unknown'
+                        WHERE state='sending' AND available_at<now()-interval '10 minutes'
+                    """)
+                    )
                 cleanup_at = loop.time() + 60
-            sent = await identity_notice(shop, bot)
-            if await process(shop, bot) or sent:
+            work = await sync_one(shop, bot)
+            work |= await process_receipt(shop, bot, data_key)
+            work |= await process(shop, bot)
+            work |= await identity_notice(shop, bot)
+            if work:
                 continue
         except (SQLAlchemyError, OSError, ValueError, KeyError):
             logger.warning("notification_processing_failed")

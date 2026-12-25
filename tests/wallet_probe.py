@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, patch
 from uuid import UUID, uuid4
 
 from aiogram import Bot
+from pydantic import SecretStr
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -16,6 +17,7 @@ from app.customers import Customers, MembershipRequired
 from app.gateway import Result, Verification, dispatch, reconcile, unresolved
 from app.notifications import process
 from app.operations import Report, report
+from app.receipts import Photo, image
 from app.rules import Channel, Method, Rules, change_policy
 from app.shop import ConflictError, Shop
 from app.wallet import (
@@ -25,7 +27,10 @@ from app.wallet import (
     State,
     Statement,
     cancel_invoice,
+    discrepancy,
+    follow_up,
     get_deposit,
+    history,
     invoice,
     manual_credit,
     recent,
@@ -81,11 +86,10 @@ async def exercise(engine: AsyncEngine) -> None:
     rules = Rules(
         phone_limit=650_000,
         full_limit=900_000,
-        notify_owner=True,
+        notify_reviewers=True,
         methods=tuple(Method),
         minimum=1,
         maximum=1_000_000,
-        invoice_minutes=10,
     )
     with fails(PermissionError):
         await change_policy(shop, MANAGER, 0, rules, "test")
@@ -103,9 +107,19 @@ async def exercise(engine: AsyncEngine) -> None:
         async with api.action(uid) as action:
             return await invoice(action, key or uuid4(), method, amount)
 
+    data_key = SecretStr("ab" * 32)
+
+    def sample(mid: int) -> Photo:
+        return Photo(
+            mid,
+            f"file-{mid}",
+            f"unique-{mid}",
+            b"\xff\xd8\xff" + str(mid).encode() + b"\xff\xd9",
+        )
+
     async def submit(record: Deposit, mid: int) -> State:
         async with api.action(record.user_id) as action:
-            return await submit_receipt(action, record.id, mid)
+            return await submit_receipt(action, record.id, sample(mid), data_key)
 
     async def decide(
         record: Deposit, transfer: str | None = "TEST1234", actor: int = OWNER
@@ -116,6 +130,10 @@ async def exercise(engine: AsyncEngine) -> None:
             record.user_id,
             record.id,
             amount=record.amount,
+            revision=3 if record.id == first_id else 1,
+            bank_amount=record.amount if transfer else None,
+            matched=bool(transfer),
+            resolved=not transfer,
             transfer=transfer,
             reason="checked",
         )
@@ -156,25 +174,68 @@ async def exercise(engine: AsyncEngine) -> None:
     )
     assert sum(isinstance(x, LimitExceeded) for x in pair) == 1
     record = next(x for x in pair if isinstance(x, Deposit))
+    first_id = record.id
     assert await open_invoice(A, 200_000, key=record.id) == record
     assert (await balance(A)).remaining == 50_000
     with fails(PermissionError):
         async with api.action(B) as action:
-            await submit_receipt(action, record.id, 101)
+            await submit_receipt(action, record.id, sample(101), data_key)
     assert set(await asyncio.gather(submit(record, 101), submit(record, 101))) == {
         State.REVIEW
     }
     with fails(PermissionError):
         await decide(record, actor=MANAGER)
     with fails(DuplicateTransfer):
-        await decide(record, "test۰۰۱")
+        await review(
+            shop,
+            OWNER,
+            A,
+            record.id,
+            amount=record.amount,
+            revision=1,
+            matched=True,
+            bank_amount=record.amount,
+            resolved=False,
+            transfer="test۰۰۱",
+            reason="match",
+        )
+    assert await image(shop, OWNER, record.id, data_key) == sample(101).data
+    with fails(PermissionError):
+        await image(shop, MANAGER, record.id, data_key)
+    assert (
+        await discrepancy(
+            shop,
+            OWNER,
+            A,
+            record.id,
+            amount=record.amount,
+            revision=2,
+            reason="checked",
+            resolved=True,
+        )
+        == "resolved"
+    )
     with fails(ConflictError):
         await review(
-            shop, OWNER, A, record.id, amount=123, transfer="TEST1234", reason="wrong"
+            shop,
+            OWNER,
+            A,
+            record.id,
+            amount=123,
+            transfer="TEST1234",
+            reason="wrong",
+            revision=3,
+            matched=True,
+            bank_amount=123,
+            resolved=False,
         )
-    assert set(await asyncio.gather(*(decide(record) for _ in range(6)))) == {
-        State.SETTLED
-    }
+    results = await asyncio.gather(
+        *(decide(record) for _ in range(6)), return_exceptions=True
+    )
+    assert (
+        results.count(State.SETTLED) == 1
+        and sum(isinstance(v, ConflictError) for v in results) == 5
+    )
     with fails(ConflictError):
         await decide(record, None)
     assert await balance(A) == Statement(600_000, 600_000, 600_000, 0, 50_000, 600_000)
@@ -188,9 +249,7 @@ async def exercise(engine: AsyncEngine) -> None:
     replies.send_rich_message.side_effect = None
     while await process(shop, replies):
         pass
-    assert replies.copy_message.await_count == 1
-    assert replies.copy_message.await_args.kwargs["message_id"] == 102
-    assert replies.copy_message.await_args.kwargs["chat_id"] == OWNER
+    assert replies.copy_message.await_count == 0
     assert replies.send_rich_message.await_count == 2
     async with engine.connect() as db:
         assert (
@@ -201,15 +260,27 @@ async def exercise(engine: AsyncEngine) -> None:
         )
     assert await decide(last, None) == State.REJECTED
     assert (await balance(A)).remaining == 50_000
+    async with api.action(A) as action:
+        await follow_up(action, last.id)
+        with fails(ConflictError):
+            await follow_up(action, last.id)
+        assert (await get_deposit(action, last.id)).issue
+    assert (await balance(A)).remaining == 50_000
+    with fails(PermissionError):
+        async with api.action(B) as action:
+            await get_deposit(action, last.id)
+    queue = await report(shop, OWNER, Report.DEPOSITS, 1, 5, str(last.id), "queue")
+    assert queue["total"] == 1 and isinstance(queue["items"], list)
+    assert queue["items"][0]["history"][0]["event"] == "claim"
 
     # Same bank transfer cannot be applied to two accounts. Losing transaction rolls back.
-    results = await asyncio.gather(
+    bank_results = await asyncio.gather(
         manual(B, uuid4(), "SAME123", 1),
         manual(C, uuid4(), "SAME123", 1),
         return_exceptions=True,
     )
-    assert results.count(State.SETTLED) == 1
-    assert sum(isinstance(x, DuplicateTransfer) for x in results) == 1
+    assert bank_results.count(State.SETTLED) == 1
+    assert sum(isinstance(x, DuplicateTransfer) for x in bank_results) == 1
     assert (await balance(B)).balance + (await balance(C)).balance == 1
     before = await balance(B)
     with fails(RuntimeError):
@@ -217,11 +288,24 @@ async def exercise(engine: AsyncEngine) -> None:
             await invoice(action, uuid4(), Method.CARD, 1)
             raise RuntimeError("rollback")
     assert await balance(B) == before
-    expired = await open_invoice(B, 10)
-    with patch("app.wallet._now", return_value=expired.expires_at):
+    outstanding = await open_invoice(B, 10)
+    with patch("app.wallet._now", return_value=datetime.now(UTC) + timedelta(days=10)):
         async with api.action(B) as action:
-            assert (await get_deposit(action, expired.id)).state is State.EXPIRED
+            assert (await get_deposit(action, outstanding.id)).state == State.OPEN
+            assert (await statement(action)).reserved == 10
+    async with api.action(B) as action:
+        assert await cancel_invoice(action, outstanding.id) == State.REJECTED
     assert await balance(B) == before
+    for _ in range(12):
+        closed = await open_invoice(B, 1)
+        async with api.action(B) as action:
+            await cancel_invoice(action, closed.id)
+    async with api.action(B) as action:
+        older, more = await history(action, 2, 6)
+        assert len(older) == 6 and more
+    assert await submit(outstanding, 301) == State.REJECTED
+    assert await balance(B) == before
+    assert await image(shop, OWNER, outstanding.id, data_key) == sample(301).data
     cancelled = await open_invoice(B, 1)
     async with api.action(B) as action:
         assert (await recent(action))[0].id == cancelled.id
@@ -266,6 +350,9 @@ async def exercise(engine: AsyncEngine) -> None:
             == 0
         )
     for sql in [
+        "UPDATE shop.customers SET verified_at=NULL WHERE verified_at IS NOT NULL",
+        "UPDATE shop.customers SET phone_suffix='5555' WHERE verified_at IS NOT NULL",
+        "DELETE FROM shop.receipt_history",
         "UPDATE shop.journal SET balance_after=-1",
         "DELETE FROM shop.journal",
         "TRUNCATE shop.journal",

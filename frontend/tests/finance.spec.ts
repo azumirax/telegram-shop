@@ -7,35 +7,50 @@ const at = '2026-12-24T06:58:00Z'
 const customer = { user_id: 12345, verified_at: at, full_at: null, phone_suffix: '0000', created_at: at,
   balance: 400000, remaining: 250000 }
 const id = '10000000-1000-4000-8000-100000000000'
-const deposit = { id, user_id: customer.user_id, amount: 200000, method: 'card', state: 'review',
-  created_at: at, expires_at: at, receipt_message: 18 }
+const deposit = { id, user_id: customer.user_id, level: 1, amount: 200000, method: 'card', state: 'review',
+  created_at: at, received_at: at, has_receipt: true, issue: false,
+  revision: 2, reason: '', issue_reason: '', related_id: null as string | null }
 const initial: Policy = { revision: 1, rules: {
   channels: [], support: null, sms: { template_id: null, parameter: 'CODE', ttl_seconds: 120,
     resend_seconds: 60, max_attempts: 5, hourly_limit: 5 },
   phone_limit: 650000, full_limit: 10000000, day_start_minutes: 0, methods: ['manual'],
-  minimum: 50000, maximum: 1000000, invoice_minutes: 15, notify_owner: false,
+  minimum: 50000, maximum: 1000000, notify_reviewers: false,
 } }
 
 async function setup(page: Page) {
   const mock = { state: owner(), policy: structuredClone(initial), status: 0, detail: '', writes: [] as Record<string, unknown>[],
-    requests: [] as URL[] }
+    requests: [] as URL[], imageStatus: 0, deposit: structuredClone(deposit) }
+  const image = await page.evaluate(() => document.createElement('canvas').toDataURL('image/jpeg').split(',')[1])
   await page.route('**/api/**', async route => {
     const req = route.request()
     const url = new URL(req.url())
     const name = url.pathname.substring(5)
     mock.requests.push(url)
     if (name === 'session') return route.fulfill({ json: mock.state })
+    if (name === 'deposits/' + id + '/receipt') {
+      expect(req.method()).toBe('GET')
+      if (mock.imageStatus) return route.fulfill({ status: mock.imageStatus })
+      return route.fulfill({ body: Buffer.from(image, 'base64'), contentType: 'image/jpeg' })
+    }
+    if (name === 'credit-info') {
+      expect(url.searchParams.get('user_id')).toBe(String(customer.user_id))
+      return route.fulfill({ json: { customer, enabled: true, minimum: 50000, maximum: 1000000 } })
+    }
     if (req.method() === 'POST') {
       expect(req.headers()['x-csrf-token']).toBe(mock.state.csrf)
       const payload = req.postDataJSON()
       mock.writes.push(payload)
       if (mock.status) return route.fulfill({ status: mock.status, json: { detail: mock.detail } })
       if (name === 'rules') mock.policy = { revision: mock.policy.revision + 1, rules: payload.rules }
-      else return route.fulfill({ json: { state: payload.approve === false ? 'rejected' : 'settled' } })
+      else if (name === 'discrepancy') {
+        mock.deposit.issue = !payload.resolved
+        mock.deposit.revision++
+        return route.fulfill({ json: { state: payload.resolved ? 'resolved' : 'issue' } })
+      } else return route.fulfill({ json: { state: payload.approve === false ? 'rejected' : 'settled' } })
     }
     if (name === 'rules') return route.fulfill({ json: mock.policy })
     const entries = {
-      customers: [customer], deposits: [deposit],
+      customers: [customer], deposits: [mock.deposit],
       reconciliation: [{ ...customer, verified_at: undefined, matches: false, journal_total: 1, settled_total: 2 }],
       journal: [{ id: 1, deposit_id: id, user_id: customer.user_id, amount: 200000, balance_after: 600000, method: 'card', at }],
       'rules/history': [{ revision: 2, actor_id: 1, at, reason: 'آزمون', previous: initial.rules, current_value: mock.policy.rules }],
@@ -85,30 +100,36 @@ test('card review requires bank verification, blocks duplicate transfers and per
   await page.goto('./')
   await button(page, 'امور مالی').click()
   await button(page, 'بررسی').click()
-  await page.getByLabel('دلیل تغییر').fill('تطبیق بانک')
+  await expect(page.getByAltText('تصویر رسید')).toBeVisible()
+  await expect(page.getByText('تایید شماره')).toBeVisible()
+  await page.getByLabel('دلیل بررسی').fill('تطبیق بانک')
+  await page.getByLabel('مبلغ واقعی').fill('۲۰۰۰۰۰')
   await page.getByLabel('شناسه انتقال').fill('۰۰۰۱۲۳')
-  await expect(button(page, 'تایید واریز')).toBeDisabled()
+  await expect(button(page, 'مرور و ثبت نتیجه')).toBeDisabled()
   await page.getByRole('checkbox').check()
-  await button(page, 'تایید واریز').click()
+  await button(page, 'مرور و ثبت نتیجه').click()
   await expect(page.getByRole('dialog')).toContainText('000123')
   await page.keyboard.press('Escape')
   expect(mock.writes).toHaveLength(0)
-  await button(page, 'تایید واریز').click()
+  await button(page, 'مرور و ثبت نتیجه').click()
   mock.status = 409
   mock.detail = 'duplicate_transfer'
-  await button(page, 'تایید و افزایش موجودی').dblclick()
+  await button(page, 'تایید و ثبت').dblclick()
   await expect(page.getByRole('alert')).toContainText('واریز دیگری')
   expect(mock.writes).toEqual([{ amount: 200000, user_id: customer.user_id, id, transfer: '000123',
-    confirmed: true, approve: true, matched: true, reason: 'تطبیق بانک' }])
-  await expect(button(page, 'تایید واریز')).toHaveCount(0)
+    revision: 2, confirmed: true, approve: true, bank_amount: 200000, resolved: false, matched: true, reason: 'تطبیق بانک' }])
+  await expect(button(page, 'مرور و ثبت نتیجه')).toHaveCount(0)
   await button(page, 'بازگشت').click()
   await button(page, 'بررسی').click()
   mock.status = 0
-  await page.getByLabel('دلیل تغییر').fill('عدم تطبیق')
-  await button(page, 'رد رسید').click()
-  await button(page, 'تایید رد رسید').click()
+  await page.getByLabel('تصمیم').selectOption('reject')
+  await page.getByLabel('دلیل رد').fill('عدم تطبیق')
+  await expect(button(page, 'مرور و ثبت نتیجه')).toBeDisabled()
+  await page.getByLabel('وضعیت وجه').selectOption({ index: 1 })
+  await button(page, 'مرور و ثبت نتیجه').click()
+  await button(page, 'تایید و ثبت').click()
   await expect(page.getByText('رسید رد شد. موجودی تغییر نکرد.')).toBeVisible()
-  expect(mock.writes[1]).toMatchObject({ approve: false, matched: false, transfer: null })
+  expect(mock.writes[1]).toMatchObject({ approve: false, matched: false, resolved: true, bank_amount: null, transfer: null })
 })
 
 test('manual deposits respect remaining allowance, preserve request identity and lock on uncertain response', async ({ page }) => {
@@ -155,6 +176,7 @@ test('profiles, reconciliation and journal are restricted to the owner', async (
   await expect(page.getByText('سند ۱')).toBeVisible()
   expect(mock.requests.at(-1)?.searchParams.get('q')).toBe('12345')
   mock.state.role = 'manager'
+  mock.state.permissions = ['settings.view']
   await button(page, 'تنظیمات فروشگاه').click()
   for (const label of ['احراز و سقف‌ها', 'کاربران', 'امور مالی']) await expect(button(page, label)).toHaveCount(0)
 })
@@ -183,4 +205,89 @@ test('owner can order mandatory channels and preview without exposing support or
   await page.locator('summary').click()
   await expect(page.locator('details')).toContainText('فروشگاه')
   await expect(page.locator('details')).not.toContainText('https://t.me/')
+})
+
+test('receipt-only manager retries private image and reports an unmatched deposit without loading accounts', async ({ page }) => {
+  const mock = await setup(page)
+  mock.state.role = 'manager'
+  mock.state.permissions = ['receipt.review']
+  mock.imageStatus = 503
+  await page.setViewportSize(mobile)
+  await page.goto('./')
+  await expect(button(page, 'شارژ دستی')).toHaveCount(0)
+  await button(page, 'بررسی').click()
+  await expect(page.getByRole('alert')).toContainText('بارگیری نشد')
+  await expect(page.getByRole('checkbox')).toBeDisabled()
+  mock.imageStatus = 0
+  await button(page, 'بارگیری دوباره').click()
+  const photo = page.getByAltText('تصویر رسید')
+  await expect(photo).toBeVisible()
+  const url = await photo.getAttribute('src')
+  await fits(page)
+  await page.getByLabel('مبلغ واقعی').fill('۱۸۰۰۰۰')
+  await expect(page.getByRole('alert')).toContainText('مبلغ‌ها برابر نیستند')
+  await page.getByLabel('تصمیم').selectOption('discrepancy')
+  await page.getByLabel('شناسه انتقال').fill('۱۲۳abc')
+  await page.getByLabel('دلیل بررسی').fill('اختلاف مبلغ واقعی و درخواست')
+  await button(page, 'مرور و ثبت نتیجه').click()
+  await button(page, 'تایید و ثبت').dblclick()
+  await button(page, 'پیگیری').click()
+  await expect(page.getByText('تا تعیین تکلیف مالک', { exact: false })).toBeVisible()
+  await expect(button(page, 'مرور و ثبت نتیجه')).toHaveCount(0)
+  expect(await page.evaluate(async src => fetch(src!).then(() => true, () => false), url)).toBe(false)
+  expect(mock.writes).toEqual([{ id, revision: 2, amount: 200000, user_id: customer.user_id, confirmed: true,
+    bank_amount: 180000, transfer: '123ABC', resolved: false, reason: 'اختلاف مبلغ واقعی و درخواست' }])
+  expect([...new Set(mock.requests.map(req => req.pathname))]).toEqual([
+    '/api/session', '/api/deposits', '/api/deposits/' + id + '/receipt', '/api/discrepancy',
+  ])
+})
+
+test('resolving a claim on an old expired request never submits a credit', async ({ page }) => {
+  const mock = await setup(page)
+  const related = '20000000-2000-4000-8000-100000000000'
+  Object.assign(mock.deposit, { state: 'expired', issue: true, related_id: related, has_receipt: false,
+    issue_reason: 'payment_followup', history: [
+      { actor_id: customer.user_id, created_at: at, event: 'late', reason: 'late_payment', related_id: null, bank_amount: null },
+      { actor_id: 9, created_at: at, event: 'duplicate', reason: 'duplicate_transfer', related_id: related, bank_amount: 170000 },
+    ] })
+  await page.goto('./')
+  await button(page, 'امور مالی').click()
+  await page.getByLabel('وضعیت واریز').selectOption('issue')
+  await button(page, 'پیگیری').click()
+  await expect(page.getByText(related).first()).toBeVisible()
+  await expect(page.getByText('کاربر پیگیری واریز را درخواست کرده است.')).toBeVisible()
+  await page.getByText('سابقه واریز').click()
+  const history = page.locator('details')
+  await expect(history).not.toContainText(/duplicate_transfer|late_payment/)
+  await expect(history).toContainText('شناسه بانکی تکراری')
+  await expect(history).toContainText('۱۷۰٬۰۰۰ تومان')
+  await expect(history.getByText(related)).toBeVisible()
+  await page.setViewportSize(mobile)
+  await fits(page)
+  await expect(page.getByLabel('تصمیم')).toHaveCount(0)
+  await page.getByLabel('نتیجه پیگیری').fill('واریز قبلا ثبت شده است')
+  await button(page, 'مرور و ثبت نتیجه').click()
+  await button(page, 'تایید و ثبت').click()
+  await expect(page.getByText('پیگیری مغایرت پایان یافت.', { exact: false })).toBeVisible()
+  expect(mock.writes).toHaveLength(1)
+  expect(mock.writes[0]).toMatchObject({ resolved: true, bank_amount: null, transfer: null })
+  expect(mock.requests.some(r => r.pathname.endsWith('/review') || r.pathname.endsWith('/credit'))).toBe(false)
+})
+
+test('credit-only manager can load just the requested account and submit one manual credit', async ({ page }) => {
+  const mock = await setup(page)
+  mock.state.role = 'manager'
+  mock.state.permissions = ['wallet.credit']
+  await page.goto('./')
+  await page.getByLabel('شناسه تلگرام کاربر').fill('۱۲۳۴۵')
+  await button(page, 'بررسی کاربر').click()
+  await expect(button(page, 'مشاهده دفترکل')).toHaveCount(0)
+  await page.getByLabel('مبلغ به تومان').fill('۸۰۰۰۰')
+  await page.getByLabel('شناسه انتقال').fill('ABCD۸۸')
+  await page.getByLabel('دلیل تغییر').fill('واریز دستی')
+  await button(page, 'بررسی شارژ').click()
+  await button(page, 'تایید شارژ').dblclick()
+  await expect(page.getByRole('status')).toContainText('تایید شد')
+  expect(mock.writes).toHaveLength(1)
+  expect(mock.requests.map(req => req.pathname)).toEqual(['/api/session', '/api/credit-info', '/api/credit'])
 })
