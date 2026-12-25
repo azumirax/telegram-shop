@@ -64,8 +64,9 @@ async function save(page: Page) {
   await expect(page.getByRole('status')).toContainText('ذخیره شد')
 }
 async function check(page: Page) {
-  await why(page).fill('بررسی اتصال')
+  await expect(why(page)).toHaveValue('')
   await button(page, 'بررسی اتصال').click()
+  await expect(page.getByRole('dialog')).toContainText('بررسی اتصال پیامک')
   await expect(page.getByRole('dialog')).toContainText('پیامکی ارسال نمی‌شود')
   await button(page, 'تایید آزمون').dblclick()
 }
@@ -94,6 +95,7 @@ test('SMS key is write-only, activation requires template selection and a second
   await check(page)
   await expect(page.getByRole('status')).toContainText('موفق بود')
   await page.getByRole('checkbox').check()
+  await expect(why(page)).toHaveValue('فعال کردن پیامک')
   await save(page)
   await page.locator('summary').click()
   await expect(page.locator('details')).not.toContainText('FAKE__TEST')
