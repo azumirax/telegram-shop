@@ -4,6 +4,18 @@
 	auto_https off
 }
 :8081 {
+	@enamad {
+		host starino.top
+		path /56689577.txt
+		method GET HEAD
+	}
+	handle @enamad {
+		header X-Robots-Tag noindex
+		header Cache-Control no-cache
+		file_server {
+			root /srv
+		}
+	}
 	@home {
 		host starino.top
 		path /

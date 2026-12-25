@@ -43,6 +43,7 @@ def test_additive_schema_and_public_controls(tmp_path: Path) -> None:
         live.storefront(db, tmp_path, refresh=False), base_url="https://starino.top"
     )
     check_homepage_verification(site)
+    check_verification_file(site, tmp_path)
     assert admin.get(url).status_code == 403
     admin.headers["Authorization"] = "Bearer " + credentials["reviewer"]
     assert admin.get(url).status_code == 403
@@ -117,3 +118,18 @@ def check_homepage_verification(site: TestClient) -> None:
     for path in ("/contact", "/login", "/api/catalog"):
         assert tag not in site.get(path).text
         assert site.get(path, headers={"Host": "starino.top:443"}).status_code == 400
+
+
+def check_verification_file(site: TestClient, dist: Path) -> None:
+    filename = "56689577.txt"
+    source = Path(__file__).parents[2] / "deploy" / filename
+    assert (dist / filename).write_bytes(source.read_bytes()) == 0
+    for host in ("starino.top", "starino.top:443"):
+        for method in ("GET", "HEAD"):
+            result = site.request(method, "/" + filename, headers={"Host": host})
+            assert result.status_code == 200 and not result.history
+            assert result.content == b"" and result.headers["content-length"] == "0"
+            assert result.headers["content-type"].startswith("text/plain")
+            assert result.headers["x-robots-tag"] == "noindex"
+    assert site.get("/56689578.txt").status_code == 404
+    assert site.get("/" + filename, headers={"Host": "example.org"}).status_code == 400

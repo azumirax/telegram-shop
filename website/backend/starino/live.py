@@ -22,6 +22,7 @@ from .storage import transaction
 CLOSED = "فعلاً سامانه احراز هویت شماره تلفن فعال نیست."
 BLOCKED = frozenset({"ordering", "login"})
 ADMIN_ORIGIN = "http://127.0.0.1:4195"
+ENAMAD_FILE = "56689577.txt"
 Data = dict[str, Any]
 
 
@@ -56,14 +57,14 @@ def protect(app: FastAPI, origin: str, *, private: bool) -> None:
         host = req.headers.get("host", "")
         authority = origin.split("//", 1)[1]
         # A verifier may explicitly include the default HTTPS port in Host.
-        public_home = (
+        verification_request = (
             not private
-            and route == "/"
+            and route in ("/", "/" + ENAMAD_FILE)
             and method in ("GET", "HEAD")
             and origin == public.BASE.rstrip("/")
             and host.lower() in (authority, authority + ":443")
         )
-        if not public_home and host != authority:
+        if not verification_request and host != authority:
             return Response(status_code=400)
         if (
             not private
@@ -154,6 +155,14 @@ def storefront(
     @app.get("/share.png")
     def share() -> Response:
         return FileResponse(dist / "share.png", media_type="image/png")
+
+    @app.api_route("/" + ENAMAD_FILE, methods=["GET", "HEAD"], include_in_schema=False)
+    def enamad() -> FileResponse:
+        return FileResponse(
+            dist / ENAMAD_FILE,
+            media_type="text/plain",
+            headers={"X-Robots-Tag": "noindex"},
+        )
 
     @app.get("/api/catalog")
     def catalog() -> Data:
