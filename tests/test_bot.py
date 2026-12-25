@@ -952,7 +952,7 @@ def test_replace_unpaid_card(monkeypatch: pytest.MonkeyPatch) -> None:
         statement.return_value = wallet.Statement(0, 0, 0, 0, 250000)
         await c.clicks("replace_card")
         cancel.assert_awaited_once()
-        assert cancel.await_args.args[1] == key
+        assert cancel.await_args_list[0].args[1] == key
         assert c.dialog.page == "amount" and c.dialog.deposit is None
         await c.say("220000")
         assert c.dialog.page == "quote" and c.dialog.deposit not in (None, key)
