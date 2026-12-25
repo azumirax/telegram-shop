@@ -1,0 +1,58 @@
+name: starino-web
+x-common: &common
+  image: starino-web:${RELEASE:?release}
+  read_only: true
+  restart: unless-stopped
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  pids_limit: 64
+  mem_limit: 200m
+  cpus: 0.65
+  tmpfs: ["/tmp:size=16m,mode=1777,noexec,nosuid"]
+  logging:
+    driver: local
+    options: {max-size: "2m", max-file: "3"}
+
+services:
+  storefront:
+    <<: *common
+    build: .
+    networks: [site]
+    volumes: ["${SITE_STATE:?data}/database:/state"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u;u.urlopen(u.Request('http://127.0.0.1:8080/health',headers={'Host':'starino.top'}),timeout=4)"]
+      interval: 20s
+      timeout: 5s
+      start_period: 8s
+      retries: 3
+  console:
+    <<: *common
+    command: ["console"]
+    ports: ["127.0.0.1:4195:8080"]
+    networks: [staff]
+    volumes:
+      - "${SITE_STATE:?data}/database:/state"
+      - "${SITE_STATE:?data}/private:/private"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u;u.urlopen(u.Request('http://127.0.0.1:8080/',headers={'Host':'127.0.0.1:4195'}),timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 8s
+      retries: 3
+  redirect:
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    command: ["caddy","run","--config","/etc/caddy/Caddyfile","--adapter","caddyfile"]
+    ports: ["80:8081"]
+    networks: [redirect]
+    read_only: true
+    restart: unless-stopped
+    mem_limit: 48m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    volumes: ["./redirect.caddy:/etc/caddy/Caddyfile:ro"]
+    tmpfs: ["/data","/config"]
+networks:
+  site:
+    name: starino-web-edge
+  staff: {}
+  redirect: {}

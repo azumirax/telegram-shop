@@ -2,9 +2,11 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { ArrowLeft, ArrowRight, Check, ChevronDown, Gift, Info, UserRound } from '@lucide/vue'
 import Art from './Art.vue'
-import { api, connected, problem, choices, listed, limits } from '../localApi'
+import {
+  connected, problem, choices, listed, limits, begin, savedSelection, saveSelection, copy, path, customPrice,
+} from '../storefront'
 import { fa, labels, parseQuantity, parseRecipient, type Product } from '../catalog'
-import { session } from '../session'
+
 
 const props = defineProps<{ page: Product | 'prices' }>()
 const kind: Product = props.page === 'premium' ? 'premium' : 'stars'
@@ -17,7 +19,7 @@ const popular = connected ? packages.slice(0,6) : [50, 75, 100, 150, 250, 500]
 const initial = stars ? (packages.includes(100) ? 100 : packages[0] ?? minimum) : periods[0] ?? 3
 const busy = ref(false)
 const problemText = ref('')
-const saved = [session.selection, session.draft].find(item => item?.product === kind)
+const saved = savedSelection().find(item => item?.product === kind)
 const amount = ref(String(saved?.amount ?? initial))
 const expanded = ref(false)
 const options = computed(() => stars ? (expanded.value ? packages : popular) : periods)
@@ -34,7 +36,7 @@ watch(quantity, (n,_,cleanup) => {
   let current = true
   const timer = setTimeout(async () => {
     try {
-      const result = await api<{price: number}>('prices',{product:kind,amount:n})
+      const result = await customPrice(kind,n)
       if (current) total.value = result.price
     } catch (e) { if (current) problemText.value = problem(e) }
   },180)
@@ -49,7 +51,7 @@ const custom = ref(stars && !popular.includes(Number(amount.value)))
 const customText = ref(custom.value ? amount.value : '')
 
 watch([amount, name, gift], () => {
-  session.selection = { product: kind, amount: amount.value, recipient: name.value, gift: gift.value }
+  saveSelection({ product: kind, amount: amount.value, recipient: name.value, gift: gift.value })
 })
 
 function setAmount(value: number) {
@@ -82,32 +84,25 @@ async function purchase() {
   }
   const selection = { product: kind, amount: quantity.value, recipient: username, gift: gift.value }
   busy.value = true
-  try {
-    session.draft = connected
-      ? await api<NonNullable<typeof session.draft>>('quotes',selection)
-      : { ...selection, price: total.value, quotedAt: Date.now() }
-  } catch (e) { problemText.value = problem(e); return }
+  try { await begin(selection, total.value) }
+  catch (e) { problemText.value = problem(e) }
   finally { busy.value = false }
-  session.selection = undefined
-  session.checkout = true
-  session.next = ''
-  location.hash = session.loggedIn ? '/summary' : '/login'
 }
 </script>
 
 <template>
   <div class="wrap shop">
     <nav class="back" aria-label="بازگشت">
-      <a href="#/services"><ArrowRight :size="17" />همه خدمات</a>
-      <a v-if="page !== 'prices'" href="#/prices">لیست قیمت‌ها</a>
+      <a :href="path('services')"><ArrowRight :size="17" />همه خدمات</a>
+      <a v-if="page !== 'prices'" :href="path('prices')">لیست قیمت‌ها</a>
     </nav>
     <template v-if="page === 'prices'">
       <h1>قیمت محصولات</h1>
-      <p>مبلغ‌ها به تومان و برای پیش‌نمایش هستند. امکان پرداخت واقعی وجود ندارد.</p>
+      <p>{{ copy.prices }}</p>
       <div class="price-list">
         <section v-for="key in groups" :key="key" class="sheet">
           <h2><Art :kind="key" />{{ labels[key] }}</h2>
-          <p v-if="!choices(key).length">قیمت فعلاً در دسترس نیست.</p>
+          <p v-if="!choices(key).some(n => listed(key,n))">قیمت فعلاً در دسترس نیست.</p>
           <table v-else>
             <thead><tr><th>{{ key === 'stars' ? 'تعداد استارز' : 'دوره اشتراک' }}</th><th>قیمت به تومان</th></tr></thead>
             <tbody>
@@ -117,7 +112,7 @@ async function purchase() {
               </tr>
             </tbody>
           </table>
-          <a class="btn" :href="'#/'+key">خرید {{ labels[key] }} <ArrowLeft :size="18" /></a>
+          <a class="btn" :href="path(key)">خرید {{ labels[key] }} <ArrowLeft :size="18" /></a>
         </section>
       </div>
     </template>
@@ -131,11 +126,12 @@ async function purchase() {
           </div>
         </div>
         <h2 id="select-amount">{{ stars ? 'تعداد استارز' : 'مدت اشتراک' }}</h2>
+        <p v-if="!options.some(n => listed(kind,n))">قیمت فعلاً در دسترس نیست.</p>
         <div role="group" aria-labelledby="select-amount" class="options" :class="{ periods: !stars }">
           <button v-for="n of options" :key="n" type="button" :aria-pressed="!custom && quantity === n" @click="setAmount(n)">
             <Check v-if="!custom && quantity === n" :size="16" />
             <strong>{{ fa(n) }}{{ stars ? '' : ' ماهه' }}</strong>
-            <span>{{ fa(listed(kind,n)!) }} تومان</span>
+            <span>{{ listed(kind,n) ? fa(listed(kind,n)!) + ' تومان' : 'قیمت ناموجود' }}</span>
           </button>
         </div>
         <template v-if="stars">
@@ -156,11 +152,11 @@ async function purchase() {
         </div>
         <label for="recipient">نام کاربری تلگرام {{ gift ? 'گیرنده' : 'شما' }}</label>
         <input id="recipient" v-model="name" ref="recipient" dir="ltr" spellcheck="false" autocapitalize="off" autocomplete="off"
-          :aria-invalid="invalidName" aria-describedby="name-help" placeholder="@sample_user" @input="invalidName=false">
+          :aria-invalid="invalidName" aria-describedby="name-help" :placeholder="copy.placeholder" @input="invalidName=false">
         <small id="name-help" :class="{ error: invalidName }" aria-live="polite">
-          {{ invalidName ? 'با یک حرف انگلیسی شروع کنید و ۵ تا ۳۲ حرف، عدد یا زیرخط بنویسید. آخرین نویسه نباید زیرخط باشد.' : 'فقط قالب نام کاربری بررسی می‌شود. از نام کاربری آزمایشی استفاده کنید.' }}
+          {{ invalidName ? 'با یک حرف انگلیسی شروع کنید و ۵ تا ۳۲ حرف، عدد یا زیرخط بنویسید. آخرین نویسه نباید زیرخط باشد.' : copy.recipient }}
         </small>
-        <button type="button" class="text-link example" @click="name = gift ? 'sample_friend' : 'sample_user'; invalidName=false">استفاده از نام کاربری نمونه</button>
+        <button v-if="copy.suggestion" type="button" class="text-link example" @click="name = gift ? copy.suggestion.gift : copy.suggestion.mine; invalidName=false">{{ copy.suggestion.label }}</button>
       </div>
       <aside class="sheet overview">
         <h2>انتخاب شما</h2>
@@ -175,8 +171,8 @@ async function purchase() {
         <div class="sum" aria-live="polite">مبلغ نهایی <strong>{{ total ? fa(total) + ' تومان' : '—' }}</strong></div>
         <p role="alert" v-if="problemText" class="error">{{ problemText }}</p>
         <button class="btn" type="submit" :disabled="busy || (connected && !total)">{{ stars ? 'خرید استارز' : 'خرید پرمیوم' }} <ArrowLeft :size="19" /></button>
-        <p class="notice"><Info :size="17" />قیمت نمونه است. این خرید آزمایشی است و پرداخت واقعی ندارد.</p>
-        <a class="text-link" href="#/guide">راهنمای خرید</a>
+        <p class="notice"><Info :size="17" />{{ copy.notice }}</p>
+        <a class="text-link" :href="path('guide')">راهنمای خرید</a>
       </aside>
     </form>
   </div>

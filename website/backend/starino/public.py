@@ -1,4 +1,4 @@
-"""رندر محتوای عمومی برای بازبینی، با منع نمایه‌سازی در نسخهٔ خصوصی."""
+"""رندر صفحات مستقل با جداسازی حالت عمومی و بازبینی خصوصی."""
 
 import json
 import re
@@ -31,7 +31,9 @@ ROUTES = {
 }
 
 
-def render(template: str, slug: str, page: dict[str, Any]) -> str:
+def render(
+    template: str, slug: str, page: dict[str, Any], *, live: bool = False
+) -> str:
     title = page["title"] + " | استارینو"
     intro = page["intro"]
     url = BASE + slug
@@ -70,27 +72,47 @@ def render(template: str, slug: str, page: dict[str, Any]) -> str:
     article = "".join(
         f"<h2>{escape(h)}</h2><p>{escape(p)}</p>" for h, p in page.get("sections", [])
     )
+    notice = (
+        "فعلاً ثبت سفارش و پرداخت فعال نیست."
+        if live
+        else "پیش‌نمایش خصوصی است. سفارش و پرداخت واقعی غیرفعال است."
+    )
     fallback = f"""<noscript><main class="wrap"><nav>{links}</nav><h1>{escape(title)}</h1>
-    <p>{escape(intro)}</p><p>پیش‌نمایش خصوصی است. سفارش و پرداخت واقعی غیرفعال است.</p>
+    <p>{escape(intro)}</p><p>{notice}</p>
     {article}</main></noscript>"""
     doc = re.sub(
         r'<title>[^<]*</title>|<meta name="description" [^>]+>', "", template, count=2
     )
     doc = re.sub(r"<noscript>.*?</noscript>", lambda _: fallback, doc, count=1)
+    if live:
+        head = head.replace(
+            '<meta name="starino-private" content="local">',
+            '<meta property="og:image" content="https://starino.top/share.png">',
+        )
+        if slug == "login":
+            head += '<meta name="robots" content="noindex,nofollow">'
+        return doc.replace('<meta charset="UTF-8">', '<meta charset="UTF-8">' + head, 1)
     return doc.replace(
         '<meta charset="UTF-8">', '<meta charset="UTF-8">' + head, 1
     ).replace("default-src 'none';", "default-src 'none'; connect-src 'self';", 1)
 
 
-def router(path: Path, html: Path) -> APIRouter:
+def router(path: Path, html: Path, *, live: bool = False) -> APIRouter:
     api = APIRouter()
     pages = json.loads(html.with_name("pages.json").read_text())
-    if set(pages) != ROUTES:
+    allowed = ROUTES | {"login"} if live else ROUTES
+    if set(pages) != allowed:
         raise RuntimeError("مسیرهای عمومی را با خروجی ساخت تطبیق دهید.")
     template = html.read_text()
 
     @api.get("/robots.txt")
     def robots() -> PlainTextResponse:
+        if live:
+            return PlainTextResponse(
+                "User-agent: *\nAllow: /\nDisallow: /api/\nSitemap: "
+                + BASE
+                + "sitemap.xml\n"
+            )
         return PlainTextResponse("User-agent: *\nDisallow: /\n")
 
     @api.get("/sitemap.xml")
@@ -105,14 +127,14 @@ def router(path: Path, html: Path) -> APIRouter:
 
     @api.get("/")
     def home() -> HTMLResponse:
-        return HTMLResponse(render(template, "", pages[""]))
+        return HTMLResponse(render(template, "", pages[""], live=live))
 
     @api.get("/{slug}")
     def direct(slug: str) -> HTMLResponse:
-        if slug not in ROUTES:
+        if slug not in allowed:
             raise Problem(404, "page", "صفحه پیدا نشد.")
         with transaction(path, write=False) as db:
             page = content(db).get(slug, {}).get("article", pages[slug])
-        return HTMLResponse(render(template, slug, page))
+        return HTMLResponse(render(template, slug, page, live=live))
 
     return api

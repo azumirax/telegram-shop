@@ -73,6 +73,9 @@ def router(
     credentials: dict[str, str],
     clock: Callable[[], int],
     connection: Callable[..., Any],
+    *,
+    defaults: Data | None = None,
+    locked: frozenset[str] = frozenset(),
 ) -> APIRouter:
     if (
         set(credentials) - {"owner", "reviewer"}
@@ -102,6 +105,10 @@ def router(
     Owner = Annotated[str, Depends(owner)]
     Staff = Annotated[str, Depends(actor)]
 
+    @api.get("/me")
+    def me(role: Staff) -> Data:
+        return {"role": role}
+
     @api.get("/pricing")
     def settings(role: Owner, db: DB) -> Data:
         return {"settings": pricing.settings(db), "history": pricing.history(db)}
@@ -124,7 +131,7 @@ def router(
     @api.get("/content")
     def pages(role: Owner, db: DB) -> Data:
         return {
-            "pages": content(db),
+            "pages": (defaults or {}) | content(db),
             "history": [
                 dict(r)
                 for r in db.execute(
@@ -161,7 +168,7 @@ def router(
         db.execute(
             "INSERT OR REPLACE INTO site_copy VALUES(?,?,?)", (slug, data, version + 1)
         )
-        return content(db)
+        return (defaults or {}) | content(db)
 
     @api.get("/orders")
     def queue(db: DB, stage: str = "", query: str = "") -> list[Data]:
@@ -202,7 +209,12 @@ def router(
     def services(role: Owner, db: DB) -> Data:
         return {
             "services": {
-                service: controls.current(db, service) for service in controls.SERVICES
+                service: {
+                    **controls.current(db, service),
+                    "locked": service in locked,
+                    **({"enabled": False} if service in locked else {}),
+                }
+                for service in controls.SERVICES
             },
             "history": [
                 dict(r)
@@ -214,6 +226,8 @@ def router(
 
     @api.put("/controls/{target}")
     def service(target: str, role: Owner, db: DB, form: Control) -> Data:
+        if target in locked and form.enabled:
+            raise Problem(409, "locked", "پیش‌نیازهای فعال‌سازی این سرویس تکمیل نشده‌اند.")
         return controls.change(db, target, actor=role, now=clock(), **form.model_dump())
 
     @api.get("/customers")

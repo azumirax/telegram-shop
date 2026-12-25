@@ -1,0 +1,18 @@
+
+# BEGIN STARINO WEB
+https://starino.top {
+	tls {
+		issuer acme {
+			disable_http_challenge
+		}
+	}
+	encode gzip
+	header Strict-Transport-Security "max-age=86400"
+	request_body {
+		max_size 32768
+	}
+	@blocked path /health /api/manage /api/manage/*
+	respond @blocked 404
+	reverse_proxy storefront:8080
+}
+# END STARINO WEB

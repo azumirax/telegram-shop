@@ -1,0 +1,710 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <meta name="referrer" content="no-referrer">
+  <title>مدیریت سایت استارینو</title>
+  <style>
+    @font-face {font-family:Panel;src:url(/font.woff2) format('woff2');font-weight:100 900;font-display:swap}
+    :root {
+      --deep:#084c46;--brand:#075e56;--ink:#1c302e;--muted:#526b65;--line:#dfe7e4;
+      --mint:#e2f4ed;--pale:#f2faf7;--warn:#96401d;--peach:#fff0e6;
+      background:#f6f8f7;color:var(--ink);font:450 15px/1.7 Panel,Tahoma,sans-serif;
+    }
+    * {box-sizing:border-box;min-width:0}
+    [hidden],:empty:is(.notice,.optional) {display:none!important}
+    body,h1,h2,h3,p,dl,dd {margin:0}
+    body {overflow-wrap:anywhere}
+    h1 {font-size:29px;font-weight:810;line-height:1.55}
+    h2 {font-size:18px;font-weight:780}
+    h3,label,summary {font-size:15px;font-weight:690}
+    p,small,dt,.muted {color:var(--muted)}
+    small {font-size:13px;font-weight:500;display:block}
+    p {line-height:1.85}
+    button,input,select,textarea {font:inherit;color:inherit;outline-offset:3px;outline-color:var(--brand)}
+    button,select,summary {cursor:pointer}
+    button,input,select,textarea {border:1px solid #cad8d4;border-radius:10px;min-height:44px;background:white;padding:8px 13px}
+    input,textarea,select {display:block;width:100%;margin-top:5px;font-weight:450}
+    input:focus,textarea:focus,select:focus {border-color:var(--brand);box-shadow:0 0 0 3px #028c751a}
+    textarea {resize:vertical;min-height:82px}
+    button {display:inline-flex;align-items:center;justify-content:center;gap:8px;color:var(--brand);font-weight:670}
+    button:hover {background:var(--pale)}
+    .primary {background:var(--brand);border-color:transparent;color:white;padding-inline:20px}
+    .primary:hover {background:var(--deep)}
+    button:disabled,input:disabled,select:disabled {background:#e3e9e8;border-color:transparent;color:#536964;cursor:not-allowed}
+    svg {width:21px;height:21px;flex-shrink:0}
+    .panel,dialog {background:white;border:1px solid var(--line);border-radius:18px;padding:22px;box-shadow:0 5px 16px #2d433d04}
+    .stack {display:grid;gap:16px;align-content:start}
+    .row,.split {display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+    .split {justify-content:space-between}
+    .grid,.stats {display:grid;gap:16px;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}
+    .stats {grid-template-columns:repeat(3,minmax(0,1fr))}
+    .stats .panel {padding:15px 20px}
+    .stats strong {font-weight:770;font-size:23px}
+    .span {grid-column:1/-1}
+    .tag {display:inline-block;background:var(--mint);color:var(--brand);padding:4px 11px;font-size:13px;font-weight:650;border-radius:20px}
+    .notice {background:var(--mint);color:var(--brand);padding:12px 16px;border-radius:12px}
+    .warning {color:var(--warn);background:var(--peach)}
+    #notice {position:sticky;top:8px;z-index:5;box-shadow:0 1px 5px #204a4215}
+    #entry {min-height:100dvh;display:grid;place-items:center;padding:24px}
+    .login {width:min(920px,100%);display:grid;grid-template-columns:1.18fr 1fr;border-radius:26px;overflow:hidden;padding:0;box-shadow:0 20px 64px #0b37300b}
+    #signin {padding:clamp(28px,5vw,64px);gap:22px}
+    #signin input,#signin button {min-height:52px;font-size:16px}
+    .art {position:relative;display:grid;place-items:center;background:radial-gradient(circle,#15756b,var(--deep));overflow:hidden}
+    .art:before,.art:after,.lock {content:"";position:absolute;width:74%;aspect-ratio:1;border:1px solid #fff3;border-radius:50%}
+    .art:after {width:105%}
+    .lock {display:grid;place-items:center;width:45%;background:#ffffff0b}
+    .lock svg {width:48%;height:48%;color:var(--mint)}
+    .logo {width:50px;height:50px;flex-shrink:0;background:white url(data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+CiAgPGxpbmVhckdyYWRpZW50IGlkPSJhIiB4MT0iMCIgeTE9IjAiIHgyPSIuOCIgeTI9IjEiPgogICAgPHN0b3Agc3RvcC1jb2xvcj0iIzk2ODBmZiIvPjxzdG9wIG9mZnNldD0iLjU1IiBzdG9wLWNvbG9yPSIjNjk0OGYzIi8+PHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjNGQyYWM5Ii8+CiAgPC9saW5lYXJHcmFkaWVudD4KICA8cGF0aCBmaWxsPSJ1cmwoI2EpIiBkPSJNMjQuNiA3LjFRMjgtMSAzMy4zIDYuMUw0Mi44IDE4bDE0LjguOHE4IC41IDIuOSA3LjNMNTAuMiAzOS4zbDIuNSAxNS4xcTEuMyA4LjQtNiA0LjlMMzIgNTIuNGwtMTQuMSA3cS03LjQgMy41LTYuMS00LjZsMi40LTE0LjVMMy42IDMwUS0yLjUgMjQuMSA2IDIybDE0LTMuNFoiLz4KICA8cGF0aCBmaWxsPSJ3aGl0ZSIgZD0iTTE1LjQgMzkuNlEzMiAyNyA0OS4zIDI0LjJxMi43LS40LjkgMS43TDM0IDQ0LjZxLTEuMiAxLjUtMi44LjJsLTQuNy00LjIgMTMuNi0xMFEyOCAzNiAxOC4xIDQ3LjhMMTEuNiA1NVoiLz4KPC9zdmc+Cg==) center/76% no-repeat;border-radius:15px;border:1px solid var(--line)}
+    .brand {display:flex;align-items:center;gap:12px}
+    #workspace {display:grid;grid-template-columns:244px minmax(0,1fr)}
+    aside {background:var(--deep);color:white;display:flex;flex-direction:column;position:sticky;top:0;height:100dvh;padding:0 19px;overflow:auto}
+    aside small {color:#d4eae4}
+    aside .brand {border-bottom:1px solid #ffffff25;padding:26px 0}
+    aside button {color:white;background:transparent;border:0;outline-color:white}
+    aside button:hover {background:#fff1}
+    nav {margin:24px 0;display:grid;gap:7px}
+    nav button {min-height:49px;justify-content:start;gap:12px;font-weight:550}
+    nav button[aria-current] {background:#ddf5eb;color:var(--deep);font-weight:740}
+    .profile {margin-top:auto;border-top:1px solid #ffffff25;padding:18px 0}
+    #top {background:white;border-bottom:1px solid var(--line);padding:12px 4%;font-size:13px}
+    main {width:min(100%,1340px);padding:30px 4% 48px;margin:auto}
+    .search {display:flex;align-items:end;gap:12px;flex-wrap:wrap}
+    .search label {flex:1;min-width:148px}
+    .order {display:grid;grid-template-columns:1.4fr 1fr .9fr .9fr auto;align-items:center;gap:16px}
+    .item {padding:15px 0;border-top:1px solid var(--line)}
+    .item:last-child {padding-bottom:0}
+    .facts {display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:16px}
+    dt {font-size:13px}
+    dd {font-weight:680}
+    .events {list-style:none;padding:0;margin:0}
+    .events li {padding:13px 0;border-bottom:1px solid var(--line)}
+    .events li:last-child {border:0}
+    .events p,details p {white-space:pre-wrap}
+    .viewer {overflow:auto;max-height:70dvh;border-radius:10px;border:1px solid var(--line)}
+    .viewer img {display:block;max-width:100%;margin:auto;cursor:zoom-in}
+    .viewer.zoom img {max-width:none;cursor:zoom-out}
+    .editor {padding:16px;background:var(--pale);border-radius:12px;gap:10px}
+    dialog {width:min(455px,100% - 32px);color:var(--ink)}
+    dialog::backdrop {background:#0b2e2b70}
+    #confirm-text {white-space:pre-wrap}
+    @media(max-width:1100px) {
+      #workspace {grid-template-columns:210px minmax(0,1fr)}
+      .order {grid-template-columns:1fr 1fr auto;gap:10px}
+    }
+    @media(max-width:970px) {
+      #workspace {display:block}
+      aside {flex-direction:row;align-items:center;justify-content:space-between;padding:10px 16px;height:auto;position:static}
+      aside .brand,.profile {margin:0;padding:0;border:0;gap:7px}
+      .brand small,.profile small,#top {display:none}
+      aside .logo {width:38px;height:38px;border-radius:12px}
+      nav {position:fixed;inset:auto 0 0;display:flex;justify-content:space-around;z-index:10;background:white;border-top:1px solid var(--line);
+        margin:0;padding:7px 6px max(8px,env(safe-area-inset-bottom));gap:3px}
+      nav button {flex:1;flex-direction:column;padding:5px 0;gap:2px;color:var(--muted);font-size:13px;outline-color:var(--brand)}
+      main {padding:20px 17px calc(92px + env(safe-area-inset-bottom))}
+      html {scroll-padding:70px 0 100px}
+    }
+    @media(max-width:760px) {
+      body,label,h3,summary {font-size:14px}
+      h1 {font-size:23px}
+      h2 {font-size:16px}
+      small,.tag {font-size:12px}
+      .login,.grid {display:grid;grid-template-columns:minmax(0,1fr)}
+      .art {display:none}
+      .login {max-width:470px}
+      #entry {padding:16px}
+      .panel {padding:16px;border-radius:15px}
+      .panel.login {padding:0}
+      .stats {gap:7px}
+      .stats .panel {padding:11px}
+      .stats strong {font-size:18px}
+      .stats small {font-size:11px}
+      .order {grid-template-columns:repeat(2,minmax(0,1fr))}
+      .order button,.search button {grid-column:1/-1;width:100%}
+      .order bdi {font-size:12px}
+      input,textarea,select {font-size:16px}
+      .facts {grid-template-columns:repeat(2,minmax(0,1fr))}
+    }
+    @media(max-width:375px) {
+      main,aside {padding-inline:10px}
+      .profile strong {font-size:12px}
+      .stats .panel {padding:8px}
+      nav button {font-size:11px}
+      .row button {flex:auto}
+      #signin {padding:20px}
+    }
+  </style>
+</head>
+<body>
+  <div id="entry">
+    <div class="login panel">
+      <form class="stack" id="signin" autocomplete="off">
+        <div class="brand"><span class="logo"></span><h2>مدیریت سایت استارینو</h2></div>
+        <div><h1>ورود به پنل</h1><p>برای ورود از کلید خصوصی نقش خود استفاده کنید.</p></div>
+        <label>کلید دسترسی<input type="password" id="token" autocomplete="off" spellcheck="false" autocapitalize="off" dir="ltr" required></label>
+        <div id="login-error" class="notice warning" role="alert"></div>
+        <button type="submit" class="primary">ورود به پنل</button>
+        <small>کلید فقط در حافظهٔ این صفحه می‌ماند. پس از خروج، نوسازی صفحه یا ۱۵ دقیقه بی‌کاری، دوباره وارد شوید.</small>
+      </form>
+      <div class="art" aria-hidden="true"><div class="lock">
+        <svg viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M32 5 54 14v16q0 17-22 29Q10 47 10 30V14Z"/><path d="m22 31 7 7 14-14"/>
+        </svg>
+      </div></div>
+    </div>
+  </div>
+  <div id="workspace" hidden>
+    <aside>
+      <div class="brand"><span class="logo"></span><div><h2>استارینو</h2><small>مدیریت سایت</small></div></div>
+      <nav aria-label="مدیریت سایت"></nav>
+      <div class="profile split"><div><small>نقش شما</small><strong id="role"></strong></div><button id="logout">خروج</button></div>
+    </aside>
+    <div>
+      <div id="top" class="split"><span class="muted">پنل خصوصی فروشگاه وب</span><span class="tag">ساعت تهران</span></div>
+      <main class="stack">
+        <div class="split"><h1 id="page-title" tabindex="-1"></h1><button id="refresh">تازه‌سازی</button></div>
+        <div id="notice" role="status" class="notice"></div>
+        <div id="page" class="stack"></div>
+      </main>
+    </div>
+  </div>
+  <dialog aria-labelledby="confirm-title">
+    <form method="dialog" class="stack">
+      <h2 id="confirm-title">تأیید تغییر</h2><p id="confirm-text"></p>
+      <div class="row"><button value="cancel" autofocus>انصراف</button><button value="yes" class="primary">تأیید نهایی</button></div>
+    </form>
+  </dialog>
+  <script type="module">
+    const $ = selector => document.querySelector(selector)
+    const page = $('#page')
+    const title = $('#page-title')
+    const panel = $('#workspace')
+    const entry = $('#entry')
+    const dialog = $('dialog')
+    const tabs = {
+      orders:['سفارش‌ها','صف سفارش‌ها','M6 4h12v17l-3-2-3 2-3-2-3 2ZM9 9h6M9 13h4'],
+      customers:['کاربران','کاربران سایت','M8 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM1 21a7 6 0 0 1 14 0M16 5a4 4 0 0 1 0 7M17 15q5 1 5 6'],
+      pricing:['قیمت‌ها','قیمت‌گذاری','M3 3h8l10 10-8 8L3 11ZM7 7h.1M7 8h.1'],
+      content:['متن‌ها','محتوای سایت','M5 3h10l4 4v14H5ZM14 3v6h5M9 13h6M9 17h4'],
+      controls:['دسترسی','سرویس‌ها و مجوزها','M4 6h7M15 6h5M4 12h3M11 12h9M4 18h10M18 18h2M11 4h4v4h-4ZM7 10h4v4H7ZM14 16h4v4h-4Z'],
+    }
+    const roles = {owner:'مالک',reviewer:'بررسی‌کننده',system:'سامانه'}
+    const products = {stars:'استارز',premium:'پرمیوم'}
+    const stages = {unpaid:'در انتظار پرداخت',upload:'در انتظار رسید',review:'در انتظار بررسی',fix:'نیازمند اصلاح',mismatch:'مغایرت',rejected:'رد شده',paid:'پرداخت تأیید شد',fulfilling:'در حال انجام',complete:'تکمیل شده',cancelled:'لغو شده',refunded:'استرداد'}
+    const labels = {login:'ورود و ثبت‌نام',ordering:'ثبت سفارش',reviewer:'دسترسی بررسی‌کننده'}
+    const fa = value => new Intl.NumberFormat('fa-IR').format(value)
+    const date = value => value ? new Date(value*1000).toLocaleString('fa-IR',{dateStyle:'short',timeStyle:'short',timeZone:'Asia/Tehran'}) : 'ثبت نشده'
+    const money = value => fa(value)+' تومان'
+    const id = encodeURIComponent
+    const digits = value => value.trim().replace(/[۰-۹٠-٩]/g,d=>d.charCodeAt(0)%16).replace(/٫/g,'.')
+    const who = value => roles[value] || value
+    const feedback = (message='',warning=false) => {
+      const area = entry.hidden ? $('#notice') : $('#login-error')
+      area.textContent = message
+      area.classList.toggle('warning',warning)
+    }
+    // هیچ محتوای دریافتی به‌عنوان HTML اجرا نمی‌شود.
+    function el(name,attrs={},...children) {
+      const node = document.createElement(name)
+      for (const [k,v] of Object.entries(attrs)) {
+        if (typeof v==='function') node.addEventListener(k,v)
+        else if (v !== undefined && v !== null && v !== false) node.setAttribute(k,v)
+      }
+      node.append(...children.flat().filter(x=>x!=null))
+      return node
+    }
+    const txt = (tag,text) => el(tag,{},text)
+    const code = text => el('bdi',{dir:'ltr'},text)
+    const stack = (...items) => el('div',{class:'stack'},...items)
+    const card = (...items) => el('section',{class:'panel stack'},...items)
+    const split = (...items) => el('div',{class:'split'},...items)
+    const grid = (...items) => el('div',{class:'grid'},...items)
+    const line = (...items) => el('div',{class:'row'},...items)
+    const hint = text => txt('small',text)
+    const tag = (text,warn=false) => el('span',{class:warn?'tag warning':'tag'},text)
+    const badge = stage => tag(stages[stage],['fix','mismatch','rejected'].includes(stage))
+    const button = (text,click,attrs={}) => el('button',{type:'button',click,...attrs},text)
+    const save = (text,disabled=false) => el('button',{type:'submit',class:'primary',disabled},text)
+    const label = (name,field) => el('label',{},name,field)
+    const input = (name,value='',attrs={}) => el('input',{name,value,required:true,...attrs})
+    const area = (name,value='',attrs={}) => el('textarea',{name,required:true,maxlength:300,...attrs},value)
+    const options = (name,items,value,attrs={}) => el('select',{name,...attrs},Object.entries(items).map(([v,text])=>el('option',{value:v,selected:String(value)===v},text)))
+    const facts = list => el('dl',{class:'facts'},list.map(([k,v])=>el('div',{},txt('dt',k),txt('dd',v))))
+    const stats = items => el('div',{class:'stats'},items.map(([k,v])=>el('div',{class:'panel'},hint(k),txt('strong',fa(v)))))
+    const timeline = records => records.length ? el('ol',{class:'events'},records.map(r=>el('li',{},r))) : hint('هنوز رویدادی ثبت نشده است.')
+    const log = items => el('details',{},txt('summary','سابقهٔ تغییرات'),timeline(items))
+    const form = (action,...fields) => el('form',{class:'stack',autocomplete:'off',submit(event){
+      event.preventDefault()
+      const current = event.currentTarget
+      run(()=>action(Object.fromEntries(new FormData(current)),current))
+    }},...fields)
+    const confirmChange = message => new Promise(resolve=>{
+      $('#confirm-text').textContent=message
+      dialog.returnValue='cancel'
+      dialog.addEventListener('close',()=>resolve(dialog.returnValue==='yes'),{once:true})
+      dialog.showModal()
+    })
+    class Notice extends Error {}
+    function integer(value) {
+      const normalized=digits(value)
+      if(!/^\d+$/.test(normalized)||!Number.isSafeInteger(Number(normalized))) throw new Notice('عدد صحیح معتبر وارد کنید.')
+      return Number(normalized)
+    }
+    let token='',role='',active='orders',loading=false,idle,session=new AbortController(),imageURL=''
+    function clearImage(){
+      if(imageURL) URL.revokeObjectURL(imageURL)
+      imageURL=''
+    }
+    function logout(message=''){
+      session.abort()
+      session=new AbortController()
+      clearTimeout(idle)
+      clearImage()
+      dialog.close('cancel')
+      $('#confirm-text').textContent=''
+      $('#token').value=token=role=''
+      $('#role').textContent=$('#notice').textContent=title.textContent=''
+      page.replaceChildren()
+      $('nav').replaceChildren()
+      panel.hidden=true
+      entry.hidden=false
+      resetFilters()
+      feedback(message,Boolean(message))
+      $('#token').focus()
+    }
+    function awake(){
+      if(!token) return
+      clearTimeout(idle)
+      idle=setTimeout(()=>logout('برای ادامه دوباره وارد شوید.'),15*60*1000)
+    }
+    for (const event of ['pointerdown','keydown','scroll']) document.addEventListener(event,awake,{passive:true})
+    window.addEventListener('pagehide',()=>logout())
+    $('#logout').addEventListener('click',()=>logout())
+    async function api(path,method='GET',body,binary=false) {
+      const headers = {Authorization:'Bearer '+token,'X-Starino':'1'}
+      if(body) headers['Content-Type']='application/json'
+      const signal=AbortSignal.any([session.signal,AbortSignal.timeout(20000)])
+      const destination=new URL('/api/manage/'+path,location.origin)
+      if(!destination.pathname.startsWith('/api/manage/')) throw new Notice('مسیر درخواست معتبر نیست.')
+      const response=await fetch(destination,{method,headers,body:JSON.stringify(body),cache:'no-store',
+        mode:'same-origin',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',signal})
+      if(!response.ok){
+        const result=await response.json().catch(()=>({}))
+        if([401,403].includes(response.status)){
+          logout('کلید معتبر نیست یا دسترسی این نقش غیرفعال است.')
+          throw new DOMException('','AbortError')
+        }
+        const error=new Notice(result.message || 'درخواست ثبت نشد. اطلاعات را بررسی کنید.')
+        error.code=result.error
+        throw error
+      }
+      const result = binary ? await response.blob() : await response.json()
+      signal.throwIfAborted()
+      return result
+    }
+    async function run(task){
+      if(loading) return
+      loading=true
+      feedback()
+      panel.setAttribute('aria-busy','true')
+      $('#signin button').disabled=true
+      try { await task() }
+      catch(error){
+        if(error.name!=='AbortError'){
+          if(!role) token=''
+          feedback(error instanceof Notice ? error.message : 'ارتباط کامل نشد. پیش از تلاش دوباره وضعیت را تازه کنید.',true)
+        }
+      } finally {
+        loading=false
+        panel.removeAttribute('aria-busy')
+        $('#signin button').disabled=false
+      }
+    }
+    function icon(path){
+      const ns='http://www.w3.org/2000/svg'
+      const svg=document.createElementNS(ns,'svg'),d=document.createElementNS(ns,'path')
+      svg.setAttribute('viewBox','0 0 24 24')
+      svg.setAttribute('aria-hidden','true')
+      for(const [key,value] of Object.entries({d:path,stroke:'currentColor','stroke-width':'1.8','stroke-linecap':'round','stroke-linejoin':'round',fill:'none'})) d.setAttribute(key,value)
+      svg.append(d)
+      return svg
+    }
+    $('#signin').addEventListener('submit',event=>{
+      event.preventDefault()
+      run(async()=>{
+        token=$('#token').value.trim()
+        $('#token').value=''
+        if(!/^[!-~]{32,}$/.test(token)) throw new Notice('کلید دسترسی معتبر نیست.')
+        const me=await api('me')
+        if(!['owner','reviewer'].includes(me.role)) throw new Notice('نقش معتبر نیست.')
+        role=me.role
+        awake()
+        $('#role').textContent=roles[role]
+        $('nav').replaceChildren(...Object.entries(tabs).filter(([key])=>role==='owner'||key==='orders').map(([key,[name,,path]])=>{
+          const item=button(name,()=>run(()=>navigate(key)),{id:'nav-'+key})
+          item.prepend(icon(path))
+          return item
+        }))
+        entry.hidden=true
+        panel.hidden=false
+        await navigate('orders')
+      })
+    })
+    $('#refresh').addEventListener('click',()=>run(()=>navigate(active)))
+    async function navigate(key){
+      clearImage()
+      active=key
+      for(const item of $('nav').children){
+        if(item.id==='nav-'+active) item.setAttribute('aria-current','page')
+        else item.removeAttribute('aria-current')
+      }
+      title.textContent=tabs[key][1]
+      page.replaceChildren(hint('در حال دریافت اطلاعات…'))
+      title.focus({preventScroll:true})
+      window.scrollTo(0,0)
+      const draw={orders:showOrders,customers:showCustomers,pricing:showPricing,content:showContent,controls:showControls}
+      try { await draw[key]() }
+      catch(error){ page.replaceChildren(hint('برای دریافت دوباره، تازه‌سازی را بزنید.')); throw error }
+    }
+
+    // انتخاب‌ها فقط تا پایان همین نشست زنده‌اند.
+    let filter,customerQuery,product,amount,slug
+    function resetFilters(){
+      filter={stage:'',query:'',order:''}
+      customerQuery=''
+      product='stars'
+      amount=''
+      slug='about'
+    }
+    resetFilters()
+    function pager(items,draw){
+      const size=12,count=Math.ceil(items.length/size)
+      const list=stack()
+      function render(index){
+        if(!count){ list.replaceChildren(hint('نتیجه‌ای پیدا نشد.')); return }
+        const start=index*size
+        list.replaceChildren(...items.slice(start,start+size).map(draw))
+        if(count>1) list.append(split(
+          button('قبلی',()=>render(index-1),{disabled:index===0}),
+          hint('صفحهٔ '+fa(index+1)+' از '+fa(count)),
+          button('بعدی',()=>render(index+1),{disabled:index===count-1})))
+        if(list.isConnected) list.scrollIntoView({block:'start'})
+      }
+      render(0)
+      return list
+    }
+    const orderName = o=>fa(o.amount)+(o.product==='premium'?' ماه پرمیوم':' استارز')
+    function orderRow(o){
+      return el('div',{class:'order item'},
+        el('div',{},code(o.id),hint(date(o.created))),
+        el('div',{},txt('strong',orderName(o)),hint(code('@'+o.recipient))),
+        txt('strong',money(o.price)),txt('div',badge(o.stage)),
+        button('مشاهده',()=>run(()=>showOrder(o)),{'aria-label':'مشاهده '+o.id}))
+    }
+    async function showOrders(){
+      const orders=await api('orders')
+      if(filter.order){
+        const selected=orders.find(o=>o.id===filter.order)
+        if(selected) return showOrder(selected)
+        filter.order=''
+      }
+      const result=stack()
+      function search(){
+        const q=filter.query.toLowerCase().replace(/^@/,'')
+        const rows=orders.filter(o=>(!filter.stage||o.stage===filter.stage) &&
+          [o.id,o.recipient,o.user_id].some(value=>value.toLowerCase().includes(q)))
+        result.replaceChildren(txt('h2','سفارش‌ها ('+fa(rows.length)+')'),pager(rows,orderRow))
+      }
+      const filters=form(data=>{filter={...filter,stage:data.stage,query:data.query.trim()};search()},
+        label('جست‌وجو',input('query',filter.query,{placeholder:'کد، کاربر یا گیرنده',required:false})),
+        label('وضعیت',options('stage',{'':'همهٔ وضعیت‌ها',...stages},filter.stage)),
+        save('اعمال فیلتر'))
+      filters.className='search'
+      const pending=orders.filter(o=>o.stage==='review').length
+      const mismatch=orders.filter(o=>o.stage==='mismatch').length
+      search()
+      page.replaceChildren(stats([['کل سفارش‌ها',orders.length],['در انتظار بررسی',pending],['مغایرت',mismatch]]),card(filters,result))
+    }
+    async function showOrder(order){
+      const endpoint='orders/'+id(order.id)
+      const history=await api(endpoint)
+      filter.order=order.id
+      clearImage()
+      title.textContent='جزئیات سفارش'
+      const back=button('بازگشت به صف',()=>run(()=>{filter.order=''; return navigate('orders')}))
+      const owner=role==='owner' ? button('پروندهٔ کاربر',()=>run(()=>{customerQuery=order.user_id;return navigate('customers')})) : hint(code(order.user_id))
+      const summary=card(split(txt('h2',code(order.id)),badge(order.stage)),
+        facts([['محصول',orderName(order)],['مبلغ',money(order.price)],['گیرنده',code('@'+order.recipient)],['نوع سفارش',order.gift?'هدیه':'شخصی'],['زمان ثبت',date(order.created)],['کاربر',code(order.user_id)]]))
+      const decision=decisionForm(order,endpoint)
+      const receipt=card(txt('h2','تصویر رسید'))
+      if(order.receipts){
+        const versions=Array.from({length:order.receipts},(_,i)=>order.receipts-i)
+        const revision=options('revision',Object.fromEntries(versions.map(v=>[v,'نسخهٔ '+fa(v)])),order.receipts)
+        const image=el('div',{class:'optional'})
+        revision.addEventListener('change',()=>{
+          clearImage()
+          image.replaceChildren()
+          const older=Number(revision.value)!==order.receipts
+          if(decision) decision.querySelector('button[type=submit]').disabled=older
+          feedback(older?'برای ثبت تصمیم، آخرین نسخهٔ رسید را انتخاب کنید.':'',older)
+        })
+        const view=form(async data=>{
+          const file=await api(endpoint+'/receipt?revision='+id(data.revision),'GET',undefined,true)
+          if(revision.value!==data.revision) return
+          if(file.type!=='image/jpeg') throw new Notice('تصویر معتبر نیست.')
+          clearImage()
+          imageURL=URL.createObjectURL(file)
+          const viewer=el('div',{class:'viewer'},el('img',{src:imageURL,alt:'تصویر رسید نسخهٔ '+fa(data.revision)}))
+          const zoom=()=>viewer.classList.toggle('zoom')
+          viewer.addEventListener('click',zoom)
+          image.replaceChildren(stack(viewer,button('تغییر بزرگ‌نمایی',zoom)))
+        },label('نسخهٔ رسید',revision),save('نمایش رسید'))
+        receipt.append(view,image,hint('مشاهدهٔ هر نسخه در سابقه ثبت می‌شود. دریافت تصویر به‌تنهایی تأیید پرداخت نیست.'))
+      } else receipt.append(hint('رسیدی ثبت نشده است.'))
+      const note=form(async data=>{
+        await api(endpoint+'/notes','POST',{text:data.text.trim()})
+        await showOrder(order)
+        feedback('یادداشت داخلی ثبت شد.')
+      },label('یادداشت داخلی',area('text','',{placeholder:'فقط برای مدیران، بدون اطلاعات خصوصی'})),save('ثبت یادداشت'))
+      const historyPanel=card(txt('h2','گردش سفارش'),timeline(history.reverse().map(event=>{
+        const action=event.action==='note'?'یادداشت داخلی':event.action==='view'?'مشاهدهٔ رسید':stages[event.stage]
+        const details=[who(event.actor),date(event.created)]
+        if(event.revision) details.push('رسید '+fa(event.revision))
+        if(event.amount) details.push(money(event.amount))
+        return stack(split(txt('strong',action),hint(details.join(' • '))),
+          event.reason?txt('p',event.reason):null,event.reference?hint(code(event.reference)):null)
+      })))
+      page.replaceChildren(split(back,owner),summary,grid(receipt,stack(decision,card(note))),historyPanel)
+      window.scrollTo(0,0)
+    }
+    function decisionForm(order,endpoint){
+      const next={review:['fix','mismatch','rejected','paid'],mismatch:['fix','rejected','paid'],paid:['fulfilling','refunded'],fulfilling:['complete']}
+      const allowed=(next[order.stage]||[]).filter(stage=>role==='owner'||['fix','mismatch','rejected'].includes(stage))
+      if(!allowed.length) return null
+      const actions={fix:'درخواست اصلاح',rejected:'رد رسید',mismatch:'ثبت مغایرت',paid:'تأیید پرداخت',fulfilling:'شروع انجام',complete:'ثبت تحویل',refunded:'ثبت استرداد'}
+      const choice=options('stage',Object.fromEntries(allowed.map(k=>[k,actions[k]])),allowed[0])
+      const fields=stack()
+      function prepare(){
+        const stage=choice.value
+        fields.replaceChildren()
+        if(stage==='paid'||stage==='mismatch') fields.append(label('مبلغ تطبیق‌یافته به تومان',input('amount','',{dir:'ltr',inputmode:'numeric',required:stage==='paid'})))
+        if(['paid','complete','refunded','mismatch'].includes(stage)) fields.append(label('مرجع '+({paid:'پرداخت',complete:'تحویل',refunded:'استرداد',mismatch:'تطبیق'}[stage]),input('reference','',{dir:'ltr',maxlength:64,required:stage!=='mismatch'})))
+        if(['fix','rejected','mismatch','refunded'].includes(stage)) fields.append(label('دلیل تصمیم',area('reason')),hint('دلیل را بدون اطلاعات خصوصی بنویسید. دلیل اصلاح، رد یا مغایرت برای مشتری قابل مشاهده است.'))
+      }
+      choice.addEventListener('change',prepare)
+      prepare()
+      return card(txt('h2','بررسی و تصمیم'),hint('مبنای تصمیم آخرین نسخهٔ رسید است. ثبت تصمیم مالی فقط با مدرک قطعی مجاز است.'),
+        form(async data=>{
+          const version=page.querySelector('[name=revision]')
+          if(version&&Number(version.value)!==order.receipts) throw new Notice('برای تصمیم، آخرین نسخهٔ رسید را انتخاب کنید.')
+          const body={...data,revision:order.receipts,expected_stage:order.stage}
+          body.amount=body.amount?integer(body.amount):null
+          const summary=[actions[data.stage],order.id,orderName(order),money(order.price)]
+          if(body.amount!==null) summary.push('مبلغ بررسی‌شده '+money(body.amount))
+          if(body.reference) summary.push('مرجع '+body.reference)
+          if(body.reason) summary.push('دلیل '+body.reason)
+          if(!await confirmChange(summary.join('\n'))) return
+          try { await api(endpoint,'POST',body) }
+          catch(error){
+            if(['order_changed','evidence_conflict'].includes(error.code)) await navigate('orders')
+            throw error
+          }
+          await navigate('orders')
+          feedback('وضعیت سفارش به‌روز شد.')
+        },label('تصمیم',choice),fields,save('بررسی تصمیم')))
+    }
+
+    function accessForm(path,record,name,locked=false){
+      const action=record.enabled?'غیرفعال کردن':'فعال کردن'
+      const target=path.startsWith('customers/')?'دسترسی کاربر '+name:name
+      if(locked) return form(()=>{},save('قفل پیش‌نیازها',true))
+      return form(async data=>{
+        const reason=data.reason.trim()
+        if(!reason) throw new Notice('دلیل تغییر را وارد کنید.')
+        const summary=action+' '+target+'\n'+reason
+        if(!await confirmChange(summary)) return
+        await api(path,'PUT',{version:record.version,enabled:!record.enabled,reason})
+        await navigate(active)
+        feedback('وضعیت دسترسی به‌روز شد.')
+      },label('دلیل تغییر',area('reason')),save(action))
+    }
+    async function showCustomers(){
+      const customers=await api('customers?query='+id(customerQuery))
+      const search=form(async data=>{
+        customerQuery=data.query.trim()
+        await showCustomers()
+      },label('شناسهٔ کاربر',input('query',customerQuery,{required:false,dir:'ltr',maxlength:100})),save('جست‌وجو'))
+      search.className='search'
+      page.replaceChildren(card(search,hint('تا ۱۰۰ نتیجهٔ اخیر نمایش داده می‌شود. غیرفعال کردن دسترسی، نشست‌های این کاربر را می‌بندد.')),
+        pager(customers,c=>{
+          const details=el('details',{},txt('summary','مدیریت دسترسی'),accessForm('customers/'+id(c.id),c.access,c.id))
+          return card(split(txt('h2',code(c.id)),tag(c.access.enabled?'دسترسی فعال':'محدود',!c.access.enabled)),
+            facts([['ثبت‌نام',date(c.created)],['احراز شماره',c.verified?'تأیید شده':'تأیید نشده'],['سفارش‌ها',fa(c.orders)]]),
+            c.access.reason?hint('دلیل آخرین تغییر • '+c.access.reason):null,
+            split(details,button('سفارش‌های کاربر',()=>run(()=>{
+              filter={stage:'',order:'',query:c.id}
+              return navigate('orders')
+            }))))
+        }))
+    }
+    async function showControls(){
+      const {services,history}=await api('controls')
+      const guides={
+        login:'ورود وب به تأیید قالب پیامک، پیکربندی امن و آزمون موفق نیاز دارد. این تنظیم روی ربات اثری ندارد.',
+        ordering:'ثبت سفارش به ورود تأییدشده، تعیین مقصد در مسیر خصوصی و تکمیل آزمون‌های سفارش وابسته است.',
+        reviewer:'بررسی‌کننده می‌تواند رسید و سابقه را ببیند، یادداشت بگذارد و اصلاح، رد یا مغایرت ثبت کند. تأیید پرداخت و تحویل با مالک است.'
+      }
+      const serviceCards=Object.entries(services).map(([key,record])=>{
+        const locked=record.locked===true||(['login','ordering'].includes(key)&&record.locked!==false)
+        const item=card(split(txt('h2',labels[key]||key),tag(locked?'خاموش و قفل':record.enabled?'فعال':'غیرفعال',locked||!record.enabled)),
+          txt('p',guides[key]||''),hint('نسخهٔ '+fa(record.version)),
+          accessForm('controls/'+id(key),record,labels[key],locked))
+        item.id='service-'+key
+        return item
+      })
+      const events=history.map(item=>stack(
+        split(txt('strong',labels[item.target]||code(item.target)),tag(item.enabled?'فعال':'غیرفعال',!item.enabled)),
+        hint(who(item.actor)+' • '+date(item.changed)+' • نسخهٔ '+fa(item.version)),txt('p',item.reason)))
+      page.replaceChildren(grid(...serviceCards),card(log(events)))
+    }
+
+    const priceLabels={
+      base:'قیمت پایه',profit:'درصد سود',fee:'هزینهٔ اضافه',rounding:'گرد کردن',enabled:'عرضه',
+      rate:'نرخ تتر',automatic:'دریافت خودکار',interval:'فاصلهٔ دریافت',ttl:'اعتبار پیش‌فاکتور',
+      max_age:'حد کهنگی نرخ',minimum:'حداقل',maximum:'حداکثر',packages:'بسته‌ها'
+    }
+    const rounding={half_up:'نزدیک‌ترین تومان، نیم به بالا',up:'به بالا',down:'به پایین'}
+    const toggle={true:'فعال',false:'غیرفعال'}
+    const numeric=(key,value,required=true)=>input(key,value??'',{required,dir:'ltr',inputmode:'decimal',maxlength:19})
+    function decimal(value){
+      const normalized=digits(value)
+      if(!/^\d{1,10}(\.\d{1,8})?$/.test(normalized)) throw new Notice('عدد مثبت یا صفر را با حداکثر هشت رقم اعشار وارد کنید.')
+      return normalized
+    }
+    function describePrice(changes){
+      return Object.entries(changes).map(([k,v])=>{
+        const text=v===null?'طبق محصول':typeof v==='boolean'?toggle[v]:k==='rounding'?rounding[v]:Array.isArray(v)?v.map(fa).join('، '):v
+        return (priceLabels[k]||k)+' • '+text
+      }).join('\n')
+    }
+    function priceHistory(history){
+      const actions={seed:'تنظیمات اولیه',product:'ویرایش محصول',manual:'نرخ دستی',configure:'تغییر تنظیمات',market:'نرخ بازار'}
+      return history.map(({action,details,version,actor,at})=>{
+        const target=details.product?' • '+products[details.product]+(details.amount?' '+fa(details.amount):''):''
+        const changes=action==='seed'?'':describePrice(details.changes||details)
+        return stack(split(txt('strong',(actions[action]||action)+target),hint('نسخهٔ '+fa(version))),hint(who(actor)+' • '+date(at)),changes?txt('p',changes):null)
+      })
+    }
+    async function showPricing(){
+      const {settings:s,history}=await api('pricing')
+      const connections={ok:'متصل',manual:'دستی',idle:'در انتظار دریافت',paused:'متوقف',error:'دریافت ناموفق',fetching:'در حال دریافت'}
+      const stale=!s.rate_at || Date.now()/1000-s.rate_at>=s.max_age
+      async function change(name,changes,target={}){
+        if(!await confirmChange(name+'\n'+describePrice(changes))) return
+        await api('pricing','PUT',{version:s.version,changes,...target})
+        await navigate('pricing')
+        feedback('تنظیمات قیمت ثبت شد.')
+      }
+      const rate=card(split(txt('h2','نرخ تتر به تومان'),tag('نسخهٔ '+fa(s.version))),
+        facts([['آخرین نرخ',s.rate?code(s.rate):'در دسترس نیست'],['منبع',({manual:'دستی',swapwallet:'سواپ‌ولت'})[s.source]||'ثبت نشده'],
+          ['اتصال',connections[s.connection]||s.connection],['آخرین دریافت معتبر',date(s.rate_at)],['آخرین تلاش',date(s.last_attempt)]]),
+        stale?el('p',{class:'notice warning'},'نرخ معتبر در دسترس نیست. تا دریافت نرخ تازه، سفارش با این نرخ ثبت نمی‌شود.'):null,
+        hint('مبنای تخمین هر دلار برابر یک تتر است. هزینهٔ اضافی پیش از سود و گرد کردن نهایی به تومان اعمال می‌شود.'))
+      const manual=card(txt('h2','ثبت نرخ دستی'),hint('با ثبت نرخ دستی، دریافت خودکار متوقف می‌شود.'),
+        form(data=>change('ثبت نرخ دستی و توقف دریافت خودکار',{rate:decimal(data.rate)}),
+          label('نرخ هر تتر به تومان',numeric('rate','')),save('ثبت نرخ دستی')))
+      const cycle=card(txt('h2','چرخهٔ نرخ و اعتبار قیمت'),form(data=>change('تنظیم چرخهٔ نرخ',{
+        automatic:data.automatic==='true',interval:integer(data.interval),ttl:integer(data.ttl),max_age:integer(data.max_age)
+      }),grid(label('دریافت خودکار از سواپ‌ولت',options('automatic',toggle,s.automatic)),
+        ...['interval','ttl','max_age'].map(k=>label(priceLabels[k]+' (ثانیه)',numeric(k,s[k])))),save('ذخیرهٔ چرخه')))
+      const catalog=card(txt('h2','محدوده و بسته‌های استارز'),form(data=>{
+        const packages=digits(data.packages).split(/[\s,،]+/).map(integer)
+        if(packages.some((n,i)=>n<50||n>10000000||(i>0&&n<=packages[i-1]))) throw new Notice('بسته‌ها را به ترتیب صعودی و بدون تکرار از ۵۰ تا ۱۰ میلیون وارد کنید.')
+        return change('بسته‌های استارز',{minimum:integer(data.minimum),maximum:integer(data.maximum),packages})
+      },grid(label('حداقل تعداد',numeric('minimum',s.minimum)),label('حداکثر تعداد',numeric('maximum',s.maximum))),
+        label('بسته‌ها به ترتیب صعودی، با فاصله یا ویرگول',area('packages',s.packages.join(', '),{maxlength:2000,dir:'ltr'})),save('ذخیرهٔ بسته‌ها')))
+      const selectProduct=options('product',products,product)
+      const editor=stack()
+      function editProduct(){
+        const current=s.products[product]
+        const choices=product==='stars'?s.packages:s.periods
+        if(!choices.includes(Number(amount))) amount=''
+        const names=Object.fromEntries(choices.map(n=>[n,fa(n)+(product==='stars'?' استارز':' ماه')]))
+        const selectAmount=options('package',{'':'کل محصول',...names},amount)
+        selectAmount.addEventListener('change',()=>{amount=selectAmount.value; editProduct()})
+        const specific=amount!==''
+        const rule=specific?current.overrides[amount]||{}:current
+        const base=product==='stars'||specific
+        const requiredBase=!specific||product==='premium'
+        const fields=[]
+        if(base) fields.push(label(specific?'قیمت پایهٔ کل بسته (دلار)':'قیمت هر استار (دلار)',numeric('base',rule.base,requiredBase)))
+        fields.push(label('درصد سود',numeric('profit',rule.profit,!specific)),label('هزینهٔ اضافی (تومان)',numeric('fee',rule.fee,!specific)))
+        const inherited=(items,key)=>specific?{'':'طبق محصول • '+items[current[key]],...items}:items
+        fields.push(label('گرد کردن',options('rounding',inherited(rounding,'rounding'),rule.rounding??'')),
+          label('عرضه',options('enabled',inherited(toggle,'enabled'),rule.enabled??'')))
+        const saveProduct=form(data=>{
+          const changes={profit:data.profit?decimal(data.profit):null,fee:data.fee?integer(data.fee):null,
+            enabled:data.enabled===''?null:data.enabled==='true',rounding:data.rounding||null}
+          if(base) changes.base=data.base?decimal(data.base):null
+          const subject=products[product]+(specific?' • '+names[amount]:' • کل محصول')
+          return change(subject,changes,{product,amount:specific?Number(amount):null})
+        },grid(...fields),save('ذخیرهٔ محصول'))
+        const inheritedValues='سود محصول '+current.profit+'٪، هزینهٔ اضافی '+money(current.fee)
+        editor.replaceChildren(label('دامنهٔ تغییر',selectAmount),
+          specific?hint('فیلد اختیاری خالی از محصول ارث می‌برد. صفر یعنی بدون سود یا هزینه. '+inheritedValues+' است.'):null,
+          specific&&!current.enabled?hint('عرضهٔ کل محصول غیرفعال است. فعال کردن بسته به‌تنهایی آن را قابل فروش نمی‌کند.'):null,
+          saveProduct,hint('مرجع پایه • '+(current.reference||'ثبت نشده')+' • '+s.reference_date))
+      }
+      selectProduct.addEventListener('change',()=>{product=selectProduct.value;amount='';editProduct()})
+      editProduct()
+      page.replaceChildren(rate,grid(manual,cycle),card(txt('h2','محصول و بسته'),label('محصول',selectProduct),editor),catalog,card(log(priceHistory(history))))
+    }
+
+    const names={about:'دربارهٔ ما',guide:'راهنمای خرید',delivery:'تحویل',refunds:'استرداد',faq:'پرسش‌ها',contact:'تماس',terms:'قوانین',privacy:'حریم خصوصی'}
+    async function showContent(){
+      const {pages,history}=await api('content')
+      const choose=options('slug',names,slug)
+      const editor=stack()
+      function edit(){
+        const {article,version}=pages[slug]||{version:0,article:{title:'',intro:'',sections:[['','']]}}
+        const sections=stack()
+        const append=(heading='',text='')=>{
+          if(sections.children.length>=20){feedback('حداکثر ۲۰ بخش مجاز است.',true);return}
+          const block=el('div',{class:'editor stack'},
+            label('عنوان بخش',input('heading',heading,{maxlength:2048})),
+            label('متن بخش',area('body',text,{maxlength:2048,rows:4})))
+          const remove=button('حذف بخش',()=>{
+            if(sections.children.length===1){ feedback('دست‌کم یک بخش لازم است.',true);return }
+            block.remove()
+          })
+          block.append(line(remove))
+          sections.append(block)
+        }
+        for(const [heading,text] of article.sections) append(heading,text)
+        const update=form(async data=>{
+          const sectionsData=Array.from(sections.children,block=>[block.querySelector('input').value.trim(),block.querySelector('textarea').value.trim()])
+          const article={title:data.title.trim(),intro:data.intro.trim(),sections:sectionsData}
+          if(!article.title||!article.intro||sectionsData.flat().some(t=>!t)) throw new Notice('عنوان و متن همهٔ بخش‌ها را کامل کنید.')
+          if(!await confirmChange('ذخیرهٔ محتوای '+names[slug]+' با عنوان «'+article.title+'» در سایت؟')) return
+          await api('content/'+id(slug),'PUT',{version,article})
+          await navigate('content')
+          feedback('متن صفحه ذخیره شد.')
+        },label('عنوان صفحه',input('title',article.title,{maxlength:100})),
+          label('مقدمه',area('intro',article.intro,{maxlength:500})),sections,
+          split(button('افزودن بخش',()=>{append();sections.lastChild.querySelector('input').focus()}),save('ذخیرهٔ متن')))
+        editor.replaceChildren(split(txt('h2',names[slug]),tag('نسخهٔ '+fa(version))),update)
+      }
+      choose.addEventListener('change',()=>{slug=choose.value;edit()})
+      edit()
+      const events=history.map(item=>{
+        const article=JSON.parse(item.data)
+        return el('details',{},txt('summary',names[item.slug]+' • نسخهٔ '+fa(item.version)+' • '+who(item.actor)+' • '+date(item.changed)),
+          txt('h3',article.title),txt('p',article.intro),article.sections.map(([head,text])=>el('div',{},txt('h3',head),txt('p',text))))
+      })
+      page.replaceChildren(card(label('صفحه',choose),hint('تغییر صفحه پیش از ذخیره، ویرایش جاری را کنار می‌گذارد.'),editor),card(log(events)))
+    }
+  </script>
+</body>
+</html>

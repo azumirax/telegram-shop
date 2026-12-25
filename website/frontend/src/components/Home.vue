@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { ArrowLeft, AtSign, ChevronDown, ChevronLeft, FileCheck2, Info, ListChecks, Sparkles } from '@lucide/vue'
 import Art from './Art.vue'
-import { lowest } from '../localApi'
+import { lowest, faq, copy, path } from '../storefront'
 import { labels, fa } from '../catalog'
-import { faq } from '../info'
+
 import hero from '../assets/hero.webp'
 
 defineProps<{ servicesOnly: boolean }>()
@@ -29,8 +29,8 @@ const steps = [
           <h1>خرید استارز و پرمیوم<br>تلگرام با <span>استارینو<svg viewBox="0 0 200 14" preserveAspectRatio="none" aria-hidden="true"><path d="M2 11Q83 -8 197 9Q207 14 184 12Q90 3 6 14Z" fill="#ffc846"/></svg></span></h1>
           <p>برای خودتان یا هدیه به دیگران، فقط با نام کاربری تلگرام.</p>
           <div class="choices">
-            <a class="btn" href="#/stars"><Art kind="stars" />خرید استارز<ArrowLeft :size="19" /></a>
-            <a class="btn secondary" href="#/premium"><Art kind="premium" />خرید پرمیوم<ArrowLeft :size="19" /></a>
+            <a class="btn" :href="path('stars')"><Art kind="stars" />خرید استارز<ArrowLeft :size="19" /></a>
+            <a class="btn secondary" :href="path('premium')"><Art kind="premium" />خرید پرمیوم<ArrowLeft :size="19" /></a>
           </div>
         </div>
         <div class="visual">
@@ -41,10 +41,10 @@ const steps = [
     <section class="wrap services">
       <div class="title">
         <component :is="servicesOnly ? 'h1' : 'h2'"><Sparkles />خدمات استارینو</component>
-        <a class="text-link" href="#/prices">مشاهده قیمت‌ها <ArrowLeft :size="18" /></a>
+        <a class="text-link" :href="path('prices')">مشاهده قیمت‌ها <ArrowLeft :size="18" /></a>
       </div>
       <div class="catalog">
-        <a v-for="key in products" :key="key" :href="'#/' + key" class="service ready">
+        <a v-for="key in products" :key="key" :href="path(key)" class="service ready">
           <Art :kind="key" />
           <h3>{{ labels[key] }}</h3>
           <span v-if="lowest(key)">از <b>{{ fa(lowest(key)!) }}</b> تومان</span>
@@ -58,13 +58,13 @@ const steps = [
           <p>{{ description }}</p>
         </article>
       </div>
-      <p class="preview"><Info :size="16" />قیمت‌ها نمونه‌اند. در این پیش‌نمایش سفارش و پرداخت واقعی انجام نمی‌شود.</p>
+      <p class="availability"><Info :size="16" />{{ copy.availability }}</p>
     </section>
     <section v-if="!servicesOnly" class="guide">
       <div class="wrap">
         <div class="title">
           <h2>چطور خرید کنیم؟</h2>
-          <a href="#/guide" class="text-link">راهنمای کامل <ArrowLeft :size="18" /></a>
+          <a :href="path('guide')" class="text-link">راهنمای کامل <ArrowLeft :size="18" /></a>
         </div>
         <ol>
           <li v-for="([icon,title,text],index) in steps" :key="title">
@@ -78,7 +78,7 @@ const steps = [
     <section v-if="!servicesOnly" class="wrap answers">
       <div>
         <h2>پرسش‌های متداول</h2>
-        <a class="text-link" href="#/faq">همه پرسش‌ها <ArrowLeft :size="18" /></a>
+        <a class="text-link" :href="path('faq')">همه پرسش‌ها <ArrowLeft :size="18" /></a>
       </div>
       <div>
         <details v-for="[question, answer] in featured" :key="question">
@@ -106,7 +106,7 @@ const steps = [
 .choices .art { font-size: 28px }
 .choices svg { margin-inline-start: 9px }
 .services { padding-block: 45px 50px }
-.title, .title > :first-child, .purchase, .preview, summary { display: flex; align-items: center }
+.title, .title > :first-child, .purchase, .availability, summary { display: flex; align-items: center }
 .title { justify-content: space-between; gap: 10px; margin-bottom: 22px }
 .title > :first-child, h2 { gap: 10px; font-size: 26px; font-weight: 870 }
 .title > :first-child svg { color: var(--brand); width: 25px; height: 25px }
@@ -124,7 +124,7 @@ const steps = [
 .service .purchase:last-child { gap: 4px; color: var(--brand); font-weight: 730; margin-top: 14px }
 .later > span:last-of-type { border-radius: 20px; background: #f2f3f8; line-height: 25px; padding-inline: 12px; font-weight: 600 }
 .service p { font-size: 13px; margin-top: 14px }
-.preview { justify-content: center; gap: 7px; font-size: 13px; color: var(--muted); margin-top: 20px }
+.availability { justify-content: center; gap: 7px; font-size: 13px; color: var(--muted); margin-top: 20px }
 .guide { background: var(--body); padding-block: 50px 55px }
 .guide ol { display: grid; grid-template-columns: repeat(3,1fr); gap: 54px; padding: 10px 0 0; list-style: none }
 .step-icon { position: relative; width: 54px; height: 54px; margin-bottom: 20px; display: grid; place-items: center; background: #eae6ff; border-radius: 16px; color: var(--brand) }
@@ -178,8 +178,8 @@ details[open] summary { color: var(--brand) }
   .later h3 { font-size: 13px }
   .later p { display: none }
   .listing .later p { display: block }
-  .preview { align-items: flex-start; font-size: 12px; margin-top: 16px }
-  .preview svg { margin-top: 3px }
+  .availability { align-items: flex-start; font-size: 12px; margin-top: 16px }
+  .availability svg { margin-top: 3px }
   .guide, .answers { padding-block: 32px }
   .guide ol, .answers { display: block }
   .guide li { display: grid; grid-template-columns: 48px 1fr; column-gap: 16px; margin-bottom: 22px }

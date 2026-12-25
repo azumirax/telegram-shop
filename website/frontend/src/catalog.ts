@@ -33,7 +33,7 @@ export function parseRecipient(value: string): string | null {
 }
 
 // مبالغ نمایشی نهایی به تومان از مثال سند قیمت. هیچ نرخی از شبکه خوانده نمی‌شود.
-const samplePremium = new Map([[3, 2469940], [6, 3293940], [12, 5971940]])
+const samplePremium = /* @__PURE__ */ new Map([[3, 2469940], [6, 3293940], [12, 5971940]])
 export function priceFor(product: Product, amount: number): number {
   if (product === 'stars' && parseQuantity(String(amount)) === amount) return amount * 3090
   if (product === 'premium' && samplePremium.has(amount)) return samplePremium.get(amount)!

@@ -8,6 +8,7 @@
   },
   "scripts": {
     "build": "vue-tsc --noEmit && vite build && node ../scripts/public.mjs",
+    "build:live": "vue-tsc --noEmit && vite build --mode live && node ../scripts/public.mjs live",
     "dev": "vite",
     "test": "node --test ../tests/catalog.test.mjs",
     "e2e": "playwright test",

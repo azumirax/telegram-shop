@@ -277,11 +277,19 @@ def set_manual_rate(db: sqlite3.Connection, rate: str, actor: str, now: int) -> 
     )
 
 
+def refresh_delay(state: dict[str, Any], now: int) -> int | None:
+    if not state["automatic"]:
+        return None
+    last = state["last_attempt"]
+    if last is None or last > now:
+        return 0
+    return max(0, int(state["interval"]) - (now - int(last)))
+
+
 def claim_refresh(db: sqlite3.Connection, now: int) -> int | None:
     """ثبت تلاش قبل از آزاد کردن قفل برای درخواست شبکه."""
     state = settings(db)
-    last = state["last_attempt"]
-    if not state["automatic"] or (last is not None and now - last < state["interval"]):
+    if refresh_delay(state, now) != 0:
         return None
     attempt = int(state["attempt"]) + 1
     state.update(last_attempt=now, connection="fetching", attempt=attempt)
@@ -312,8 +320,14 @@ def finish_refresh(db: sqlite3.Connection, claim: int, value: object, now: int) 
 def price(
     db: sqlite3.Connection, product: str, amount: int, now: int
 ) -> dict[str, Any]:
+    return calculate(settings(db), product, amount, now)
+
+
+def calculate(
+    state: dict[str, Any], product: str, amount: int, now: int
+) -> dict[str, Any]:
+    """محاسبهٔ یک انتخاب از نسخهٔ واحد تنظیمات فهرست یا پیش‌فاکتور."""
     amount = parse_amount(product, amount)
-    state = settings(db)
     if product == "stars" and not state["minimum"] <= amount <= state["maximum"]:
         raise Problem(422, "amount", "این تعداد استارز در محدودهٔ فروش نیست.")
     rule = state["products"][product]

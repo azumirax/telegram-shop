@@ -4,7 +4,7 @@ import {
   ArrowLeft, ArrowUpLeft, ChevronDown, ChevronLeft, Headphones,
   Info, Megaphone, Phone,
 } from '@lucide/vue'
-import { channelUrl, infoPages, infoTitles, supportUrl } from '../info'
+import { channelUrl, infoPages, infoTitles, supportUrl, path } from '../storefront'
 
 const props = defineProps<{ page: string; phone?: string }>()
 const article = computed(() => infoPages[props.page]!)
@@ -18,7 +18,7 @@ const telephone = computed(() => {
 <template>
   <div :key="page" class="wrap info-page">
     <nav class="breadcrumb" aria-label="موقعیت صفحه">
-      <a href="#/">خانه</a>
+      <a :href="path('')">خانه</a>
       <ChevronLeft :size="16" aria-hidden="true" />
       <span aria-current="page">{{ article.title }}</span>
     </nav>
@@ -67,21 +67,21 @@ const telephone = computed(() => {
           <a class="btn" :href="channelUrl" target="_blank" rel="noopener noreferrer">
             کانال رسمی استارینو <ArrowUpLeft :size="18" aria-hidden="true" />
           </a>
-          <a class="btn secondary" href="#/contact">تماس با ما</a>
+          <a class="btn secondary" :href="path('contact')">تماس با ما</a>
         </div>
         <div v-else-if="page === 'guide'" class="actions">
-          <a class="btn" href="#/stars">خرید استارز <ArrowLeft :size="18" aria-hidden="true" /></a>
-          <a class="btn secondary" href="#/premium">خرید پرمیوم</a>
+          <a class="btn" :href="path('stars')">خرید استارز <ArrowLeft :size="18" aria-hidden="true" /></a>
+          <a class="btn secondary" :href="path('premium')">خرید پرمیوم</a>
         </div>
         <div v-else-if="page !== 'contact'" class="actions">
-          <a class="btn secondary" href="#/contact">
+          <a class="btn secondary" :href="path('contact')">
             <Headphones :size="20" aria-hidden="true" /> ارتباط با پشتیبانی
           </a>
         </div>
       </article>
       <nav class="related" aria-label="صفحه‌های مرتبط">
         <h2>بیشتر بخوانید</h2>
-        <a v-for="key in related" :key="key" :href="'#/' + key">
+        <a v-for="key in related" :key="key" :href="path(key)">
           {{ infoTitles[key] }}
           <ChevronLeft :size="17" aria-hidden="true" />
         </a>

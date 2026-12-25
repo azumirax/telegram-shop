@@ -4,17 +4,15 @@ import { ArrowLeft, ChevronUp, CircleAlert, Headset, Menu, SearchX, Send, UserRo
 import Home from './components/Home.vue'
 import ProductPage from './components/ProductPage.vue'
 import InfoPage from './components/InfoPage.vue'
-import Checkout from './components/Checkout.vue'
+
 import { labels } from './catalog'
-import { channelUrl, infoTitles, supportUrl } from './info'
-import { session } from './session'
+import {
+  channelUrl, infoTitles, supportUrl, phone, accountPages, accountLink, loggedIn,
+  Checkout, copy, path, readPath, setTitle, tracking,
+} from './storefront'
 import logo from './assets/brand.svg?inline'
 
 const nav = { '': 'صفحه اصلی', services: 'خدمات', prices: 'قیمت‌ها', guide: 'راهنمای خرید', about: 'درباره ما', contact: 'تماس با ما' }
-const accountPages = {
-  login: 'ورود یا ثبت‌نام', otp: 'تأیید شماره', profile: 'تکمیل مشخصات', summary: 'خلاصه سفارش',
-  payment: 'پرداخت آزمایشی', orders: 'سفارش‌های من', order: 'پیگیری سفارش', account: 'حساب کاربری',
-}
 const statusPages = {
   error: { icon: CircleAlert, title: 'دریافت اطلاعات ممکن نشد', text: 'اتصال خود را بررسی کنید و دوباره به صفحه خدمات بروید.' },
   maintenance: { icon: Wrench, title: 'فروشگاه در حال به‌روزرسانی است', text: 'لطفاً کمی بعد دوباره سر بزنید. برای پیگیری سفارش با پشتیبانی در تماس باشید.' },
@@ -22,7 +20,7 @@ const statusPages = {
 }
 const titles: Record<string, string> = { ...nav, ...infoTitles, ...labels, ...accountPages }
 function readRoute() {
-  const key = location.hash.replace(/^#\/?/, '')
+  const key = readPath()
   return Object.hasOwn(titles, key) || Object.hasOwn(statusPages, key) ? key : 'missing'
 }
 const page = ref(readRoute())
@@ -43,20 +41,14 @@ function scrollTop() {
 function navigate() {
   open.value = false
   page.value = readRoute()
-  document.title = (status.value?.title || titles[page.value]) + ' | استارینو · پیش‌نمایش'
+  setTitle(status.value?.title || titles[page.value])
   nextTick(scrollTop)
 }
 function activate(event: MouseEvent) {
   const link = (event.target as Element).closest('a')
   if (!link) return
   open.value = false
-  if (link.hash === location.hash) scrollTop()
-}
-function accountLink() {
-  if (!session.loggedIn) {
-    session.checkout = false
-    session.next = ''
-  }
+  if (link.hash && link.hash === location.hash) scrollTop()
 }
 onMounted(() => {
   window.addEventListener('hashchange', navigate)
@@ -74,15 +66,15 @@ onUnmounted(() => window.removeEventListener('hashchange', navigate))
           :aria-label="open ? 'بستن فهرست' : 'باز کردن فهرست'" @click="open = !open">
           <X v-if="open" /><Menu v-else />
         </button>
-        <a class="brand" href="#/"><img :src="logo" width="134" height="44" alt="استارینو"></a>
+        <a class="brand" :href="path('')"><img :src="logo" width="134" height="44" alt="استارینو"></a>
         <nav id="nav" aria-label="فهرست اصلی" :class="{ open }">
-          <a v-for="(title, key) in nav" :key="key" :href="'#/' + key"
+          <a v-for="(title, key) in nav" :key="key" :href="path(key)"
             :aria-current="page === key ? 'page' : undefined">{{ title }}</a>
         </nav>
         <div class="actions">
           <a class="bare support" :href="supportUrl" target="_blank" rel="noopener noreferrer" aria-label="پشتیبانی در تلگرام" title="پشتیبانی در تلگرام"><Headset :size="22" /></a>
-          <a class="btn login" :href="session.loggedIn ? '#/account' : '#/login'" @click="accountLink">
-            <UserRound :size="19" /> {{ session.loggedIn ? 'حساب کاربری' : 'ورود / ثبت‌نام' }}
+          <a class="btn login" :href="path(loggedIn() ? 'account' : 'login')" @click="accountLink">
+            <UserRound :size="19" /> {{ loggedIn() ? 'حساب کاربری' : 'ورود / ثبت‌نام' }}
           </a>
         </div>
       </div>
@@ -90,21 +82,21 @@ onUnmounted(() => window.removeEventListener('hashchange', navigate))
     <main ref="main" id="content" tabindex="-1" @click="open = false" @focusin="open = false">
       <Home v-if="!page || page === 'services'" :services-only="!!page" />
       <ProductPage v-else-if="page === 'stars' || page === 'premium' || page === 'prices'" :key="page" :page="page" />
-      <InfoPage v-else-if="Object.hasOwn(infoTitles, page)" :page="page" />
+      <InfoPage v-else-if="Object.hasOwn(infoTitles, page)" :phone="phone()" :page="page" />
       <Checkout v-else-if="Object.hasOwn(accountPages, page)" :key="page" :page="page" />
       <section v-else class="wrap fallback">
         <component :is="status.icon" :size="48" />
         <h1>{{ status.title }}</h1>
         <p>{{ status.text }}</p>
-        <a href="#/services" class="btn">مشاهده خدمات <ArrowLeft :size="18" /></a>
-        <a href="#/contact" class="btn secondary">تماس با ما</a>
+        <a :href="path('services')" class="btn">مشاهده خدمات <ArrowLeft :size="18" /></a>
+        <a :href="path('contact')" class="btn secondary">تماس با ما</a>
       </section>
     </main>
     <footer class="foot">
       <div class="wrap">
         <div class="columns">
           <div>
-            <a class="brand" href="#/"><img :src="logo" width="134" height="44" alt="استارینو"></a>
+            <a class="brand" :href="path('')"><img :src="logo" width="134" height="44" alt="استارینو"></a>
             <p>فروشگاه مستقل استارز و پرمیوم تلگرام<br>از سال ۲۰۲۴ میلادی</p>
             <div class="social">
               <a :href="supportUrl" target="_blank" rel="noopener noreferrer"><Headset :size="18" /> پشتیبانی</a>
@@ -113,22 +105,22 @@ onUnmounted(() => window.removeEventListener('hashchange', navigate))
           </div>
           <div>
             <h2>فروشگاه</h2>
-            <a href="#/stars">خرید استارز</a>
-            <a href="#/premium">خرید پرمیوم</a>
-            <a href="#/prices">لیست قیمت‌ها</a>
-            <a href="#/orders" @click="accountLink">پیگیری سفارش</a>
+            <a :href="path('stars')">خرید استارز</a>
+            <a :href="path('premium')">خرید پرمیوم</a>
+            <a :href="path('prices')">لیست قیمت‌ها</a>
+            <a :href="path(tracking)" @click="accountLink">پیگیری سفارش</a>
           </div>
           <div>
             <h2>استارینو</h2>
-            <a v-for="key in ['about','contact','guide','faq']" :key="key" :href="'#/'+key">{{ infoTitles[key] }}</a>
+            <a v-for="key in ['about','contact','guide','faq']" :key="key" :href="path(key)">{{ infoTitles[key] }}</a>
           </div>
           <div>
             <h2>شرایط خرید</h2>
-            <a v-for="key in ['terms','privacy','delivery','refunds']" :key="key" :href="'#/'+key">{{ infoTitles[key] }}</a>
+            <a v-for="key in ['terms','privacy','delivery','refunds']" :key="key" :href="path(key)">{{ infoTitles[key] }}</a>
           </div>
         </div>
         <div class="footline">
-          <span>پیش‌نمایش خصوصی استارینو · سفارش، پرداخت و پیامک واقعی غیرفعال‌اند.</span>
+          <span>{{ copy.footer }}</span>
           <button class="bare" aria-label="بازگشت به بالای صفحه" @click="scrollTop"><ChevronUp :size="20" /></button>
         </div>
       </div>

@@ -22,16 +22,13 @@ def catalog(db: sqlite3.Connection, now: int) -> Data:
         result[product] = {}
         for amount in options:
             try:
-                result[product][str(amount)] = pricing.price(db, product, amount, now)[
-                    "price"
-                ]
+                result[product][str(amount)] = pricing.calculate(
+                    state, product, amount, now
+                )["price"]
             except Problem as exc:
-                if exc.code not in (
-                    "unavailable",
-                    "amount",
-                    "rate_unavailable",
-                    "price_unavailable",
-                ):
+                if exc.code == "rate_unavailable":
+                    break
+                if exc.code not in ("unavailable", "amount", "price_unavailable"):
                     raise
     return result
 
