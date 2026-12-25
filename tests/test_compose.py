@@ -224,3 +224,7 @@ def test_trial_and_card_recovery() -> None:
         assert sql("SELECT count(*) FROM phase3_saved.card_versions") == "4"
     assert counts() == before
     assert sql("SELECT count(*) FROM shop.card_versions") == "4"
+
+
+def test_receipt_flow() -> None:
+    run_probe("receipt_flow")
