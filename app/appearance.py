@@ -663,6 +663,9 @@ class Appearance(Model):
     @field_validator("messages")
     @classmethod
     def extend_legacy_messages(cls, value: dict[str, Message]) -> dict[str, Message]:
+        old = _message("فقط اگه پولی نفرستادی، درخواست رو لغو کن.")
+        if value.get("pay_cancel") == old:
+            value["pay_cancel"] = MESSAGES["pay_cancel"].model_copy()
         for key, group in MESSAGE_GROUP.items():
             if group != "main" and key not in value:
                 value[key] = MESSAGES[key].model_copy()
