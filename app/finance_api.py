@@ -1,11 +1,12 @@
 """ورودی احراز شده وب برای عملیات فاز سوم."""
 
-from typing import Annotated, Self
+from typing import Annotated, Literal, Self
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import Field, StrictBool, model_validator
 
+from app import cards
 from app.operations import Report, credit_info, current_policy, report
 from app.panel import Body, Current, _shop
 from app.receipts import image
@@ -29,6 +30,7 @@ class Confirmed(Body):
 
 
 class PolicyChange(Confirmed):
+    reason: str = Field(default="", max_length=160)
     revision: int = Field(ge=0, strict=True)
     rules: Rules
 
@@ -106,12 +108,29 @@ async def flag(request: Request, user: Current, body: Discrepancy) -> dict[str, 
 
 
 @router.get("/rules")
-async def rules(request: Request, user: Current) -> Policy:
+async def rules(
+    request: Request, user: Current, section: Literal["card"] | None = None
+) -> Policy | dict[str, object]:
+    if section == "card":
+        return await cards.settings(
+            _shop(request), user.actor_id, request.app.state.data_key
+        )
     return await current_policy(_shop(request), user.actor_id)
 
 
 @router.post("/rules")
-async def save_rules(request: Request, user: Current, body: PolicyChange) -> Policy:
+async def save_rules(
+    request: Request,
+    user: Current,
+    body: PolicyChange | cards.CardChange,
+    section: Literal["card"] | None = None,
+) -> Policy | dict[str, object]:
+    if section == "card" and isinstance(body, cards.CardChange):
+        return await cards.settings(
+            _shop(request), user.actor_id, request.app.state.data_key, body
+        )
+    if section is not None or not isinstance(body, PolicyChange):
+        raise ValueError("Wrong settings section")
     return await change_policy(
         _shop(request),
         user.actor_id,

@@ -46,10 +46,10 @@ from app.access import AccessPolicy, Permission
 from app.appearance import BUTTONS, CUSTOMER, Appearance
 from app.appearance import Message as Template
 from app.bot import Worker, checkout
-from app.bot.customer import Card
 from app.bot.dialog import Dialog
 from app.bot.telegram import rich
 from app.bot.views import View
+from app.cards import Card
 from app.customers import CustomerAction, Customers, MembershipRequired, Profile
 from app.gateway import BezanCard, Payment
 from app.identity import Case, Identity
@@ -96,6 +96,7 @@ class Store:
         self.joined = True
         self.checks = 0
         self.verified = False
+        self.trial = False
         self.pending: list[wallet.Deposit] = []
 
     async def snapshot(self) -> Snapshot:
@@ -110,7 +111,13 @@ class Store:
         self.snap.policy.require(actor_id, Permission.MANAGE_APPEARANCE)
         if revision != self.snap.revision:
             raise ConflictError
-        assert reason.strip()
+        if (
+            appearance.messages["kyc_pledge_text"]
+            != self.snap.appearance.messages["kyc_pledge_text"]
+        ):
+            assert reason.strip()
+        else:
+            assert not reason
         assert appearance != self.snap.appearance
         self.snap = replace(self.snap, appearance=appearance, revision=revision + 1)
         if self.unknown:
@@ -136,6 +143,7 @@ def customer_store(monkeypatch: pytest.MonkeyPatch) -> None:
             "1234" if store.verified else None,
             now if store.verified else None,
             None,
+            trial=store.trial,
         )
         yield CustomerAction(cast(AsyncConnection, store), profile, store.policy)
 
@@ -402,7 +410,7 @@ def test_full_owner_edit_and_duplicate_save() -> None:
         await c.clicks("paint:primary", "icon")
         await c.say("🧭")
         await c.clicks("use_icon", "preview")
-        await c.say("پیدا کردن راهنما راحت‌تر شود")
+        assert "save" in c.actions() and "reason" not in c.actions()
         save = c.tap("save")
         other = c.tap("save")
         await asyncio.gather(c.feed(save), c.feed(other), c.feed(save))
@@ -415,7 +423,7 @@ def test_full_owner_edit_and_duplicate_save() -> None:
         assert kb.keyboard[3][0].text == b.label
         assert len(kb.keyboard) == 5
         await c.clicks("button:guide", "reset")
-        await c.say("بازگشت به حالت اولیه")
+        assert "save" in c.actions() and "reason" not in c.actions()
         await c.clicks("save")
         assert c.store.snap.appearance.buttons["guide"] == BUTTONS["guide"]
 
@@ -427,7 +435,7 @@ def test_revoked_manager_loses_draft_and_retains_web_only() -> None:
         c = ChatApp(MANAGER)
         await c.edit()
         await c.clicks("hide", "preview")
-        await c.say("دلیل نمونه")
+        assert "save" in c.actions() and "reason" not in c.actions()
         stale = c.tap("save")
         snap = c.store.snap
         c.store.snap = replace(
@@ -487,7 +495,7 @@ def test_message_template_and_invalid_variable() -> None:
         assert "سلام سارا" in (c.bot.edits[-1].text or "")
         shown = c.bot.rich_edits[-1].rich_message
         assert shown and '"type":"bold"' in shown.model_dump_json()
-        await c.say("تغییر پیام")
+        assert "save" in c.actions() and "reason" not in c.actions()
         await c.clicks("save")
         assert c.store.snap.appearance.messages["welcome"].html.startswith("<b>سلام")
 
@@ -514,7 +522,7 @@ def test_uncertain_commit_checked_without_second_write() -> None:
         c.store.unknown = True
         await c.edit()
         await c.clicks("hide", "preview")
-        await c.say("موقت")
+        assert "save" in c.actions() and "reason" not in c.actions()
         await c.clicks("save")
         assert c.dialog.page == "uncertain"
         await c.clicks("check")
@@ -539,7 +547,7 @@ def test_wire_order_rtl_and_protected_recovery() -> None:
         ]
         await c.say("/start appearance")
         await c.clicks("buttons", "catalog:editor", "button:preview", "hide", "preview")
-        await c.say("نمایش دوباره")
+        assert "save" in c.actions() and "reason" not in c.actions()
         await c.clicks("save")
         assert c.store.snap.appearance.buttons["preview"].visible
         await c.say(BUTTONS["account"].label)
@@ -560,7 +568,7 @@ def test_switch_group_cancel_preview_and_pending_input() -> None:
         await c.clicks("cancel")
         assert c.dialog.draft == c.store.snap.appearance
         await c.clicks("group", "switch:admin", "preview")
-        await c.say("تغییر گروه")
+        assert "save" in c.actions() and "reason" not in c.actions()
         await c.clicks("save")
         assert c.store.snap.appearance.buttons["guide"].group == "admin"
         await c.say(BUTTONS["manage"].label)
@@ -596,7 +604,7 @@ def test_old_label_and_stale_revision_do_not_replay() -> None:
         assert c.dialog.page == "home" and c.dialog.hint
         await c.edit()
         await c.clicks("hide", "preview")
-        await c.say("علت")
+        assert "save" in c.actions() and "reason" not in c.actions()
         c.store.snap = replace(c.store.snap, revision=3)
         await c.clicks("save")
         assert c.store.calls == 0 and c.dialog.page == "appearance"
@@ -660,7 +668,7 @@ def test_editor_via_settings_respects_access_and_saves_custom_layout(
         await c.clicks("title")
         await c.say("حساب من")
         await c.clicks("paint:success", "layout", "place:2", "preview")
-        await c.say("آزمون منوی حساب")
+        assert "save" in c.actions() and "reason" not in c.actions()
         await c.clicks("save")
         button = c.store.snap.appearance.buttons["account"]
         assert (button.title, button.color, button.position) == (
@@ -884,8 +892,12 @@ def test_private_contact_and_sms_return_to_charge() -> None:
         phone.confirm.return_value = PhoneResult.WRONG_CODE
         await c.say("wrong")
         assert c.dialog.page == "otp"
-        c.store.verified = True
-        phone.confirm.return_value = PhoneResult.VERIFIED
+
+        def verified(*args: object, **kwargs: object) -> PhoneResult:
+            c.store.verified = True
+            return PhoneResult.VERIFIED
+
+        phone.confirm.side_effect = verified
         await c.say("test-code")
         phone.confirm.assert_awaited_with(CUSTOMER_ID, challenge, "test-code")
         assert c.dialog.page == "topup" and "card" in c.actions()
@@ -1148,6 +1160,8 @@ def test_edit_kyc_pledge_with_custom_emoji_in_telegram() -> None:
             ],
         )
         assert c.dialog.page == "preview"
+        assert "save" not in c.actions() and "reason" in c.actions()
+        await c.clicks("reason")
         await c.say("تغییر متن نمونه")
         await c.clicks("save")
         pledge = c.store.snap.appearance.messages["kyc_pledge_text"]
@@ -1550,7 +1564,7 @@ def _enable_gateway(c: ChatApp) -> AsyncMock:
         2, Rules(methods=(Method.GATEWAY,), minimum=1, maximum=500_000_000)
     )
     service = AsyncMock(spec=BezanCard)
-    service.enabled.return_value = True
+    service.mode.return_value = "sandbox"
     c.worker.customer.gateway = service
     return service
 
@@ -1662,20 +1676,20 @@ def test_gateway_permission_disable_and_pending_recovery() -> None:
             service = _enable_gateway(c)
             await c.say(BUTTONS["topup"].label)
             assert "gateway" not in c.actions()
-            service.enabled.assert_not_awaited()
+            service.reserve.assert_not_awaited()
         c = ChatApp()
         c.store.verified = True
         service = _enable_gateway(c)
         await c.say(BUTTONS["topup"].label)
         await c.clicks("gateway")
         await c.say("۲۰۰۰۰۰")
-        service.enabled.return_value = False
+        service.mode.return_value = None
         await c.clicks("gw_create")
         service.reserve.assert_not_awaited()
         assert set(c.actions()) == {"gw_back"}
         await c.clicks("gw_back")
         assert "gateway" not in c.actions()
-        service.enabled.return_value = True
+        service.mode.return_value = "sandbox"
         await c.say(BUTTONS["topup"].label)
         await c.clicks("gateway")
         await c.say("۲۰۰۰۰۰")
@@ -1797,3 +1811,42 @@ def test_gateway_catalog_preserves_existing_layout_and_premium_text() -> None:
         and '"custom_emoji_id":"1234"' in rich(v, "n").model_dump_json()
     )
     assert checkout.limits(Rules(minimum=1, maximum=10**10)) == (1000, 200_000_000)
+
+
+def test_live_checkout_cannot_switch_mode_after_preview() -> None:
+    async def scenario() -> None:
+        c = ChatApp(CUSTOMER_ID)
+        c.store.verified = True
+        service = _enable_gateway(c)
+        service.mode.return_value = "production"
+        await c.say(BUTTONS["topup"].label)
+        assert "gateway" not in c.actions()
+        await c.clicks("gw_production")
+        await c.say("200000")
+        assert c.dialog.live_checkout and c.dialog.amount == 200_000
+        service.mode.return_value = "sandbox"
+        await c.clicks("gw_create")
+        service.reserve.assert_not_awaited()
+        assert set(c.actions()) == {"gw_back"}
+
+    asyncio.run(scenario())
+
+
+def test_trial_account_is_labeled_and_cannot_pay_live() -> None:
+    async def scenario() -> None:
+        c = ChatApp()
+        c.store.trial = True
+        service = _enable_gateway(c)
+        service.mode.return_value = "production"
+        await c.say(BUTTONS["account"].label)
+        page = c.bot.sent[-1].text or ""
+        assert "آزمایشی" in page and "۶۵۰٬۰۰۰" in page
+        assert "verify_phone" not in c.actions()
+        await c.say(BUTTONS["topup"].label)
+        assert "gw_production" not in c.actions()
+        service.reserve.assert_not_awaited()
+        service.mode.return_value = "sandbox"
+        await c.say(BUTTONS["topup"].label)
+        assert "gateway" in c.actions()
+
+    asyncio.run(scenario())

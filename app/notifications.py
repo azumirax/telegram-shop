@@ -76,7 +76,7 @@ async def claim(shop: Shop) -> Notice | None:
 
 
 async def send_notice(bot: Bot, n: Notice, app: Appearance) -> None:
-    if n.sandbox:
+    if n.sandbox and n.state == "settled":
         message = app.messages["notice_gateway_test"].render(
             "", "", amount=money(n.amount, app), reference=str(n.deposit_id)
         )

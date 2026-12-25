@@ -49,6 +49,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             app.state.cache = cache
             app.state.timeout = settings.timeout
             app.state.shop = settings.shop(engine)
+            app.state.production_allowed = settings.production_allowed
             app.state.auth = Auth(cache, settings.accounts(), settings.panel_origin)
             app.state.bot_url = (
                 f"https://t.me/{settings.bot_username}?start=appearance"
@@ -70,6 +71,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                         settings.data_key,
                         settings.panel_origin,
                         Contract(client),
+                        owner_id=settings.owner_id,
+                        trial_owner_id=app.state.shop.trial_owner_id
+                        if app.state.shop
+                        else 0,
+                        production_allowed=settings.production_allowed,
                     )
                     worker = tasks.create_task(gateway.run())
                     try:
@@ -147,7 +153,7 @@ async def live() -> dict[str, str]:
 async def check_database(engine: AsyncEngine) -> bool:
     async with engine.connect() as conn:
         return bool(
-            await conn.scalar(text("SELECT version_num FROM alembic_version")) == "0010"
+            await conn.scalar(text("SELECT version_num FROM alembic_version")) == "0013"
         )
 
 

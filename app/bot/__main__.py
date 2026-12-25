@@ -7,7 +7,7 @@ from redis.asyncio import Redis
 
 from app.bezanbecard import Contract
 from app.bot import run
-from app.bot.customer import Card
+from app.cards import Card, import_legacy
 from app.config import Settings
 from app.gateway import BezanCard
 from app.identity import Identity
@@ -23,6 +23,12 @@ async def main() -> None:
         token = settings.bot_token.get_secret_value()
         if not token or not shop:
             raise RuntimeError("Missing bot configuration")
+        await import_legacy(
+            shop,
+            settings.owner_id,
+            settings.data_key,
+            Card(settings.card_number, settings.card_holder, settings.phone_secret),
+        )
         origin = settings.panel_origin
         panel_url = origin + "/admin/" if urlsplit(origin).scheme == "https" else ""
         async with (
@@ -35,7 +41,15 @@ async def main() -> None:
             httpx.AsyncClient(trust_env=False) as client,
         ):
             gateway = (
-                BezanCard(engine, settings.data_key, origin, Contract(client))
+                BezanCard(
+                    engine,
+                    settings.data_key,
+                    origin,
+                    Contract(client),
+                    owner_id=settings.owner_id,
+                    trial_owner_id=shop.trial_owner_id,
+                    production_allowed=settings.production_allowed,
+                )
                 if settings.data_key.get_secret_value()
                 else None
             )
@@ -65,9 +79,6 @@ async def main() -> None:
                 gateway=gateway,
                 data_key=settings.data_key,
                 identity=identity,
-                card=Card(
-                    settings.card_number, settings.card_holder, settings.phone_secret
-                ),
             )
     finally:
         await engine.dispose()

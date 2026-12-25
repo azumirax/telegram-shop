@@ -250,6 +250,7 @@ def _buttons() -> dict[str, Button]:
             [("gw_check", "بررسی وضعیت", "")],
             [("gw_history", "بازگشت به سوابق", "")],
             [("gw_back", "بازگشت به افزایش موجودی", "")],
+            [("gw_production", "بزن به کارت", "🏦")],
         ],
         "kyc": [
             [("kyc_start", "شروع احراز", "")],
@@ -468,6 +469,10 @@ _KYC: dict[str, tuple[str, str]] = {
         "✅ احراز هویتت کامل شد\nسقف واریز روزانه‌ات به <b>{full_limit}</b> رسید.",
     ),
     "off": ("توقف احراز", "احراز کامل فعلا در دسترس نیست\nکمی بعد دوباره امتحان کن."),
+    "trial": (
+        "احراز آزمایشی",
+        "🪪 احراز کامل\nمدارک رو در چهار مرحله می‌فرستی.\n<b>این پرونده آزمایشیه و برای تایید ارسال نمی‌شه.</b>",
+    ),
 }
 KYC_MESSAGES = {"kyc_" + key: name for key, (name, _) in _KYC.items()}
 MESSAGES.update({"kyc_" + key: _message(text) for key, (_, text) in _KYC.items()})
@@ -564,6 +569,7 @@ def message_limit(key: str) -> int:
     if key in {"stale", "unavailable", "saving", "admin_denied"}:
         return 200
     if key in {
+        "acct_trial",
         "acct_verified",
         "acct_unverified",
         "acct_full",

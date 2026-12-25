@@ -132,7 +132,7 @@ def test_panel() -> None:
                    WHERE value->>'group' IN ('identity','payments')""")
             == "0"
         )
-    assert sql("SELECT version_num FROM alembic_version") == "0010"
+    assert sql("SELECT version_num FROM alembic_version") == "0013"
     assert sql("SELECT to_regnamespace('phase2_saved') IS NULL") == "t"
     assert saved_state("shop") == before
 
@@ -205,3 +205,22 @@ def test_providers_and_review_delivery() -> None:
         assert sql("SELECT count(*) FROM phase3_saved.provider_keys") != "0"
     assert sql(query.format("shop")) == before
     assert sql("SELECT value FROM shop.rules") == options
+
+
+def test_trial_and_card_recovery() -> None:
+    run_probe("trial")
+    run_probe("card")
+
+    def counts() -> str:
+        return sql("""SELECT
+                (SELECT count(*) FROM shop.journal WHERE user_id=98001 AND sandbox),
+                (SELECT count(*) FROM shop.identity_cases WHERE user_id=98001),
+                (SELECT count(*) FROM shop.payments WHERE environment='production')""")
+
+    before = counts()
+    assert before == "1|2|2"
+    with downgraded("0010"):
+        assert counts() == "0|0|0"
+        assert sql("SELECT count(*) FROM phase3_saved.card_versions") == "4"
+    assert counts() == before
+    assert sql("SELECT count(*) FROM shop.card_versions") == "4"

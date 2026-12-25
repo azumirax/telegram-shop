@@ -149,15 +149,24 @@ async def change_policy(
             raise ConflictError
         rules = Rules.model_validate(rules.model_dump())
         if from_panel and (
-            (Method.GATEWAY in current.rules.methods)
-            != (Method.GATEWAY in rules.methods)
+            set(current.rules.methods).symmetric_difference(rules.methods)
+            & {Method.GATEWAY, Method.CARD}
         ):
             raise ValueError("Use provider settings")
         if current.rules.sms != rules.sms:
             raise ValueError("Use the SMS provider settings")
         if current.rules == rules:
             raise ValueError("Unchanged rules")
-        reason = _clean(reason, 1, 160)
+        sensitive = (
+            current.rules.model_copy(
+                update={
+                    "support": rules.support,
+                    "notify_reviewers": rules.notify_reviewers,
+                }
+            )
+            != rules
+        )
+        reason = _clean(reason, int(sensitive), 160)
         return await write_rules(db, actor, current, rules, reason)
 
 
@@ -165,6 +174,10 @@ async def write_rules(
     db: AsyncConnection, actor: int, current: Policy, rules: Rules, reason: str
 ) -> Policy:
     """The caller holds both owner and policy locks."""
+    if Method.GATEWAY in rules.methods and (
+        (rules.minimum or 0) > 200_000_000 or (rules.maximum or 0) < 1_000
+    ):
+        raise ValueError("Incompatible gateway limits")
     revision = current.revision
     updated = Policy(revision + 1, rules)
     await db.execute(
