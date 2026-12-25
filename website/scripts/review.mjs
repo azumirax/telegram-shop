@@ -7,8 +7,8 @@ const out = process.argv[2]
 if (!out) throw new Error('مسیر خروجی را مشخص کنید.')
 mkdirSync(out, {recursive: true})
 const html = readFileSync('dist/index.html', 'utf8')
-const fonts = readFileSync('node_modules/@fontsource-variable/vazirmatn/LICENSE', 'utf8')
-const font = readFileSync('node_modules/@fontsource-variable/vazirmatn/files/vazirmatn-arabic-wght-normal.woff2').toString('base64')
+const fonts = readFileSync('node_modules/@fontsource-variable/estedad/LICENSE', 'utf8')
+const font = readFileSync('node_modules/@fontsource-variable/estedad/files/estedad-arabic-wght-normal.woff2').toString('base64')
 const header = `<!DOCTYPE html><html dir="rtl" lang="fa"><head><meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="icon" href="data:image/svg+xml;base64,${readFileSync('src/assets/mark.svg').toString('base64')}"><meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer">
@@ -98,7 +98,7 @@ const copy = {
   ...infoPages,
 }
 const contents=Object.entries(copy)
-writeFileSync(join(out,'W08.html'),header+`<title>استارینو | پیش‌نویس متن‌ها</title>
+writeFileSync(join(out,'W08.html'),header+`<title>استارینو | متن‌های تأییدشده</title>
 <style>body{line-height:2.05;font-size:16px;color:#393a54}main{width:min(850px,94%);margin:32px auto}
 section,header{padding:clamp(20px,4vw,42px);border-radius:20px;background:white;margin:18px 0}
 h1,h2,h3{line-height:1.65;color:#1b1b38;margin:0 0 8px}h2{font-size:25px;color:#5237bf}
@@ -106,10 +106,10 @@ h3{font-size:18px;margin-top:24px}p{white-space:pre-line;margin:0}nav{display:fl
 nav a,aside{border-radius:10px;background:#f1eeff;padding:7px 14px}aside{margin:18px 0}
 a{font-size:14px;font-weight:bold;display:inline-block}section>a{margin-top:20px}
 @media print{nav,section>a{display:none}section{break-before:page}h3{break-after:avoid}body{font-size:13px}}</style>
-</head><body><main id="top"><header><b dir="ltr">Starino · W08 · v0.1</b>
-<h1>پیش‌نویس فارسی فروشگاه استارینو</h1>
-<p>برای بازبینی مالک · ۴ دی ۱۴۰۵</p>
-<aside>ساعت پیشنهادی پاسخ‌گویی — ${supportHours}. بررسی رسید تا ۲ ساعت کاری، تحویل تا ۴ ساعت کاری پس از تأیید پرداخت و ثبت بازپرداخت تا ۳ روز کاری پس از پذیرش درخواست پیشنهاد شده است. این موارد و سیاست‌های نگهداری داده در انتظار تأییدند.</aside>
+</head><body><main id="top"><header><b dir="ltr">Starino · W08 · v0.2</b>
+<h1>متن‌های فارسی فروشگاه استارینو</h1>
+<p>متن‌ها و شرایط تأییدشدهٔ مالک · نسخهٔ آزمایشی</p>
+<aside>ساعت پاسخ‌گویی — ${supportHours}. بررسی رسید تا ۲ ساعت کاری، تحویل تا ۴ ساعت کاری پس از تأیید پرداخت، پاسخ به درخواست استرداد تا ۲ روز کاری و ثبت بازپرداخت تا ۳ روز کاری پس از پذیرش درخواست. خرید و پرداخت واقعی غیرفعال است.</aside>
 <p>پشتیبانی <bdi>@Starino_Ad</bdi> · کانال رسمی <bdi>@Stariino</bdi> · تماس تلفنی در انتظار اتصال امن شماره عمومی</p>
 <nav>${contents.map(([id,a])=>'<a href="#'+id+'">'+a.title+'</a>').join('')}</nav></header>
 ${contents.map(([id,a])=>'<section id="'+id+'"><h2>'+a.title+'</h2><p>'+a.intro+'</p>'+(a.note?'<aside>'+a.note+'</aside>':'')+a.sections.map(([name,body])=>'<h3>'+name+'</h3><p>'+body+'</p>').join('')+'<a href="#top">بازگشت به فهرست</a></section>').join('')}</main></body></html>`)

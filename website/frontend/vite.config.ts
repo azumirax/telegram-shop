@@ -3,7 +3,7 @@ import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import { viteSingleFile } from 'vite-plugin-singlefile'
 
-const notices = ['vue', '@lucide/vue', '@fontsource-variable/vazirmatn']
+const notices = ['vue', '@lucide/vue', '@fontsource-variable/vazirmatn', '@fontsource-variable/estedad']
   .map(name => readFileSync('node_modules/' + name + '/LICENSE', 'utf8'))
   .join('\n\n')
 

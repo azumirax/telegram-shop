@@ -1,7 +1,7 @@
 {
   "name": "starino-private-preview",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "engines": {
     "node": ">=24"
@@ -11,9 +11,11 @@
     "dev": "vite",
     "test": "node --test ../tests/catalog.test.mjs",
     "e2e": "playwright test",
-    "capture": "CAPTURE=1 playwright test --project=desktop --project=mobile"
+    "capture": "CAPTURE=1 playwright test --project=desktop --project=mobile",
+    "connected": "node ../tests/connected.mjs"
   },
   "dependencies": {
+    "@fontsource-variable/estedad": "6.0.0",
     "@fontsource-variable/vazirmatn": "5.3.1",
     "@lucide/vue": "1.96.0",
     "vue": "3.5.48"

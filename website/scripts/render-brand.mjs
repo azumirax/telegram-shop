@@ -14,7 +14,7 @@ const page = await browser.newPage()
 async function render(file,w,h,body) {
   await page.setViewportSize({width:w,height:h})
   await page.setContent(`<!doctype html><html lang="fa" dir="rtl"><style>
-    @font-face{font-family:V;src:url(${data('node_modules/@fontsource-variable/vazirmatn/files/vazirmatn-arabic-wght-normal.woff2','font/woff2')});font-weight:100 900}
+    @font-face{font-family:V;src:url(${data('node_modules/@fontsource-variable/estedad/files/estedad-arabic-wght-normal.woff2','font/woff2')});font-weight:100 900}
     *{box-sizing:border-box}body{margin:0;font-family:V,Arial,sans-serif;color:#1b1b38}img{display:block}
     section{display:flex;align-items:center;justify-content:space-between}
     </style>${body}</html>`,{waitUntil:'load'})
@@ -31,12 +31,13 @@ await render('share',1200,630,`<section style="height:630px;background:#f2f0ff;p
 <bdi style="font:bold 25px Arial;color:#6445e9">starino.top</bdi></div>
 <img width="580" src="${data('src/assets/hero.webp','image/webp')}"></section>`)
 await render('identity',1200,820,`<div style="background:#f3f4fb;padding:48px;height:820px">
-<section style="margin-bottom:28px"><b style="font-size:32px">هویت بصری استارینو</b><bdi style="font:bold 22px Arial;color:#62637c">Starino · 01</bdi></section>
+<section style="margin-bottom:28px"><b style="font-size:32px">هویت بصری استارینو</b><bdi style="font:bold 22px Arial;color:#62637c">Starino · 02</bdi></section>
 <section style="overflow:hidden;border-radius:24px">
 ${['light','dark'].map((name,i)=>'<div style="display:grid;place-items:center;width:50%;height:280px;background:'+(i?'#1b1b38':'#fff')+'"><img width="335" src="'+logo('Starino-'+name)+'"></div>').join('')}
 </section>
 <section style="border-radius:24px;background:white;margin-top:24px;padding:30px 40px">
-<img width="116" src="${logo('profile')}"><img width="64" src="${logo('mark')}"><img width="32" src="${logo('mark')}"><img width="16" src="${logo('mark')}"><div><b style="font-size:27px">وزیرمتن</b><div style="font-size:20px">قیمت ۱۰۰ استارز · ۳۰۹٬۰۰۰ تومان</div></div></section>
+<img width="116" src="${logo('profile')}"><img width="64" src="${logo('mark')}"><img width="32" src="${logo('mark')}"><img width="16" src="${logo('mark')}"><div><b style="font-size:27px">استعداد</b><div style="font-size:20px">قیمت ۱۰۰ استارز · ۳۰۹٬۰۰۰ تومان</div></div></section>
 <section dir="ltr" style="margin-top:24px">${['#1B1B38','#6445E9','#F1EEFF','#FFC846','#FFFFFF'].map((color,i)=>'<div style="width:19%;padding:40px 0;border-radius:18px;font:bold 20px Arial;text-align:center;background:'+color+';color:'+(i<2?'white':'#1b1b38')+'">'+color+'</div>').join('')}</section></div>`)
 writeFileSync(join(base,'Vazirmatn-LICENSE.txt'),readFileSync('node_modules/@fontsource-variable/vazirmatn/LICENSE'))
+writeFileSync(join(base,'Estedad-LICENSE.txt'),readFileSync('node_modules/@fontsource-variable/estedad/LICENSE'))
 await browser.close()
