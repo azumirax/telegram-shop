@@ -9,7 +9,7 @@ from pydantic import Field, StrictBool, model_validator
 from app.operations import Report, credit_info, current_policy, report
 from app.panel import Body, Current, _shop
 from app.receipts import image
-from app.rules import Amount, Method, Policy, Rules, change_policy
+from app.rules import Amount, Policy, Rules, change_policy
 from app.wallet import discrepancy, manual_credit, review
 
 router = APIRouter(prefix="/api")
@@ -112,10 +112,13 @@ async def rules(request: Request, user: Current) -> Policy:
 
 @router.post("/rules")
 async def save_rules(request: Request, user: Current, body: PolicyChange) -> Policy:
-    if Method.GATEWAY in body.rules.methods:
-        raise HTTPException(422, "gateway_unavailable")
     return await change_policy(
-        _shop(request), user.actor_id, body.revision, body.rules, body.reason
+        _shop(request),
+        user.actor_id,
+        body.revision,
+        body.rules,
+        body.reason,
+        from_panel=True,
     )
 
 

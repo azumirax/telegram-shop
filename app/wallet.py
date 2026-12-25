@@ -58,6 +58,7 @@ class Deposit:
     has_image: bool = False
     reason: str = ""
     followed: bool = False
+    sandbox: bool = False
 
 
 @dataclass(frozen=True)
@@ -133,23 +134,29 @@ async def _event(
     )
 
 
-async def _statement(action: CustomerAction, now: datetime) -> Statement:
+async def _statement(
+    action: CustomerAction, now: datetime, sandbox: bool = False
+) -> Statement:
     uid = action.profile.user_id
     rules = action.policy.rules
     row = (
         await action.db.execute(
             text("""
         SELECT
-            COALESCE((SELECT balance_after FROM shop.journal WHERE user_id=:uid
+            COALESCE((SELECT balance_after FROM shop.journal WHERE user_id=:uid AND sandbox=:test
                         ORDER BY id DESC LIMIT 1),0) AS balance,
-            COALESCE((SELECT sum(amount) FROM shop.journal WHERE user_id=:uid),0) AS journal,
+            COALESCE((SELECT sum(amount) FROM shop.journal WHERE user_id=:uid AND sandbox=:test),0) AS journal,
             COALESCE((SELECT sum(amount) FROM shop.journal
-                      WHERE user_id=:uid AND at >= :since),0) AS credited,
+                      WHERE user_id=:uid AND sandbox=:test AND at >= :since),0) AS credited,
             COALESCE(sum(amount) FILTER (WHERE state='settled'),0) AS settled,
             COALESCE(sum(amount) FILTER (WHERE state IN ('open','review','sending','unknown')),0) AS held
-        FROM shop.deposits WHERE user_id=:uid
+        FROM shop.deposits WHERE user_id=:uid AND sandbox=:test
     """),
-            {"uid": uid, "since": start_of_day(now, rules.day_start_minutes)},
+            {
+                "uid": uid,
+                "test": sandbox,
+                "since": start_of_day(now, rules.day_start_minutes),
+            },
         )
     ).one()
     remaining = max(
@@ -165,8 +172,8 @@ async def _statement(action: CustomerAction, now: datetime) -> Statement:
     )
 
 
-async def statement(action: CustomerAction) -> Statement:
-    return await _statement(action, await _now(action.db))
+async def statement(action: CustomerAction, *, sandbox: bool = False) -> Statement:
+    return await _statement(action, await _now(action.db), sandbox)
 
 
 def _deposit(row: RowMapping) -> Deposit:
@@ -183,11 +190,12 @@ def _deposit(row: RowMapping) -> Deposit:
         row.get("has_image", False),
         row.get("reason", ""),
         row.get("followed", False),
+        row["sandbox"],
     )
 
 
 _CUSTOMER_DEPOSITS = """
-    SELECT id,user_id,method,amount,state,created_at,receipt_message,destination,
+    SELECT id,user_id,method,amount,state,created_at,receipt_message,destination,d.sandbox,
         COALESCE(r.issue,false) AS issue,r.image IS NOT NULL AS has_image,
         EXISTS(SELECT 1 FROM shop.receipt_history h WHERE h.deposit_id=d.id AND
             h.event IN ('late','claim')) AS followed,
@@ -197,16 +205,18 @@ _CUSTOMER_DEPOSITS = """
 """
 
 
-async def recent(action: CustomerAction) -> list[Deposit]:
+async def recent(
+    action: CustomerAction, *, sandbox: bool | None = None
+) -> list[Deposit]:
     uid = action.profile.user_id
     rows = await action.db.execute(
         text(
             _CUSTOMER_DEPOSITS
-            + """ WHERE user_id=:uid
+            + """ WHERE user_id=:uid AND (CAST(:test AS boolean) IS NULL OR sandbox=:test)
         ORDER BY (state IN ('open','review','sending','unknown')) DESC,created_at DESC LIMIT 10
     """
         ),
-        {"uid": uid},
+        {"uid": uid, "test": sandbox},
     )
     return [_deposit(row) for row in rows.mappings()]
 
@@ -285,6 +295,7 @@ async def _reserve(
     amount: int,
     actor: int,
     destination: bytes | None = None,
+    sandbox: bool = False,
 ) -> Deposit:
     db, profile, rules = action.db, action.profile, action.policy.rules
     if (
@@ -294,18 +305,18 @@ async def _reserve(
     ):
         raise ValueError("Invalid request")
     now = await _now(db)
-    wallet = await _statement(action, now)
+    wallet = await _statement(action, now, sandbox)
     old = await find_deposit(db, key, profile.user_id)
     if old:
-        if old.amount != amount or old.method != method:
+        if old.amount != amount or old.method != method or old.sandbox != sandbox:
             raise ConflictError
         return old
     check_request(rules, profile, method, amount, wallet)
     inserted = await db.scalar(
         text("""
         INSERT INTO shop.deposits(id,user_id,method,amount,state,created_at,
-                                  policy_revision,daily_limit,destination)
-        VALUES (:id,:uid,:method,:amount,'open',:now,:revision,:cap,:destination)
+                                  policy_revision,daily_limit,destination,sandbox)
+        VALUES (:id,:uid,:method,:amount,'open',:now,:revision,:cap,:destination,:test)
         ON CONFLICT (id) DO NOTHING RETURNING id
     """),
         {
@@ -317,6 +328,7 @@ async def _reserve(
             "revision": action.policy.revision,
             "cap": _limit(profile, rules),
             "destination": destination,
+            "test": sandbox,
         },
     )
     if not inserted:
@@ -331,6 +343,7 @@ async def _reserve(
         now,
         None,
         destination,
+        sandbox=sandbox,
     )
 
 
@@ -341,11 +354,12 @@ async def invoice(
     amount: int,
     *,
     destination: bytes | None = None,
+    sandbox: bool = False,
 ) -> Deposit:
     if method not in (Method.CARD, Method.GATEWAY):
         raise PermissionError
     return await _reserve(
-        action, key, method, amount, action.profile.user_id, destination
+        action, key, method, amount, action.profile.user_id, destination, sandbox
     )
 
 
@@ -443,7 +457,7 @@ async def _post(
     }
     if record.state not in allowed[record.method]:
         raise ConflictError
-    wallet = await statement(action)
+    wallet = await statement(action, sandbox=record.sandbox)
     if not wallet.matches:
         raise ConflictError
     await db.execute(
@@ -455,14 +469,15 @@ async def _post(
     await _event(db, record.id, State.SETTLED, actor, reason)
     await db.execute(
         text("""
-        INSERT INTO shop.journal(user_id,deposit_id,amount,balance_after)
-        VALUES (:uid,:id,:amount,:balance)
+        INSERT INTO shop.journal(user_id,deposit_id,amount,balance_after,sandbox)
+        VALUES (:uid,:id,:amount,:balance,:test)
     """),
         {
             "id": record.id,
             "amount": record.amount,
             "uid": record.user_id,
             "balance": wallet.balance + record.amount,
+            "test": record.sandbox,
         },
     )
     return State.SETTLED

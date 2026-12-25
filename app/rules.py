@@ -134,7 +134,13 @@ async def owner_only(shop: Shop, db: AsyncConnection, actor: int) -> None:
 
 
 async def change_policy(
-    shop: Shop, actor: int, revision: int, rules: Rules, reason: str
+    shop: Shop,
+    actor: int,
+    revision: int,
+    rules: Rules,
+    reason: str,
+    *,
+    from_panel: bool = False,
 ) -> Policy:
     async with shop.engine.begin() as db:
         await owner_only(shop, db, actor)
@@ -142,29 +148,42 @@ async def change_policy(
         if current.revision != revision:
             raise ConflictError
         rules = Rules.model_validate(rules.model_dump())
+        if from_panel and (
+            (Method.GATEWAY in current.rules.methods)
+            != (Method.GATEWAY in rules.methods)
+        ):
+            raise ValueError("Use provider settings")
         if current.rules.sms != rules.sms:
             raise ValueError("Use the SMS provider settings")
         if current.rules == rules:
             raise ValueError("Unchanged rules")
         reason = _clean(reason, 1, 160)
-        updated = Policy(revision + 1, rules)
-        await db.execute(
-            text("""
-            UPDATE shop.rules SET revision=:revision,value=CAST(:data AS jsonb) WHERE singleton
-        """),
-            {"revision": updated.revision, "data": rules.model_dump_json()},
-        )
-        await db.execute(
-            text("""
-            INSERT INTO shop.rule_changes (revision,actor_id,reason,previous,current_value)
-            VALUES (:revision,:actor,:reason,CAST(:before AS jsonb),CAST(:after AS jsonb))
-        """),
-            {
-                "revision": updated.revision,
-                "actor": actor,
-                "reason": reason,
-                "before": json.dumps(current.rules.audit()),
-                "after": json.dumps(rules.audit()),
-            },
-        )
-        return updated
+        return await write_rules(db, actor, current, rules, reason)
+
+
+async def write_rules(
+    db: AsyncConnection, actor: int, current: Policy, rules: Rules, reason: str
+) -> Policy:
+    """The caller holds both owner and policy locks."""
+    revision = current.revision
+    updated = Policy(revision + 1, rules)
+    await db.execute(
+        text("""
+        UPDATE shop.rules SET revision=:revision,value=CAST(:data AS jsonb) WHERE singleton
+    """),
+        {"revision": updated.revision, "data": rules.model_dump_json()},
+    )
+    await db.execute(
+        text("""
+        INSERT INTO shop.rule_changes (revision,actor_id,reason,previous,current_value)
+        VALUES (:revision,:actor,:reason,CAST(:before AS jsonb),CAST(:after AS jsonb))
+    """),
+        {
+            "revision": updated.revision,
+            "actor": actor,
+            "reason": reason,
+            "before": json.dumps(current.rules.audit()),
+            "after": json.dumps(rules.audit()),
+        },
+    )
+    return updated

@@ -30,7 +30,7 @@ async def current_policy(shop: Shop, actor: int) -> Policy:
 _ACCOUNTS = """
     SELECT c.user_id,c.created_at,c.verified_at,c.full_at,c.phone_suffix,
         COALESCE((SELECT balance_after FROM shop.journal j
-                    WHERE j.user_id=c.user_id ORDER BY id DESC LIMIT 1),0) AS balance,
+                    WHERE NOT j.sandbox AND j.user_id=c.user_id ORDER BY id DESC LIMIT 1),0) AS balance,
         COALESCE(j.total,0) AS journal_total,COALESCE(d.total,0) AS settled_total,
         GREATEST(0,CASE WHEN c.full_at IS NOT NULL THEN CAST(:full AS bigint)
             WHEN c.verified_at IS NOT NULL THEN CAST(:phone AS bigint) ELSE 0 END
@@ -38,12 +38,12 @@ _ACCOUNTS = """
     FROM shop.customers c
     LEFT JOIN (
         SELECT user_id,sum(amount) AS total,sum(amount) FILTER (WHERE at>=:since) AS credited
-        FROM shop.journal GROUP BY user_id
+        FROM shop.journal WHERE NOT sandbox GROUP BY user_id
     ) j USING (user_id)
     LEFT JOIN (
         SELECT user_id,sum(amount) FILTER (WHERE state='settled') AS total,
             sum(amount) FILTER (WHERE state IN ('review','unknown','sending','open')) AS reserved
-        FROM shop.deposits GROUP BY user_id
+        FROM shop.deposits WHERE NOT sandbox GROUP BY user_id
     ) d USING (user_id)
 """
 _QUERIES = {
@@ -59,7 +59,8 @@ _QUERIES = {
         ORDER BY matches,user_id DESC
     """,
     Report.DEPOSITS: """
-        SELECT d.id,d.user_id,d.method,d.amount,d.created_at,d.state,r.received_at,
+        SELECT d.id,d.user_id,d.method,d.amount,d.created_at,d.state,r.received_at,d.sandbox,
+            p.result AS gateway_status,p.expected_rial,p.received_rial,
             CASE WHEN c.full_at IS NOT NULL THEN 2 WHEN c.verified_at IS NOT NULL THEN 1 ELSE 0 END AS level,
             CASE WHEN :owner THEN (
                 SELECT jsonb_agg(h ORDER BY h.created_at DESC) FROM (
@@ -67,22 +68,23 @@ _QUERIES = {
                     FROM shop.receipt_history WHERE deposit_id=d.id
                 ) h
             ) END AS history,
-            COALESCE(r.revision,0) AS revision,COALESCE(r.issue,false) AS issue,
+            COALESCE(r.revision,0) AS revision,COALESCE(r.issue,p.flagged,false) AS issue,
             COALESCE(r.issue_reason,'') AS issue_reason, r.image IS NOT NULL AS has_receipt,
             COALESCE((SELECT reason FROM shop.deposit_events WHERE deposit_id=d.id
                     AND state=d.state AND state IN ('settled','rejected')),'') AS reason,
             (SELECT related_id FROM shop.receipt_history WHERE deposit_id=d.id AND related_id IS NOT NULL
                 AND :owner ORDER BY revision DESC LIMIT 1) AS related_id
         FROM shop.deposits d JOIN shop.customers c ON c.user_id=d.user_id LEFT JOIN shop.receipts r ON r.deposit_id=d.id
+        LEFT JOIN shop.payments p ON p.operation=d.id
         WHERE (:q='' OR d.user_id::text=:q OR d.id::text=:q)
-            AND (:state='' OR d.state=:state OR (:state='issue' AND r.issue) OR (:state='queue' AND (r.issue OR d.state='review')))
+            AND (:state='' OR d.state=:state OR (:state='issue' AND (r.issue OR p.flagged)) OR (:state='queue' AND (r.issue OR d.state='review')))
             AND (:owner OR (d.method='card' AND (r.deposit_id IS NOT NULL OR d.state='review')))
         ORDER BY r.issue DESC NULLS LAST, d.created_at DESC,d.id DESC
     """,
     Report.JOURNAL: """
         SELECT j.id,j.deposit_id,j.user_id,j.amount,j.balance_after,d.method,j.at
         FROM shop.journal j JOIN shop.deposits d ON j.deposit_id=d.id
-        WHERE :q='' OR j.user_id::text=:q OR j.deposit_id::text=:q
+        WHERE NOT j.sandbox AND (:q='' OR j.user_id::text=:q OR j.deposit_id::text=:q)
         ORDER BY j.id DESC
     """,
     Report.HISTORY: """
@@ -132,8 +134,8 @@ async def report(
             , (SELECT jsonb_build_object(
                'review',count(*) FILTER(WHERE state='review'),
                'unknown',count(*) FILTER(WHERE state IN ('sending','unknown')),
-               'credited_today',(SELECT COALESCE(sum(amount),0) FROM shop.journal WHERE at>=:since))
-               FROM shop.deposits) AS summary
+               'credited_today',(SELECT COALESCE(sum(amount),0) FROM shop.journal WHERE NOT sandbox AND at>=:since))
+               FROM shop.deposits WHERE NOT sandbox) AS summary
         """
             if kind is Report.DEPOSITS and policy.role_for(actor) == Role.OWNER
             else ""

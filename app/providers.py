@@ -14,11 +14,12 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.phone import PhoneResult, Sender, send_result
 from app.private_data import PrivateData
-from app.rules import Policy, load_policy, owner_only
+from app.rules import Method, Rules, load_policy, owner_only, write_rules
 from app.shop import ConflictError, Shop, _clean
 from app.sms_ir import SmsClient, SmsPolicy, Template
 
 Service = Literal["sms", "gateway"]
+_EMPTY = SecretStr("")
 
 
 class GatewayConfig(BaseModel):
@@ -51,50 +52,56 @@ class GatewayConfig(BaseModel):
                 raise ValueError("Invalid payment destination")
 
 
+def endpoints(config: GatewayConfig, origin: str) -> GatewayConfig:
+    config.validate_origin(origin)
+    if config.environment != "sandbox":
+        raise ValueError("Only sandbox is supported")
+    if config.merchant and not re.fullmatch(
+        r"acct_[A-Za-z0-9_-]{1,59}", config.merchant
+    ):
+        raise ValueError("Invalid merchant identifier")
+    fixed = config.model_copy(
+        update={
+            "return_url": origin.rstrip("/") + "/payments/bezanbecard/return",
+            "callback_url": origin.rstrip("/") + "/payments/bezanbecard/webhook",
+        }
+    )
+    fixed.validate_origin(origin)
+    if (config.return_url and config.return_url != fixed.return_url) or (
+        config.callback_url and config.callback_url != fixed.callback_url
+    ):
+        raise ValueError("Invalid endpoint")
+    return fixed
+
+
 async def check_account(
     client: httpx.AsyncClient, key: SecretStr, config: GatewayConfig
-) -> str:
-    token = key.get_secret_value()
-    if config.environment != "sandbox" or not token.startswith("sk_test_"):
-        return "validation_error"
-    try:
-        response = await client.get(
-            "https://a.bezanbecard.com/v1/account",
-            headers={
-                "Authorization": f"Bearer {token}",
-                "Bezanbecard-Version": "2026-10-01",
-            },
-            follow_redirects=False,
-            timeout=8,
-        )
-        if response.status_code != 200:
-            return {
-                401: "unauthenticated",
-                403: "forbidden",
-                429: "rate_limited",
-            }.get(response.status_code, "unavailable")
-        account = response.json()
-    except httpx.HTTPError:
-        return "unavailable"
-    except ValueError:
-        return "invalid_response"
+) -> tuple[str, str, int]:
+    from app.bezanbecard import Contract
+
+    if config.environment != "sandbox":
+        return "validation_error", "", 0
+    result = await Contract(client).account(key)
+    if result.status != "ok":
+        return result.status, "", result.retry_after
+    account = result.data
+    uid = account.get("id")
     if (
-        not isinstance(account, dict)
-        or account.get("object") != "account"
-        or not isinstance(account.get("id"), str)
-        or not account["id"].startswith("acct_")
+        account.get("object") != "account"
+        or not isinstance(uid, str)
+        or not re.fullmatch(r"acct_[A-Za-z0-9_-]{1,59}", uid)
         or account.get("livemode") is not False
         or not isinstance(account.get("capabilities"), dict)
     ):
-        return "invalid_response"
-    if config.merchant and account["id"] != config.merchant:
-        return "validation_error"
+        return "invalid_response", "", 0
+    if config.merchant and uid != config.merchant:
+        return "validation_error", "", 0
     if (
         account.get("status") != "active"
         or account["capabilities"].get("api") is not True
     ):
-        return "forbidden"
-    return "ok"
+        return "forbidden", "", 0
+    return "ok", uid, 0
 
 
 _READ = """
@@ -134,6 +141,8 @@ async def _replace_key(
 ) -> UUID:
     if not re.fullmatch(r"[!-~]{1,1024}", raw):
         raise ValueError("Invalid provider key")
+    if name == "gateway" and not re.fullmatch(r"sk_test_[!-~]+", raw):
+        raise ValueError("Invalid sandbox key")
     uid = uuid4()
     encrypted = cipher.encrypt(raw, purpose=f"provider:{name}:{uid}", user_id=owner)
     await db.execute(
@@ -156,6 +165,8 @@ def _audit(provider: RowMapping, sms: SmsPolicy) -> dict[str, object]:
         else {
             "environment": config.get("environment", "sandbox"),
             "merchant": bool(config.get("merchant")),
+            "return_configured": provider["return_id"] is not None,
+            "webhook_configured": provider["webhook_id"] is not None,
             "callback": bool(config.get("callback_url")),
             "return": bool(config.get("return_url")),
         },
@@ -184,7 +195,9 @@ async def _audit_change(
             "revision": latest["revision"],
             "actor": actor,
             "reason": reason,
-            "changed": latest["key_id"] != old["key_id"],
+            "changed": any(
+                latest[k] != old[k] for k in ("key_id", "webhook_id", "return_id")
+            ),
             "enabled": latest["enabled"],
             "before": json.dumps(_audit(old, before)),
             "after": json.dumps(_audit(latest, after)),
@@ -193,32 +206,75 @@ async def _audit_change(
     )
 
 
-async def _sms_policy(
-    db: AsyncConnection, actor: int, policy: Policy, sms: SmsPolicy, reason: str
-) -> None:
-    if policy.rules.sms == sms:
-        return
-    revision = policy.revision + 1
-    await db.execute(
-        text("""
-        UPDATE shop.rules SET revision=:rev,
-            value=jsonb_set(value,'{sms}',CAST(:sms AS jsonb)) WHERE singleton
-    """),
-        {"rev": revision, "sms": sms.model_dump_json()},
+async def signing_secret(
+    db: AsyncConnection, cipher: PrivateData, kind: str, uid: UUID
+) -> SecretStr:
+    row = (
+        await db.execute(
+            text(
+                "SELECT owner_id, encrypted FROM shop.signing_keys WHERE id=:id AND kind=:kind"
+            ),
+            {"id": uid, "kind": kind},
+        )
+    ).one()
+    return SecretStr(
+        cipher.decrypt(
+            row.encrypted, purpose=f"payment:{kind}:{uid}", user_id=row.owner_id
+        )
     )
+
+
+async def _signing(
+    db: AsyncConnection,
+    cipher: PrivateData | None,
+    actor: int,
+    row: RowMapping,
+    kind: str,
+    value: SecretStr,
+    reason: str,
+) -> UUID | None:
+    current: UUID | None = row[kind + "_id"]
+    if (
+        cipher
+        and current
+        and (await signing_secret(db, cipher, kind, current)).get_secret_value()
+        in reason
+    ):
+        raise ValueError("Private value in reason")
+    raw = value.get_secret_value()
+    if not raw:
+        return current
+    prefix = "rds_" if kind == "return" else "whsec_"
+    if (
+        not cipher
+        or row["name"] != "gateway"
+        or not re.fullmatch(prefix + r"[!-~]{1,1018}", raw)
+        or raw in reason
+    ):
+        raise ValueError("Invalid signing secret")
+    uid = uuid4()
+    encrypted = cipher.encrypt(raw, purpose=f"payment:{kind}:{uid}", user_id=actor)
     await db.execute(
-        text("""
-        INSERT INTO shop.rule_changes(revision,actor_id,reason,previous,current_value)
-        VALUES (:rev,:actor,:reason,CAST(:before AS jsonb),CAST(:after AS jsonb))
-    """),
-        {
-            "rev": revision,
-            "actor": actor,
-            "reason": reason,
-            "before": json.dumps(policy.rules.audit()),
-            "after": json.dumps(policy.rules.model_copy(update={"sms": sms}).audit()),
-        },
+        text(
+            "INSERT INTO shop.signing_keys(id,kind,owner_id,encrypted) VALUES (:id,:kind,:owner,:value)"
+        ),
+        {"id": uid, "kind": kind, "owner": actor, "value": encrypted},
     )
+    return uid
+
+
+def _limits(rules: Rules) -> bool:
+    return bool(
+        rules.minimum
+        and rules.maximum
+        and max(1000, rules.minimum) <= min(200_000_000, rules.maximum)
+    )
+
+
+def _clean_reason(value: str) -> str:
+    if re.search(r"(?:rds_|whsec_|[sr]k_(?:live|test)_)", value):
+        raise ValueError("Private value in reason")
+    return _clean(value, 1, 160)
 
 
 class Providers:
@@ -236,7 +292,8 @@ class Providers:
         name: Service,
         templates: list[Template] | None = None,
     ) -> dict[str, Any]:
-        sms = (await load_policy(db)).rules.sms if name == "sms" else None
+        rules = (await load_policy(db)).rules
+        sms = rules.sms if name == "sms" else None
         row = await _load(db, name)
         history = await db.execute(
             text("""
@@ -272,7 +329,27 @@ class Providers:
             else None,
             "configured": configured,
             "available": available,
-            "can_enable": tested and name == "sms",
+            "return_configured": row["return_id"] is not None,
+            "webhook_configured": row["webhook_id"] is not None,
+            "connected": row["last_test_result"]
+            in (
+                "ok",
+                "template_pending",
+                "template_rejected",
+                "template_invalid",
+                "template_missing",
+            ),
+            "template_count": row["template_count"],
+            "can_enable": tested
+            and (
+                name == "sms"
+                or bool(
+                    row["return_id"]
+                    and row["webhook_id"]
+                    and row["gateway"].get("merchant")
+                    and _limits(rules)
+                )
+            ),
             "healthy": tested and not row["last_error"],
             "history": [dict(r) for r in history.mappings()],
             "templates": templates,
@@ -331,31 +408,32 @@ class Providers:
         api_key: SecretStr,
         sms: SmsPolicy | None,
         gateway: GatewayConfig | None,
+        return_secret: SecretStr = _EMPTY,
+        webhook_secret: SecretStr = _EMPTY,
     ) -> dict[str, Any]:
         async with self.shop.engine.begin() as db:
             await owner_only(self.shop, db, actor)
-            policy = await load_policy(db, write=name == "sms")
+            policy = await load_policy(db, write=True)
             row = await _load(db, name, write=True)
             if row["revision"] != revision:
                 raise ConflictError
-            reason = _clean(reason, 1, 160)
-            previous_key = self._key(row, reason)
+            reason = _clean_reason(reason)
+            self._key(row, reason)
             if (name == "sms") != (sms is not None) or (name == "gateway") != (
                 gateway is not None
             ):
                 raise ValueError("Wrong provider settings")
             if gateway:
-                gateway.validate_origin(self.panel_origin)
+                gateway = endpoints(gateway, self.panel_origin)
             raw = api_key.get_secret_value()
             key_id = row["key_id"]
             previous_gateway = GatewayConfig.model_validate(row["gateway"])
-            if (
-                gateway
-                and key_id
-                and gateway.environment != previous_gateway.environment
-                and (not raw or api_key == previous_key)
-            ):
-                raise ValueError("A new key is required when switching environments")
+            rid = await _signing(
+                db, self.cipher, actor, row, "return", return_secret, reason
+            )
+            wid = await _signing(
+                db, self.cipher, actor, row, "webhook", webhook_secret, reason
+            )
             if raw:
                 if not self.cipher or raw in reason:
                     raise ValueError("Invalid provider key")
@@ -364,6 +442,8 @@ class Providers:
             new_sms = sms or old_sms
             changed = bool(
                 raw
+                or rid != row["return_id"]
+                or wid != row["webhook_id"]
                 or (gateway and gateway != previous_gateway)
                 or (old_sms.template_id, old_sms.parameter)
                 != (new_sms.template_id, new_sms.parameter)
@@ -371,21 +451,37 @@ class Providers:
             if not changed and new_sms == old_sms and enabled == row["enabled"]:
                 raise ValueError("Unchanged settings")
             if enabled and (
-                name != "sms"
-                or not self.phone_ready
+                (name == "sms" and (not self.phone_ready or not new_sms.template_id))
+                or (
+                    gateway
+                    and (
+                        not gateway.merchant
+                        or not rid
+                        or not wid
+                        or not _limits(policy.rules)
+                    )
+                )
                 or not self.cipher
                 or not key_id
-                or not new_sms.template_id
                 or changed
                 or row["last_test_result"] != "ok"
             ):
                 raise ValueError("Provider not verified")
-            if sms:
-                await _sms_policy(db, actor, policy, sms, reason)
+            methods = list(policy.rules.methods)
+            if gateway:
+                if enabled and Method.GATEWAY not in methods:
+                    methods.append(Method.GATEWAY)
+                if not enabled and Method.GATEWAY in methods:
+                    methods.remove(Method.GATEWAY)
+            updated = Rules.model_validate(
+                {**policy.rules.model_dump(), "sms": new_sms, "methods": tuple(methods)}
+            )
+            if updated != policy.rules:
+                await write_rules(db, actor, policy, updated, reason)
             await db.execute(
                 text("""
                 UPDATE shop.providers SET revision=revision+1,key_id=:key,enabled=:enabled,
-                    gateway=CAST(:gateway AS jsonb),testing=NULL,testing_until=NULL,
+                    gateway=CAST(:gateway AS jsonb),return_id=:rid, webhook_id=:wid,template_count=CASE WHEN NOT :reset THEN template_count END,testing=NULL,testing_until=NULL,
                     last_test_at=CASE WHEN NOT :reset THEN last_test_at END,
                     last_test_result=CASE WHEN NOT :reset THEN last_test_result END,
                     last_error=CASE WHEN NOT :reset THEN last_error END,
@@ -397,6 +493,8 @@ class Providers:
                     "key": key_id,
                     "enabled": enabled,
                     "reset": changed,
+                    "rid": rid,
+                    "wid": wid,
                     "gateway": gateway.model_dump_json() if gateway else "{}",
                 },
             )
@@ -405,6 +503,7 @@ class Providers:
                 await db.execute(
                     text("""
                     DELETE FROM shop.provider_keys k WHERE id=:id
+                    AND NOT EXISTS(SELECT 1 FROM shop.payments p WHERE p.key_id=k.id)
                     AND NOT EXISTS(SELECT 1 FROM shop.gateway_orders g WHERE g.key_id=k.id)
                 """),
                     {"id": row["key_id"]},
@@ -426,7 +525,7 @@ class Providers:
             row = await _load(db, name, write=True)
             if row["revision"] != revision or row["busy"] or row["throttled"]:
                 raise ConflictError
-            reason = _clean(reason, 1, 160)
+            reason = _clean_reason(reason)
             key = self._key(row, reason)
             await db.execute(
                 text("""
@@ -437,15 +536,20 @@ class Providers:
             )
 
         templates: list[Template] = []
+        merchant = ""
+        retry = 0
+        count = None
         if not self.cipher:
             result = "unavailable"
         elif not key:
             result = "key_missing"
         elif name == "gateway":
             config = GatewayConfig.model_validate(row["gateway"])
-            result = await check_account(client, key, config)
+            result, merchant, retry = await check_account(client, key, config)
         else:
-            result, templates = await SmsClient(key, client).templates(policy.rules.sms)
+            sender = SmsClient(key, client)
+            result, templates = await sender.templates(policy.rules.sms)
+            count = sender.template_count
 
         async with self.shop.engine.begin() as db:
             await owner_only(self.shop, db, actor)
@@ -460,12 +564,19 @@ class Providers:
             await db.execute(
                 text("""
                 UPDATE shop.providers SET revision=revision+1,testing=NULL,testing_until=NULL,
-                    last_test_at=clock_timestamp(),last_test_result=:result,
+                    last_test_at=clock_timestamp(),last_test_result=:result,template_count=:count,
+                    gateway=CASE WHEN CAST(:merchant AS text)<>'' THEN jsonb_set(gateway,'{merchant}',to_jsonb(CAST(:merchant AS text))) ELSE gateway END,
                     last_error=nullif(:result,'ok'),
-                    retry_at=CASE WHEN :result='rate_limited' THEN clock_timestamp()+interval '60 seconds' END
+                    retry_at=CASE WHEN :result='rate_limited' THEN clock_timestamp()+make_interval(secs=>:retry) END
                 WHERE name=:name
             """),
-                {"name": name, "result": result},
+                {
+                    "name": name,
+                    "result": result,
+                    "count": count,
+                    "merchant": merchant,
+                    "retry": retry or 60,
+                },
             )
             await _audit_change(db, current, actor, reason, sms, sms, result)
             return await self._state(db, name, templates)
@@ -482,17 +593,17 @@ async def sms_enabled(db: AsyncConnection) -> bool:
 
 
 async def operation(
-    db: AsyncConnection, name: Service, revision: int, result: str
+    db: AsyncConnection, name: Service, revision: int, result: str, *, retry: int = 60
 ) -> None:
     await db.execute(
         text("""
         UPDATE shop.providers SET last_operation_at=clock_timestamp(),
             last_operation_result=:result,
-            last_error=CASE WHEN :result NOT IN ('sent','paid','pending','creating','verify_payment') THEN :result END,
-            retry_at=CASE WHEN :result='rate_limited' THEN clock_timestamp()+interval '60 seconds' ELSE retry_at END
+            last_error=CASE WHEN :result NOT IN ('sent','paid','pending','requires_payment','processing','partially_paid','succeeded','expired','canceled') THEN :result END,
+            retry_at=CASE WHEN :result='rate_limited' THEN greatest(retry_at,clock_timestamp()+make_interval(secs=>:retry)) ELSE retry_at END
         WHERE name=:name AND revision=:revision
     """),
-        {"name": name, "revision": revision, "result": result},
+        {"name": name, "revision": revision, "result": result, "retry": retry},
     )
 
 

@@ -4,6 +4,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+import httpx
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -16,10 +17,13 @@ from starlette.middleware.base import RequestResponseEndpoint
 from starlette.responses import Response
 
 from app.auth import Auth
+from app.bezanbecard import Contract
 from app.config import Settings
 from app.finance_api import router as finance_router
+from app.gateway import BezanCard
 from app.identity_api import router as identity_router
 from app.panel import router
+from app.payment_api import router as payment_router
 from app.provider_api import router as provider_router
 from app.shop import ConflictError
 from app.wallet import DuplicateTransfer, LimitExceeded
@@ -52,7 +56,26 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 else ""
             )
             logger.info("startup environment=%s", settings.environment)
-            yield
+            if not settings.data_key.get_secret_value():
+                yield
+            else:
+                async with (
+                    httpx.AsyncClient(
+                        trust_env=False, follow_redirects=False
+                    ) as client,
+                    asyncio.TaskGroup() as tasks,
+                ):
+                    gateway = BezanCard(
+                        engine,
+                        settings.data_key,
+                        settings.panel_origin,
+                        Contract(client),
+                    )
+                    worker = tasks.create_task(gateway.run())
+                    try:
+                        yield
+                    finally:
+                        worker.cancel()
     finally:
         await engine.dispose()
 
@@ -62,6 +85,7 @@ app.include_router(router)
 app.include_router(finance_router)
 app.include_router(identity_router)
 app.include_router(provider_router)
+app.include_router(payment_router)
 assets = Path(__file__).resolve().parent.parent / "frontend" / "dist"
 if assets.is_dir():
     app.mount("/admin", StaticFiles(directory=assets, html=True), name="admin")
@@ -119,7 +143,7 @@ async def live() -> dict[str, str]:
 async def check_database(engine: AsyncEngine) -> bool:
     async with engine.connect() as conn:
         return bool(
-            await conn.scalar(text("SELECT version_num FROM alembic_version")) == "0009"
+            await conn.scalar(text("SELECT version_num FROM alembic_version")) == "0010"
         )
 
 

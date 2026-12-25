@@ -21,6 +21,10 @@ class TestRequest(Confirmed):
 class ProviderChange(TestRequest):
     enabled: StrictBool
     api_key: SecretStr = Field(default=SecretStr(""), max_length=1024, repr=False)
+    return_secret: SecretStr = Field(default=SecretStr(""), max_length=1024, repr=False)
+    webhook_secret: SecretStr = Field(
+        default=SecretStr(""), max_length=1024, repr=False
+    )
     sms: SmsPolicy | None = None
     gateway: GatewayConfig | None = None
 
@@ -51,6 +55,8 @@ async def save(
         body.reason,
         enabled=body.enabled,
         api_key=body.api_key,
+        return_secret=body.return_secret,
+        webhook_secret=body.webhook_secret,
         sms=body.sms,
         gateway=body.gateway,
     )

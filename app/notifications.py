@@ -41,6 +41,7 @@ class Notice:
     reason: str
     balance_after: int | None
     method: str
+    sandbox: bool = False
 
 
 async def claim(shop: Shop) -> Notice | None:
@@ -59,7 +60,7 @@ async def claim(shop: Shop) -> Notice | None:
                 FROM selected WHERE n.event_id=selected.event_id RETURNING n.event_id
             )
             SELECT c.event_id,e.state,e.deposit_id,d.user_id,d.amount,
-                e.reason,j.balance_after,d.method
+                e.reason,j.balance_after,d.method,d.sandbox
             FROM claimed c JOIN shop.deposit_events e ON c.event_id=e.id
             JOIN shop.deposits d ON e.deposit_id=d.id
             LEFT JOIN shop.journal j ON j.deposit_id=d.id
@@ -100,7 +101,7 @@ async def process(shop: Shop, bot: Bot) -> bool:
     state = "sent"
     delay = 0
     try:
-        if n.state not in ("settled", "rejected"):
+        if n.sandbox or n.state not in ("settled", "rejected"):
             state = "skipped"
         else:
             await send_notice(bot, n, (await shop.snapshot()).appearance)
