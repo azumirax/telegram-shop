@@ -131,5 +131,12 @@ def check_verification_file(site: TestClient, dist: Path) -> None:
             assert result.content == b"" and result.headers["content-length"] == "0"
             assert result.headers["content-type"].startswith("text/plain")
             assert result.headers["x-robots-tag"] == "noindex"
+            for value in ("bytes=0-", "bytes=0-1023", "bytes=0-0"):
+                partial = site.request(
+                    method, "/" + filename, headers={"Host": host, "Range": value}
+                )
+                assert partial.status_code == 200 and not partial.history
+                assert partial.headers["accept-ranges"] == "none"
+                assert partial.headers["content-length"] == "0" and not partial.content
     assert site.get("/56689578.txt").status_code == 404
     assert site.get("/" + filename, headers={"Host": "example.org"}).status_code == 400

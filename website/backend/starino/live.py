@@ -1,6 +1,7 @@
 """سایت عمومی فقط خواندنی و کنسول خصوصی روی دو شنونده و فرایند مستقل."""
 
 import json
+import logging
 import re
 import sqlite3
 import threading
@@ -157,12 +158,20 @@ def storefront(
         return FileResponse(dist / "share.png", media_type="image/png")
 
     @app.api_route("/" + ENAMAD_FILE, methods=["GET", "HEAD"], include_in_schema=False)
-    def enamad() -> FileResponse:
-        return FileResponse(
-            dist / ENAMAD_FILE,
+    def enamad(request: Request) -> Response:
+        # A zero-byte verification file has no satisfiable byte ranges.
+        response = Response(
+            (dist / ENAMAD_FILE).read_bytes(),
             media_type="text/plain",
-            headers={"X-Robots-Tag": "noindex"},
+            headers={"X-Robots-Tag": "noindex", "Accept-Ranges": "none"},
         )
+        logging.getLogger("uvicorn.error").info(
+            "enamad-file method=%s range=%s status=%d",
+            request.method,
+            "range" in request.headers,
+            response.status_code,
+        )
+        return response
 
     @app.get("/api/catalog")
     def catalog() -> Data:
