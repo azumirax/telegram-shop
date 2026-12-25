@@ -26,6 +26,7 @@ from aiogram.types import (
     Chat,
     Contact,
     InlineKeyboardMarkup,
+    InputRichBlockButtons,
     InputRichBlockDetails,
     InputRichBlockDivider,
     InputRichBlockSectionHeading,
@@ -1317,6 +1318,63 @@ def test_kyc_trial_edit_back_and_resume(monkeypatch: pytest.MonkeyPatch) -> None
         assert service.case == draft
         service.service.cancel.assert_not_awaited()
         service.service.submit.assert_not_awaited()
+
+    asyncio.run(scenario())
+
+
+def test_kyc_rapid_back_ignores_stale_pause(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def scenario() -> None:
+        c = ChatApp()
+        service = CaseService(c, monkeypatch)
+        c.store.verified = False
+        c.store.trial = True
+        await c.say(BUTTONS["account"].label)
+        await c.clicks("upgrade", "kyc_start")
+        assert service.case
+        draft = service.change(
+            service.case.id, service.case.revision, missing=(), suffix="1234"
+        )
+        await c.clicks("kyc_pause", "kyc_resume", "kyc_edit", "kyc_card")
+        stale_pause = c.tap("kyc_pause")
+        await c.clicks("back", "back")
+        assert c.dialog.case_step == "review"
+
+        remember = c.worker._remember
+        published: list[str] = []
+
+        async def delayed_publish(key: str, d: Dialog) -> None:
+            # Other taps arrive after editing the message, before saving its nonce.
+            await asyncio.sleep(0)
+            await remember(key, d)
+            published.append(d.case_step)
+
+        monkeypatch.setattr(c.worker, "_remember", delayed_publish)
+        for expected in ("pan", "video"):
+            page = c.bot.rich_edits[-1].rich_message
+            assert page and page.blocks
+            assert {
+                b.callback_data
+                for row in page.blocks
+                if isinstance(row, InputRichBlockButtons)
+                for b in row.buttons
+            } == set(c.actions().values())
+            back, repeat = c.tap("back"), c.tap("back")
+            pause, late_pause = c.tap("kyc_pause"), c.tap("kyc_pause")
+            await asyncio.gather(
+                c.feed(stale_pause),
+                c.feed(back),
+                c.feed(repeat),
+                c.feed(pause),
+                c.feed(back),
+            )
+            assert c.dialog.case_step == expected
+            stale_pause = late_pause
+
+        assert published == ["pan", "video"]
+        assert service.case == draft
+        service.service.save.assert_not_awaited()
+        service.service.submit.assert_not_awaited()
+        service.service.cancel.assert_not_awaited()
 
     asyncio.run(scenario())
 
