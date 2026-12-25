@@ -3,10 +3,12 @@
 import hashlib
 import json
 import re
+from html import escape
 from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Request, Response
+from fastapi.responses import HTMLResponse
 from pydantic import SecretStr
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -149,5 +151,29 @@ async def webhook(request: Request) -> Response:
 
 
 @router.get("/return")
-async def payment_return(request: Request) -> Response:
-    return Response(status_code=200 if await returned(request) else 400)
+async def payment_return(request: Request) -> HTMLResponse:
+    valid = await returned(request)
+    if valid:
+        heading = "نتیجه پرداخت را در ربات ببینید"
+        message = "وضعیت پرداخت در ربات به‌روز می‌شود."
+        icon = '<circle cx="12" cy="12" r="10"/><path d="M12 6v6h5"/>'
+    else:
+        heading = "پیوند بازگشت معتبر نیست"
+        message = "برای پیگیری، وضعیت پرداخت را در ربات ببینید."
+        icon = '<path d="M10 4a2.3 2.3 0 0 1 4 0l8 14a2 2 0 0 1-2 3H4a2 2 0 0 1-2-3zM12 9v4m0 4h.01"/>'
+    style = escape(getattr(request.app.state, "return_style", ""))
+    css = f'<link rel="stylesheet" href="{style}">' if style else ""
+    # Neither the URL parameters nor the reported payment state are reflected.
+    return HTMLResponse(
+        f"""<!doctype html>
+<html dir="rtl" lang="fa"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow"><title>{heading}</title>{css}</head>
+<body><main class="payment-return"><section class="panel">
+<div class="icon {"" if valid else "invalid"}" aria-hidden="true">
+<svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">{icon}</svg></div>
+<h1>{heading}</h1><p>{message}</p><p><b>حساب کاربری ← سوابق واریز</b></p>
+<p>تا مشخص شدن نتیجه، دوباره واریز نکنید.</p>
+</section></main></body></html>""",
+        status_code=200 if valid else 400,
+    )

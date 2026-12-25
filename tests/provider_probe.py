@@ -328,6 +328,8 @@ async def _orders(shop: Shop, service: Providers, old_key: str) -> None:
     def pid(k: UUID) -> str:
         return "pay_" + k.hex
 
+    fail_query = False
+
     def fake(req: httpx.Request) -> httpx.Response:
         assert req.headers["Authorization"] == "Bearer " + old_key
         if req.url.path == "/v1/account":
@@ -372,6 +374,8 @@ async def _orders(shop: Shop, service: Providers, old_key: str) -> None:
             return httpx.Response(
                 200, json={"data": [data[pid(resolvable)]], "has_more": False}
             )
+        if fail_query:
+            raise httpx.ReadTimeout("synthetic")
         return httpx.Response(200, json=data[req.url.path.split("/")[-1]])
 
     async def due(k: UUID) -> None:
@@ -427,6 +431,13 @@ async def _orders(shop: Shop, service: Providers, old_key: str) -> None:
         async with users.action(_USER) as a:
             with _fails(PermissionError):
                 await gw.payment(a, original)
+        fail_query = True
+        await due(old)
+        assert await gw.reconcile(old) == State.UNKNOWN
+        async with users.action(_OWNER) as a:
+            unknown = await gw.payment(a, old)
+            assert unknown and not unknown.url and unknown.status == "unknown"
+        fail_query = False
         await _callbacks(engine, original, wh)
         for k in keys:
             data[pid(k)].update(
@@ -458,7 +469,7 @@ async def _orders(shop: Shop, service: Providers, old_key: str) -> None:
             async with users.action(_OWNER) as a:
                 payment = await gw.payment(a, k)
                 assert payment and payment.status == label
-                assert bool(payment.url) == (k == partial)
+                assert not payment.url
         data[pid(expired)].update(
             status="succeeded", amount_received=500003, amount_remaining=0
         )
@@ -524,8 +535,14 @@ async def _callbacks(engine: AsyncEngine, key: UUID, secret: str) -> None:
             url + "&signature=" + sig,
             url + "1",
         ):
-            assert (await client.get(invalid)).status_code == 400
-        assert (await client.get(url)).status_code == 200
+            rejected = await client.get(invalid)
+            assert rejected.status_code == 400 and "معتبر نیست" in rejected.text
+            assert sig not in rejected.text and pid not in rejected.text
+        accepted = await client.get(url)
+        assert accepted.status_code == 200 and "در ربات ببینید" in accepted.text
+        assert all(
+            value not in accepted.text for value in (pid, sig, "succeeded", "<script")
+        )
         assert (
             await client.post(hook, content=body + b" ", headers=headers(body))
         ).status_code == 400

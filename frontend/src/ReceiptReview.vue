@@ -19,7 +19,7 @@ const decisions = { approve: 'تایید واریز', discrepancy: 'ثبت مغ�
 const outcomes = ['واریزی در بانک ثبت نشده است', 'وجه به پرداخت‌کننده برگشت داده شد', 'انتقال پیش از این ثبت شده است']
 const outcome = ref('')
 const review = record.method === 'card' && record.has_receipt && record.state === 'review' && !record.issue
-const handling = record.issue && props.owner
+const handling = record.method === 'card' && record.issue && props.owner
 const canReport = record.method === 'card' && !record.issue && ['review', 'expired', 'rejected', 'settled'].includes(record.state)
 const choice = ref<keyof typeof decisions>(handling ? 'resolve' : review ? 'approve' : 'discrepancy')
 const bank = computed(() => latin(transfer.value).toUpperCase())

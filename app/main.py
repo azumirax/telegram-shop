@@ -88,6 +88,10 @@ app.include_router(provider_router)
 app.include_router(payment_router)
 assets = Path(__file__).resolve().parent.parent / "frontend" / "dist"
 if assets.is_dir():
+    # Use the compiled panel typography without loading its application or session.
+    styles = next((assets / "assets").glob("index-*.css"), None)
+    if styles:
+        app.state.return_style = "/admin/assets/" + styles.name
     app.mount("/admin", StaticFiles(directory=assets, html=True), name="admin")
 
 

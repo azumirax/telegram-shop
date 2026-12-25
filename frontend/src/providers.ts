@@ -1,4 +1,4 @@
-import type { Rules } from './business'
+import { gatewayLabels, type Rules } from './business'
 
 export type ProviderName = 'sms' | 'gateway'
 export interface Template { id: number; parameters: string[] }
@@ -16,6 +16,10 @@ export interface ProviderState {
   available: boolean
   healthy: boolean
   can_enable: boolean
+  return_configured: boolean
+  webhook_configured: boolean
+  connected: boolean
+  template_count: number | null
   sms: Rules['sms'] | null
   gateway: Gateway | null
   last_test_at: string | null
@@ -29,6 +33,7 @@ export interface ProviderState {
 }
 
 const messages: Record<string, string> = {
+  ...gatewayLabels, ambiguous: 'نیاز به بررسی', idempotency_key_reused: 'مغایرت درخواست پرداخت',
   sent: 'ارسال توسط سرویس پذیرفته شد.', ok: 'موفق', key_missing: 'کلید ثبت نشده است.', template_missing: 'قالب پیامک را انتخاب کنید.',
   template_pending: 'قالب در انتظار تایید است.', template_rejected: 'قالب رد شده است.',
   template_invalid: 'شناسه قالب و نام پارامتر را بررسی کنید.', unauthenticated: 'کلید پذیرفته نشد.',
@@ -41,9 +46,21 @@ const messages: Record<string, string> = {
 export function resultLabel(code: string | null) {
   return !code ? 'انجام نشده' : Object.hasOwn(messages, code) ? messages[code] : 'نتیجه نامشخص است.'
 }
-export function validDestination(value: string, origin: string) {
-  if (!value) return true
-  if (!origin.startsWith('https://') || !value.startsWith(origin + '/') || value.length > 2048) return false
-  const path = value.slice(origin.length)
-  return /^\/[a-zA-Z0-9/_.-]+$/.test(path) && !path.includes('..') && !path.includes('//')
+export function gatewayEndpoints(origin: string) {
+  const base = origin + '/payments/bezanbecard/'
+  return [
+    { label: 'بازگشت مشتری', url: base + 'return' },
+    { label: 'وب‌هوک', url: base + 'webhook' },
+  ]
+}
+
+export type Credential = 'api_key' | 'return_secret' | 'webhook_secret'
+export function credentialError(name: ProviderName, field: Credential, value: string) {
+  if (!value) return ''
+  if (!/^[!-~]{1,1024}$/.test(value)) return 'مقدار را بدون فاصله و با نویسه‌های لاتین وارد کنید.'
+  if (name === 'sms') return ''
+  if (field === 'api_key' && !/^sk_test_.+$/.test(value)) return 'فقط کلید مخفی آزمایشی درگاه را وارد کنید.'
+  if (field === 'return_secret' && !/^rds_.{1,1018}$/.test(value)) return 'راز بازگشت مشتری معتبر نیست.'
+  if (field === 'webhook_secret' && !/^whsec_.+$/.test(value)) return 'راز وب‌هوک معتبر نیست.'
+  return ''
 }

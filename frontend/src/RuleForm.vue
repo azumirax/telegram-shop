@@ -18,6 +18,7 @@ const loading = ref(false), stale = ref(false), saved = ref(false)
 const reason = ref(''), failure = ref(''), start = ref('')
 const values = ref({ phone_limit: '', full_limit: '', minimum: '', maximum: '' })
 const active = computed(() => form.value?.channels.filter(c => c.active) ?? [])
+const manualMethods = { card: methodNames.card, manual: methodNames.manual }
 const signals = new AbortController()
 onUnmounted(() => signals.abort())
 function reset(policy: Policy) {
@@ -165,7 +166,7 @@ async function save() {
         </template>
         <template v-else>
           <h2>روش‌های شارژ</h2>
-          <label v-for="(title, key) in methodNames" :key="key" class="flex items-center gap-2">
+          <label v-for="(title, key) in manualMethods" :key="key" class="flex items-center gap-2">
             <input v-model="form.methods" :value="key" type="checkbox" />{{ title }}
           </label>
           <h3 class="pt-4 border-t border-line">محدوده شارژ به تومان</h3>
@@ -207,6 +208,7 @@ async function save() {
           <h2>بررسی واریز</h2>
           <div class="detail"><span>بررسی رسید</span><b>مالک و مدیر مجاز</b></div>
           <div class="detail"><span>درگاه</span><b>استعلام از سرور</b></div>
+          <p class="mt-4 text-sm">درگاه را از بخش سرویس پرداخت فعال یا خاموش کنید.</p>
           <p class="mt-4 text-sm">رسیدها حتی اگر اعلان ارسال نشود، در بخش واریزها در دسترس هستند.</p>
         </template>
       </section>

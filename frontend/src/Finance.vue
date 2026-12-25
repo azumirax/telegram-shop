@@ -4,7 +4,7 @@ import { ArrowRight, ChevronLeft, CircleCheck, Clock3, FileClock, Plus, RefreshC
 import ReceiptReview from './ReceiptReview.vue'
 import FinanceAction from './FinanceAction.vue'
 import Pager from './Pager.vue'
-import { latin, level, methodNames, stamp, stateNames, validQuery, validUser, type Customer,
+import { gatewayStatus, latin, level, methodNames, rial, stamp, stateNames, validQuery, validUser, type Customer,
   type Deposit, type FinancialSummary, type Journal, type Reconciliation } from './business'
 import { digits } from './model'
 import { useListing } from './useListing'
@@ -35,6 +35,8 @@ const { loading, failure, data, page, retry, size } = useListing<Row, FinancialS
   if (tab.value === 'deposits' && stateFilter.value) params.set('state', stateFilter.value)
   return tab.value + '?' + params
 }, () => emit('unauthorized'))
+const entries = computed(() => data.value?.items.map(row => 'state' in row && row.method === 'gateway'
+  ? { ...row, gateway: gatewayStatus(row) } : row))
 function search() {
   if (!valid.value) return
   filter.value = latin(query.value)
@@ -103,7 +105,7 @@ function close(msg = '') {
     <section class="panel">
       <div class="split pb-4 border-b border-line flex-wrap">
         <h2>{{ tab === 'customers' ? 'فهرست کاربران' : tabs[tab] }}</h2>
-        <span class="pill neutral">مبالغ به تومان</span>
+        <span class="pill neutral">{{ entries?.some(row => 'gateway' in row) ? 'مبلغ درخواست به تومان' : 'مبالغ به تومان' }}</span>
       </div>
       <div class="split flex-wrap mt-4">
         <form class="flex gap-2 grow max-w-md" @submit.prevent="search">
@@ -130,7 +132,7 @@ function close(msg = '') {
       </div>
       <template v-else-if="data?.items.length">
         <div class="entry headings mt-5"><span v-for="label in heading[tab]" :key="label">{{ label }}</span></div>
-        <article v-for="row in data.items" :key="'id' in row ? row.id : row.user_id" class="entry">
+        <article v-for="row in entries" :key="'id' in row ? row.id : row.user_id" class="entry">
           <div>
             <bdi class="select-all font-semibold">{{ row.user_id }}</bdi>
             <small v-if="'deposit_id' in row || 'state' in row" class="block text-muted select-all">
@@ -138,12 +140,23 @@ function close(msg = '') {
             </small>
           </div>
           <div><small>{{ heading[tab][1] }}</small>
-            <bdi>{{ ('amount' in row ? row.amount : row.balance).toLocaleString('fa-IR') }}</bdi></div>
+            <bdi>{{ ('amount' in row ? row.amount : row.balance).toLocaleString('fa-IR') }}</bdi>
+            <template v-if="'gateway' in row">
+              تومان
+              <span class="block text-xs text-muted">مبلغ درگاه {{ rial(row.expected_rial) }}</span>
+              <span class="block text-xs text-muted">دریافتی {{ rial(row.received_rial) }}</span>
+            </template>
+          </div>
           <template v-if="'method' in row">
             <div>{{ methodNames[row.method] }}
+              <span v-if="'sandbox' in row && row.sandbox" class="pill neutral">آزمایشی</span>
               <span class="block text-xs text-muted">{{ stamp('at' in row ? row.at : row.created_at) }}</span>
             </div>
-            <template v-if="'state' in row">
+            <div v-if="'gateway' in row" class="gateway">
+              <span class="pill" :class="row.gateway.style">{{ row.gateway.label }}</span>
+              <span class="block text-xs text-muted mt-1">{{ row.gateway.hint }}</span>
+            </div>
+            <template v-else-if="'state' in row">
               <span v-if="row.issue" class="pill review">در انتظار پیگیری</span>
               <span v-else class="pill" :class="row.state">{{ stateNames[row.state] }}</span>
               <button class="btn" :class="{ white: row.state !== 'review' }"
@@ -184,6 +197,7 @@ function close(msg = '') {
 .entry div:not(:first-child) small { display: none; }
 .headings { background: #f5f8f6; padding-block: 10px; font-size: 13px; color: var(--color-muted); border: none; border-radius: 9px; }
 .entry .pill { justify-self: start; padding: 5px 9px; }
+.gateway { grid-column: 4 / -1; }
 .review { background: #ffefd7; color: #874914; }
 .unknown, .open, .sending, .expired { background: #eff3f1; color: var(--color-muted); }
 .rejected { background: #ffebe7; color: #a63427; }
@@ -195,5 +209,6 @@ function close(msg = '') {
   .headings { display: none; }
   .entry div:not(:first-child) small { display: block; font-size: 12px; color: var(--color-muted); }
   .entry .btn { justify-self: start; }
+  .gateway { grid-column: auto; }
 }
 </style>
