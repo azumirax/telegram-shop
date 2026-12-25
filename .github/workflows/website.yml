@@ -38,9 +38,10 @@ jobs:
         run: |
           pipx install uv==0.13.9
           uv sync --locked --python 3.12
-          .venv/bin/ruff check --config pyproject.toml starino tests ../scripts/lab.py ../scripts/package.py ../deploy/state.py
-          .venv/bin/ruff format --check --config pyproject.toml starino tests ../scripts/lab.py ../scripts/package.py ../deploy/state.py
-          .venv/bin/mypy starino tests ../scripts/lab.py ../scripts/package.py ../deploy/state.py
+          bash -n ../deploy/site
+          .venv/bin/ruff check --config pyproject.toml starino tests ../scripts/lab.py ../scripts/package.py ../deploy/state.py ../deploy/check_sms.py
+          .venv/bin/ruff format --check --config pyproject.toml starino tests ../scripts/lab.py ../scripts/package.py ../deploy/state.py ../deploy/check_sms.py
+          .venv/bin/mypy starino tests ../scripts/lab.py ../scripts/package.py ../deploy/state.py ../deploy/check_sms.py
           .venv/bin/python -m pytest -q
       - name: آزمون فروشگاه در مرورگر و اتصال به سرویس محلی
         working-directory: website/frontend

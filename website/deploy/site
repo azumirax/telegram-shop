@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# Install beside state.py and current, in the private website root.
+set -euo pipefail
+umask 077
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+unset CDPATH COMPOSE_FILE COMPOSE_PROJECT_NAME COMPOSE_PROFILES DOCKER_HOST DOCKER_CONTEXT
+root=$(dirname "$(realpath -e "$0")")
+cd "$root"
+[[ $EUID = 0 && $(stat -c '%u:%a' .) = 0:700 && -L current ]]
+export SITE_STATE="$root/state"
+[[ -d $SITE_STATE && ! -L $SITE_STATE && ! -L releases && -f state.py ]]
+release_path=$(realpath -e current)
+export RELEASE=${release_path##*/}
+[[ $RELEASE =~ ^[0-9a-f]{8,64}$ && $release_path = "$root/releases/$RELEASE" ]]
+compose() {
+  local dist="$root/releases/$RELEASE"
+  [[ -f $dist/compose.yaml && ! -L $dist/compose.yaml && ! -L $dist ]] || return 1
+  docker compose -p starino-web -f "$dist/compose.yaml" "$@"
+}
+snapshot() {
+  python3 -I state.py daily state snapshots keys/store.key
+}
+activate() {
+  compose up -d --no-build --wait --wait-timeout 90 </dev/null
+}
+case "${1:-}" in
+  status)
+    echo "release=$RELEASE"
+    compose ps -a --format '{{.Service}} {{.State}} {{.Health}}'
+    systemctl is-active starino-backup.timer
+    ;;
+  logs) compose logs --tail 60 storefront console ;;
+  start) activate ;;
+  stop) compose stop ;;
+  restart) compose restart && activate ;;
+  backup) snapshot ;;
+  destination|contact)
+    [[ -t 0 && -t 1 && -t 2 && $# = 1 ]] || { echo 'فقط پایانهٔ خصوصی، بدون آرگومان اضافی.' >&2; exit 1; }
+    compose exec console python -m starino.runtime "$1"
+    snapshot
+    ;;
+  check-sms) [[ $# = 1 ]]; exec python3 -I -S -B check_sms.py ;;
+  update|rollback)
+    [[ $# = 2 && $2 =~ ^[0-9a-f]{8,64}$ && $2 != "$RELEASE" ]]
+    [[ -d releases/$2 && ! -L releases/$2 && ! -e current.new && ! -L current.new ]]
+    prior=$RELEASE
+    snapshot
+    RELEASE=$2
+    if [[ $1 = update ]]; then compose build storefront; fi
+    docker image inspect "starino-web:$RELEASE" >/dev/null
+    # Schema v2 only. Never migrate backwards, or replace a live database here.
+    python3 -I -c "import sqlite3; assert sqlite3.connect('file:state/database/store.sqlite?mode=ro', uri=True).execute('PRAGMA user_version').fetchone()==(2,)"
+    if ! activate || ! curl -fsS --max-time 10 -o /dev/null https://starino.top/api/catalog; then
+      RELEASE=$prior
+      activate
+      exit 1
+    fi
+    ln -s "releases/$RELEASE" current.new
+    mv -T current.new current
+    ;;
+  plan-remove)
+    echo 'برنامهٔ حذف فقط برای سایت است. پشتیبان و داده حفظ می‌شوند.'
+    echo 'پیش از خروج از سرویس، backup و کنترل سلامت سرویس‌های مجاور الزامی است.'
+    compose config --services
+    compose config --networks
+    echo 'فقط بلوک starino.top پس از اعتبارسنجی مستقل قابل جداسازی است.'
+    ;;
+  *) echo 'status logs start stop restart backup destination contact check-sms update VERSION rollback VERSION plan-remove' >&2; exit 2 ;;
+esac
