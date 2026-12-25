@@ -49,9 +49,7 @@ services:
     mem_limit: 48m
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
-    volumes:
-      - ./redirect.caddy:/etc/caddy/Caddyfile:ro
-      - ./dist/56689577.txt:/srv/56689577.txt:ro
+    volumes: ["./redirect.caddy:/etc/caddy/Caddyfile:ro"]
     tmpfs: ["/data","/config"]
 networks:
   site:

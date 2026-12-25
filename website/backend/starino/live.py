@@ -1,7 +1,6 @@
 """سایت عمومی فقط خواندنی و کنسول خصوصی روی دو شنونده و فرایند مستقل."""
 
 import json
-import logging
 import re
 import sqlite3
 import threading
@@ -23,7 +22,6 @@ from .storage import transaction
 CLOSED = "فعلاً سامانه احراز هویت شماره تلفن فعال نیست."
 BLOCKED = frozenset({"ordering", "login"})
 ADMIN_ORIGIN = "http://127.0.0.1:4195"
-ENAMAD_FILE = "56689577.txt"
 Data = dict[str, Any]
 
 
@@ -50,6 +48,8 @@ def protect(app: FastAPI, origin: str, *, private: bool) -> None:
             status_code=422,
         )
 
+    seal_source = "" if private else " https://trustseal.enamad.ir/logo.aspx"
+
     @app.middleware("http")
     async def boundary(req: Request, call_next: RequestResponseEndpoint) -> Response:
         route = req.url.path
@@ -57,15 +57,15 @@ def protect(app: FastAPI, origin: str, *, private: bool) -> None:
         # Reject unavailable operations before parsing payloads, cookies or opening the database.
         host = req.headers.get("host", "")
         authority = origin.split("//", 1)[1]
-        # A verifier may explicitly include the default HTTPS port in Host.
-        verification_request = (
+        # HTTP clients may explicitly include the default HTTPS port in Host.
+        public_home = (
             not private
-            and route in ("/", "/" + ENAMAD_FILE)
+            and route == "/"
             and method in ("GET", "HEAD")
             and origin == public.BASE.rstrip("/")
             and host.lower() in (authority, authority + ":443")
         )
-        if not verification_request and host != authority:
+        if not public_home and host != authority:
             return Response(status_code=400)
         if (
             not private
@@ -97,7 +97,7 @@ def protect(app: FastAPI, origin: str, *, private: bool) -> None:
                 "Referrer-Policy": "no-referrer",
                 "X-Content-Type-Options": "nosniff",
                 "X-Frame-Options": "DENY",
-                "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+                "Content-Security-Policy": f"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data: blob:{seal_source}; font-src 'self' data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
                 "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
                 "Cache-Control": "no-store"
                 if private or route.startswith("/api/") or route == "/login"
@@ -156,22 +156,6 @@ def storefront(
     @app.get("/share.png")
     def share() -> Response:
         return FileResponse(dist / "share.png", media_type="image/png")
-
-    @app.api_route("/" + ENAMAD_FILE, methods=["GET", "HEAD"], include_in_schema=False)
-    def enamad(request: Request) -> Response:
-        # A zero-byte verification file has no satisfiable byte ranges.
-        response = Response(
-            (dist / ENAMAD_FILE).read_bytes(),
-            media_type="text/plain",
-            headers={"X-Robots-Tag": "noindex", "Accept-Ranges": "none"},
-        )
-        logging.getLogger("uvicorn.error").info(
-            "enamad-file method=%s range=%s status=%d",
-            request.method,
-            "range" in request.headers,
-            response.status_code,
-        )
-        return response
 
     @app.get("/api/catalog")
     def catalog() -> Data:

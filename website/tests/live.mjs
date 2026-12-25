@@ -6,6 +6,7 @@ import { once } from 'node:events'
 import { existsSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { createInterface } from 'node:readline'
+import { checkSeal, sealImage } from './seal.mjs'
 
 const { chromium, expect } = createRequire(new URL('../frontend/package.json', import.meta.url))('@playwright/test')
 const routes = ['', 'services', 'prices', 'stars', 'premium', 'about', 'contact', 'faq', 'guide', 'delivery', 'refunds', 'terms', 'privacy']
@@ -94,6 +95,11 @@ async function openPage(origin, width, privatePanel = false) {
   await page.route('**/*', route => {
     const req = route.request()
     const url = new URL(req.url())
+    if (!privatePanel && req.method() === 'GET' && req.resourceType() === 'image' && req.url() === sealImage) {
+      // Exercise the unavailable-image state without contacting the issuer in local tests.
+      assert.equal(req.headers().referer, origin + '/')
+      return route.fulfill({ status: 204 })
+    }
     requests++
     const safePublic = req.method() === 'GET'
       ? req.resourceType() === 'document' || url.pathname === '/api/catalog'
@@ -115,6 +121,7 @@ async function inspectPages(page, site) {
     assert.equal(response.status(), 200)
     const url = canonical + slug
     await expect(page.locator('main h1')).toBeVisible()
+    await checkSeal(page, response)
     await expect(page.locator('link[rel=canonical]')).toHaveAttribute('href', url)
     await expect(page.locator('meta[property="og:url"]')).toHaveAttribute('content', url)
     await expect(page.locator('meta[property="og:image"]')).toHaveAttribute('content', canonical + 'share.png')

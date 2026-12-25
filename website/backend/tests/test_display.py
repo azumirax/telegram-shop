@@ -42,8 +42,7 @@ def test_additive_schema_and_public_controls(tmp_path: Path) -> None:
     site = TestClient(
         live.storefront(db, tmp_path, refresh=False), base_url="https://starino.top"
     )
-    check_homepage_verification(site)
-    check_verification_file(site, tmp_path)
+    check_public_homepage(site)
     assert admin.get(url).status_code == 403
     admin.headers["Authorization"] = "Bearer " + credentials["reviewer"]
     assert admin.get(url).status_code == 403
@@ -101,12 +100,13 @@ def test_additive_schema_and_public_controls(tmp_path: Path) -> None:
     assert not site.get("/api/catalog").json()["login_enabled"]
 
 
-def check_homepage_verification(site: TestClient) -> None:
-    tag = '<meta name="enamad" content="56689577" />'
-    assert tag in (Path(__file__).parents[2] / "deploy/redirect.caddy").read_text()
+def check_public_homepage(site: TestClient) -> None:
     home = site.get("/")
-    assert home.status_code == 200 and home.text.count('name="enamad"') == 1
-    assert "<head>\n" + tag + "\n" in home.text[:128]
+    assert home.status_code == 200 and '<meta name="enamad"' not in home.text
+    assert (
+        "https://trustseal.enamad.ir/logo.aspx"
+        in home.headers["content-security-policy"]
+    )
     for host in ("starino.top", "STARINO.TOP", "starino.top:443"):
         headers = {"Host": host}
         assert site.get("/", headers=headers).content == home.content
@@ -116,27 +116,4 @@ def check_homepage_verification(site: TestClient) -> None:
     for host in ("starino.top:80", "starino.top.example", "www.starino.top"):
         assert site.get("/", headers={"Host": host}).status_code == 400
     for path in ("/contact", "/login", "/api/catalog"):
-        assert tag not in site.get(path).text
         assert site.get(path, headers={"Host": "starino.top:443"}).status_code == 400
-
-
-def check_verification_file(site: TestClient, dist: Path) -> None:
-    filename = "56689577.txt"
-    source = Path(__file__).parents[2] / "deploy" / filename
-    assert (dist / filename).write_bytes(source.read_bytes()) == 0
-    for host in ("starino.top", "starino.top:443"):
-        for method in ("GET", "HEAD"):
-            result = site.request(method, "/" + filename, headers={"Host": host})
-            assert result.status_code == 200 and not result.history
-            assert result.content == b"" and result.headers["content-length"] == "0"
-            assert result.headers["content-type"].startswith("text/plain")
-            assert result.headers["x-robots-tag"] == "noindex"
-            for value in ("bytes=0-", "bytes=0-1023", "bytes=0-0"):
-                partial = site.request(
-                    method, "/" + filename, headers={"Host": host, "Range": value}
-                )
-                assert partial.status_code == 200 and not partial.history
-                assert partial.headers["accept-ranges"] == "none"
-                assert partial.headers["content-length"] == "0" and not partial.content
-    assert site.get("/56689578.txt").status_code == 404
-    assert site.get("/" + filename, headers={"Host": "example.org"}).status_code == 400

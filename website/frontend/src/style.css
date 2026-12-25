@@ -85,6 +85,19 @@ svg { flex: none; display: block }
 .columns p { margin-block: 16px; line-height: 2 }
 .columns > div > a { display: block; width: fit-content; padding-block: 5px }
 .columns a:hover { color: var(--brand) }
+.columns:has(#trust-seal) { grid-template-columns: 1.65fr repeat(3, 1fr) 146px }
+#trust-seal { align-self: center; justify-self: center; width: min(100%, 146px); text-align: center }
+body > #trust-seal { margin: 24px auto }
+#trust-seal a {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 8px; padding: 12px 6px; border: 1px solid var(--line); border-radius: 16px;
+  background: white; font-size: 13px; font-weight: 650; color: #5144b5;
+}
+#trust-seal a:hover { border-color: var(--brand) }
+#trust-seal img { display: block; max-width: 100%; max-height: 122px; object-fit: contain }
+#trust-seal a::after { content: 'استعلام اینماد ↗' }
+.columns #trust-seal:not(.loaded) img { display: none }
+.columns #trust-seal:not(.loaded) a::before { content: 'نماد اعتماد الکترونیکی'; color: var(--ink); font-size: 12px }
 .social { gap: 12px; flex-wrap: wrap }
 .social a { padding: 8px 0; color: #5144b5 }
 .social a:hover { background: transparent }
@@ -103,6 +116,9 @@ svg { flex: none; display: block }
   .actions { margin-inline-start: auto }
   .columns { grid-template-columns: repeat(3, 1fr) }
   .columns > div:first-child { grid-column: 1/-1 }
+  .columns:has(#trust-seal) { grid-template-columns: repeat(3, 1fr) }
+  .columns:has(#trust-seal) > div:first-child { grid-column: 1/3 }
+  #trust-seal { grid-row: 1; grid-column: 3 }
 }
 @media(max-width: 660px) {
   .wrap { width: calc(100% - 36px) }
@@ -111,6 +127,8 @@ svg { flex: none; display: block }
   .support { display: none }
   .login { padding: 8px 12px; min-height: 42px; font-size: 13px; gap: 6px }
   .columns { grid-template-columns: 1fr 1fr; font-size: 13px; gap: 24px 12px; padding-block: 32px 22px }
+  .columns:has(#trust-seal) { grid-template-columns: 1fr 1fr }
+  #trust-seal { grid-row: auto; grid-column: auto }
   .columns > div:last-child { grid-column: 1/-1; display: grid; grid-template-columns: 1fr 1fr; column-gap: 12px }
   .columns h2 { grid-column: 1/-1; margin-bottom: 8px }
   .columns > div > a:not(.brand) { padding-block: 10px }

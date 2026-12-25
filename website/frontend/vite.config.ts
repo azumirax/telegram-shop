@@ -10,6 +10,7 @@ const notices = ['vue', '@lucide/vue', '@fontsource-variable/vazirmatn', '@fonts
 
 export default defineConfig(({mode}) => {
   const live = mode === 'live'
+  const seal = live ? readFileSync('src/enamad.html', 'utf8') : ''
   return {
     base: './',
     resolve: { alias: live ? [{ find: /^\.\.?\/storefront$/, replacement: resolve('src/live.ts') }] : [] },
@@ -21,8 +22,10 @@ export default defineConfig(({mode}) => {
         apply: 'build',
         transformIndexHtml(html) {
           const network = live ? "connect-src 'self'; " : ''
-          const policy = "default-src 'none'; " + network + "script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; form-action 'none'; base-uri 'none'"
+          const sealSource = live ? ' https://trustseal.enamad.ir/logo.aspx' : ''
+          const policy = "default-src 'none'; " + network + "script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:" + sealSource + "; font-src data:; form-action 'none'; base-uri 'none'"
           return html.replace('<head>', '<head><meta http-equiv="Content-Security-Policy" content="'+policy+'">')
+            .replace('</noscript>', '</noscript>' + seal)
             .replace('</body>', '<!--\n'+notices+'\n-->\n</body>')
             .replace('<!--robots-->',live ? '' : '<meta name="robots" content="noindex,nofollow,noarchive">')
             .replace('<!--edition-->',live ? '' : ' · پیش‌نمایش')

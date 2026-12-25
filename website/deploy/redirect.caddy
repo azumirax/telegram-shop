@@ -4,41 +4,7 @@
 	auto_https off
 }
 :8081 {
-	@enamad {
-		host starino.top
-		path /56689577.txt
-		method GET HEAD
-	}
-	handle @enamad {
-		header X-Robots-Tag noindex
-		header Cache-Control no-cache
-		file_server {
-			root /srv
-		}
-	}
-	@home {
-		host starino.top
-		path /
-		method GET HEAD
-	}
-	handle @home {
-		header Location https://starino.top{uri}
-		header Content-Type "text/html; charset=utf-8"
-		respond `<!doctype html>
-<html lang="fa" dir="rtl">
-<head>
-<meta name="enamad" content="56689577" />
-<meta charset="UTF-8">
-<title>استارینو</title>
-</head>
-<body><a href="https://starino.top/">استارینو</a></body>
-</html>` 301
-	}
 	@site host starino.top
-	handle @site {
-		redir https://starino.top{uri} 308
-	}
-	handle {
-		respond 404
-	}
+	redir @site https://starino.top{uri} 308
+	respond 404
 }

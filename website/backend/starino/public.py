@@ -100,10 +100,6 @@ def render(
             '<meta name="starino-private" content="local">',
             '<meta property="og:image" content="https://starino.top/share.png">',
         )
-        if slug == "":
-            doc = doc.replace(
-                "<head>", '<head>\n<meta name="enamad" content="56689577" />\n', 1
-            )
         if slug == "login":
             head += '<meta name="robots" content="noindex,nofollow">'
         return doc.replace('<meta charset="UTF-8">', '<meta charset="UTF-8">' + head, 1)

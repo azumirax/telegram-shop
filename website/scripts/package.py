@@ -37,10 +37,6 @@ for module in modules:
 files["dist/index.html"] = dist / "index.html"
 files["dist/pages.json"] = dist / "pages.json"
 files["dist/share.png"] = brand / "share.png"
-verification = site / "deploy/56689577.txt"
-if verification.stat().st_size != 0:
-    raise SystemExit("فایل احراز مالکیت اینماد باید خالی باشد.")
-files["dist/" + verification.name] = verification
 files["dist/console.html"] = site / "console/index.html"
 files["dist/font.woff2"] = (
     site

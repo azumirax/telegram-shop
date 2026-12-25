@@ -29,6 +29,7 @@ const status = computed(() => statusPages[page.value as keyof typeof statusPages
 const open = ref(false)
 const toggle = ref<HTMLButtonElement>()
 const main = ref<HTMLElement>()
+const footerColumns = ref<HTMLElement>()
 function closeMenu() {
   if (open.value) {
     open.value = false
@@ -52,6 +53,16 @@ function activate(event: MouseEvent) {
   if (link.hash && link.hash === location.hash) scrollTop()
 }
 onMounted(() => {
+  // Keep the issuer's original HTML available before Vue starts and without JS.
+  const seal = document.getElementById('trust-seal')
+  if (seal && footerColumns.value) {
+    footerColumns.value.append(seal)
+    const image = seal.querySelector('img')!
+    const update = () => seal.classList.toggle('loaded', image.naturalWidth > 0)
+    image.addEventListener('load', update)
+    image.addEventListener('error', update)
+    update()
+  }
   window.addEventListener('hashchange', navigate)
   navigate()
 })
@@ -95,7 +106,7 @@ onUnmounted(() => window.removeEventListener('hashchange', navigate))
     </main>
     <footer class="foot">
       <div class="wrap">
-        <div class="columns">
+        <div class="columns" ref="footerColumns">
           <div>
             <a class="brand" :href="path('')"><img :src="logo" width="134" height="44" :alt="display.brand"></a>
             <p>فروشگاه مستقل استارز و پرمیوم تلگرام<br>از سال ۲۰۲۴ میلادی</p>

@@ -1,8 +1,9 @@
-// Read-only verification after deployment. No credentials, authentication API or outside links.
+// Read-only verification. Only the issuer's public image can leave the site.
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
+import { checkSeal, sealImage } from './seal.mjs'
 
 const { chromium, expect } = createRequire(new URL('../frontend/package.json', import.meta.url))('@playwright/test')
 const site = 'https://starino.top'
@@ -46,12 +47,22 @@ async function verify(browser, width) {
   let blockAll = false
   let step = 'home'
   const failures = []
+  let sealFetch
   await context.routeWebSocket('**/*', socket => {
     failures.push('unexpected socket')
     return socket.close()
   })
   await context.route('**/*', async route => {
     const request = route.request()
+    if (!blockAll && request.url() === sealImage && request.method() === 'GET' && request.resourceType() === 'image') {
+      assert.equal(request.headers().referer, site + '/')
+      sealFetch ??= route.fetch({maxRedirects: 0, timeout: 8000}).catch(() => null)
+      const result = await sealFetch
+      if (result?.ok() && result.headers()['content-type']?.startsWith('image/')) {
+        return route.fulfill({response: result})
+      }
+      return route.abort()
+    }
     const get = request.method() === 'GET' && allowed.has(request.url())
     const quote = request.method() === 'POST' && request.url() === site + '/api/prices' &&
       request.postData() === JSON.stringify({product: 'stars', amount: 125})
@@ -116,6 +127,7 @@ async function verify(browser, width) {
       const response = await page.goto(url)
       assert.equal(response.status(), 200)
       await expect(page.locator('main h1')).toBeVisible()
+      await checkSeal(page, response)
       await expect(page.locator('link[rel=canonical]')).toHaveAttribute('href', url)
       await expect(page.locator('meta[property="og:image"]')).toHaveAttribute('content', share)
       const title = await page.title()
@@ -126,7 +138,7 @@ async function verify(browser, width) {
         await expect(page.locator('.catalog .later')).toHaveCount(3)
         await page.evaluate(async () => {
           await document.fonts.ready
-          await Promise.all([...document.images].map(img => img.decode()))
+          await Promise.all([...document.images].filter(img => !img.closest('#trust-seal')).map(img => img.decode()))
         })
         await page.waitForFunction(() => window.vitals.lcp > 0)
         const metrics = await page.evaluate(() => ({...window.vitals}))
@@ -135,6 +147,9 @@ async function verify(browser, width) {
           html_bytes: (await response.body()).length,
         }))
         await shot('home')
+        const footer = page.locator('footer')
+        await footer.screenshot({path: join(folder, device + '-footer.png'), animations: 'disabled'})
+        console.log('عرض', width, 'عرض طبیعی تصویر اینماد', await footer.locator('#trust-seal img').evaluate(img => img.naturalWidth))
       }
       if (slug === 'contact') {
         for (const link of links) await expect(page.locator('main a[href="' + link + '"]')).toBeVisible()
