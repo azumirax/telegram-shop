@@ -31,7 +31,8 @@ async function panel(page: Page, name: ProviderName) {
         expect(Object.keys(payload).sort()).toEqual(['confirmed', 'reason', 'revision'])
         stored.last_test_at = '2026-12-25T09:30:00Z'
         stored.last_test_result = stored.gateway || stored.sms?.template_id ? 'ok' : 'template_missing'
-        stored.can_enable = stored.healthy = stored.last_test_result === 'ok'
+        stored.healthy = stored.last_test_result === 'ok'
+        stored.can_enable = !!stored.sms && stored.healthy
         stored.suggestion = { id: 777, parameters: ['OTP'] }
         stored.templates = [stored.suggestion]
       } else {
@@ -39,6 +40,7 @@ async function panel(page: Page, name: ProviderName) {
         expect(typeof payload.api_key).toBe('string')
         mock.keys.push(!!payload.api_key)
         stored.configured ||= !!payload.api_key
+        if (stored.gateway) stored.available = stored.configured
         stored.sms = payload.sms
         stored.gateway = payload.gateway
         stored.enabled = payload.enabled
@@ -121,6 +123,7 @@ test('gateway uses its own settings, blocks unsafe callbacks and never attempts 
   expect(mock.stored.gateway?.merchant).toBe('demo-only')
   expect(mock.stored.sms).toBeNull()
   expect(mock.stored.enabled).toBe(false)
+  await expect(button(page, 'بررسی اتصال')).toBeEnabled()
   await button(page, 'بررسی اتصال').click()
   await expect(page.getByRole('dialog')).toContainText('پرداختی ساخته نمی‌شود')
   await button(page, 'تایید آزمون').click()
