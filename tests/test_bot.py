@@ -1283,6 +1283,44 @@ def test_kyc_draft_edit_resume_and_single_submit(
     asyncio.run(scenario())
 
 
+def test_kyc_trial_edit_back_and_resume(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def scenario() -> None:
+        c = ChatApp()
+        service = CaseService(c, monkeypatch)
+        c.store.verified = False
+        c.store.trial = True
+        await c.say(BUTTONS["account"].label)
+        await c.clicks("upgrade", "kyc_start")
+        for sample in (
+            "sample-card",
+            "sample-pledge",
+            "sample-video",
+            "1234" * 3 + "1238",
+        ):
+            await c.say(sample)
+        assert c.dialog.case_step == "review" and "kyc_submit" not in c.actions()
+        draft = service.case
+
+        await c.clicks("kyc_edit", "kyc_card", "back", "back")
+        assert c.dialog.case_step == "review"
+        await c.clicks("back", "back")
+        assert c.dialog.case_step == "video"
+        await c.clicks("kyc_pause", "kyc_resume", "kyc_edit", "kyc_pledge")
+        await c.clicks("cancel", "back")
+        assert c.dialog.case_step == "pledge"
+        await c.clicks("back")
+        assert c.dialog.case_step == "edit"
+        await c.clicks("kyc_video", "kyc_pause", "kyc_resume", "back", "back")
+        assert c.dialog.case_step == "video"
+        await c.clicks("kyc_pause", "kyc_account", "kyc_status", "kyc_resume")
+        assert c.dialog.case_step == "review" and "kyc_submit" not in c.actions()
+        assert service.case == draft
+        service.service.cancel.assert_not_awaited()
+        service.service.submit.assert_not_awaited()
+
+    asyncio.run(scenario())
+
+
 def test_kyc_limit_and_membership_loss_before_persist(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

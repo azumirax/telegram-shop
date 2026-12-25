@@ -270,6 +270,11 @@ def _page(
 ) -> View:
     _bind(d, c)
     d.case_step = stage
+    # Keep the edit origin only inside its form or the discard prompt over it.
+    if stage not in STEPS and stage != "discard":
+        d.case_editing = False
+    if stage != "discard":
+        d.case_return = ""
     if c and stage != "off" and (stage != "intro" or c.state == "draft"):
         book = replace(book, rules=book.rules.model_copy(update={"kyc": c.policy}))
     if stage in STEPS:
@@ -309,12 +314,12 @@ def _move(d: Dialog, c: Case | None, cmd: str) -> str:
         if d.case_step == "review":
             return "pan"
         if d.case_step in STEPS:
-            if d.case_return == "edit":
+            if d.case_editing:
                 return "edit"
             idx = STEPS.index(d.case_step)
             return STEPS[idx - 1] if idx else "intro"
     if cmd.startswith("kyc_") and cmd[4:] in STEPS and not c.missing:
-        d.case_return = "edit"
+        d.case_editing = True
         return cmd[4:]
     return _status(c)
 
@@ -408,7 +413,6 @@ async def handle(
             if not enabled(action, service):
                 return _page(book, d, c, "off")
             c = await service.save(action, c.id, c.revision, kind, data, msg.message_id)
-            d.case_return = ""
             return _page(book, d, c, _next(c) if c.state == "draft" else _status(c))
     except ValueError:
         return _page(book, d, c, kind, error=True)
