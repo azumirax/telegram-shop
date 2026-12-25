@@ -19,6 +19,7 @@ from app.bot.customer import Card, CustomerFlow, is_form, step
 from app.bot.dialog import CUSTOMER_PAGES, Dialog, can_edit, can_open_web, labels, staff
 from app.bot.telegram import display, remove
 from app.bot.views import render, unavailable
+from app.gateway import BezanCard
 from app.identity import Identity
 from app.phone import PhoneVerification
 from app.shop import ConflictError, Shop, Snapshot
@@ -114,6 +115,7 @@ class Worker:
         card: Card | None = None,
         identity: Identity | None = None,
         data_key: SecretStr = _NO_KEY,
+        gateway: BezanCard | None = None,
     ) -> None:
         self.customer = CustomerFlow(
             shop,
@@ -121,6 +123,7 @@ class Worker:
             card or Card(SecretStr(""), SecretStr(""), SecretStr("")),
             identity,
             data_key,
+            gateway,
         )
         self._last_appearance: Appearance | None = None
         self.shop = shop
@@ -459,6 +462,7 @@ async def run(
     card: Card,
     identity: Identity | None = None,
     data_key: SecretStr = _NO_KEY,
+    gateway: BezanCard | None = None,
 ) -> None:
     from app.notifications import deliver
 
@@ -470,6 +474,7 @@ async def run(
         card=card,
         identity=identity,
         data_key=data_key,
+        gateway=gateway,
     )
     dp = Dispatcher(disable_fsm=True)
     dp.message.register(worker.handle)

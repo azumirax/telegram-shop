@@ -76,7 +76,11 @@ async def claim(shop: Shop) -> Notice | None:
 
 
 async def send_notice(bot: Bot, n: Notice, app: Appearance) -> None:
-    if n.state == "settled":
+    if n.sandbox:
+        message = app.messages["notice_gateway_test"].render(
+            "", "", amount=money(n.amount, app), reference=str(n.deposit_id)
+        )
+    elif n.state == "settled":
         if n.balance_after is None:
             raise ValueError("Missing balance")
         message = app.messages["notice_success"].render(
@@ -101,7 +105,7 @@ async def process(shop: Shop, bot: Bot) -> bool:
     state = "sent"
     delay = 0
     try:
-        if n.sandbox or n.state not in ("settled", "rejected"):
+        if n.state not in ("settled", "rejected"):
             state = "skipped"
         else:
             await send_notice(bot, n, (await shop.snapshot()).appearance)

@@ -188,6 +188,7 @@ class Dialog(BaseModel):
     history_page: int = 1
     deposit: UUID | None = None
     amount: int = 0
+    gateway: bool = False
     undo: dict[str, Button] | None = None
 
     @property
@@ -229,6 +230,7 @@ class Dialog(BaseModel):
         self.case_revision = -1
         self.case_step = self.case_return = ""
         self.amount = self.challenge = 0
+        self.gateway = False
         self.trail = [] if page == "home" else ["home"]
         self.draft = None
         self.undo = None

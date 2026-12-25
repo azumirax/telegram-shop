@@ -19,7 +19,7 @@ from pydantic import SecretStr
 
 from app import identity, wallet
 from app.appearance import CUSTOMER, MESSAGES, Appearance
-from app.bot import verification
+from app.bot import checkout, verification
 from app.bot.dialog import Dialog, rows
 from app.bot.formatting import rich_text
 from app.bot.payment_views import DIGITS as _DIGITS
@@ -35,6 +35,7 @@ from app.bot.payment_views import (
 )
 from app.bot.views import View, choice
 from app.customers import CustomerAction, Customers, MembershipRequired
+from app.gateway import BezanCard
 from app.identity import Identity
 from app.phone import PhoneResult, PhoneVerification, own_mobile
 from app.providers import sms_enabled
@@ -94,14 +95,26 @@ def step(d: Dialog, command: str, app: Appearance) -> None:
         d.goto("contact")
     elif command in {"resend_code", "retry"}:
         d.page = "contact"
-    elif command == "card":
+    elif command in {"card", "gateway"}:
+        d.gateway = command == "gateway"
+        d.deposit = None
+        d.amount = 0
         d.goto("amount")
     elif command == "edit_amount":
         d.page = "amount"
         d.amount = 0
         d.deposit = None
-    elif command == "get_card":
+    elif command in {"get_card", "gw_create"}:
         d.page = "payment"
+    elif command == "gw_check":
+        return
+    elif command == "gw_back":
+        d.start("topup")
+    elif command == "gw_history":
+        page = d.history_page
+        d.start("account")
+        d.goto("history")
+        d.history_page = page
     elif command.startswith("h."):
         d.deposit = UUID(command[2:])
         d.goto("payment")
@@ -273,7 +286,9 @@ class Screen:
                 v,
                 app,
                 "acct_entry",
-                method=phrase(app, "pay_" + r.method).plain,
+                method=phrase(
+                    app, "gw_method" if r.sandbox else "pay_" + r.method
+                ).plain,
                 amount=money(r.amount, app),
                 status=phrase(app, status).plain,
             )
@@ -386,10 +401,12 @@ class Screen:
     def amount(self, action: CustomerAction, s: Statement, msg: Message | None) -> View:
         d, app = self.dialog, self.app
         low, high = self.rules.minimum, self.rules.maximum
+        if d.gateway:
+            low, high = checkout.limits(self.rules)
         assert low and high
         if s.remaining < low:
             return self.limit(s.remaining)
-        v = heading(app, "card")
+        v = heading(app, "gw_heading" if d.gateway else "card")
         body = "pay_amount"
         if msg is not None:
             value = parse_amount(msg.text or "")
@@ -400,9 +417,10 @@ class Screen:
             elif value > s.remaining:
                 return self.limit(s.remaining)
             elif value > high:
-                body = "pay_large"
+                body = "gw_max" if d.gateway else "pay_large"
             else:
-                wallet.check_request(self.rules, action.profile, Method.CARD, value, s)
+                method = Method.GATEWAY if d.gateway else Method.CARD
+                wallet.check_request(self.rules, action.profile, method, value, s)
                 d.amount = value
                 d.deposit = uuid4()
                 d.page = "quote"
@@ -410,10 +428,14 @@ class Screen:
             table(
                 v,
                 app,
-                ("pay_request", money(d.amount, app)),
+                ("gw_credit" if d.gateway else "pay_request", money(d.amount, app)),
                 ("pay_after", money(s.remaining - d.amount, app)),
             )
-            self.add(v, "get_card")
+            if d.gateway:
+                line(v, app, "gw_quote")
+                self.add(v, "gw_create")
+            else:
+                self.add(v, "get_card")
             self.pair(v, "edit_amount", "cancel")
         else:
             line(
@@ -471,6 +493,7 @@ class CustomerFlow:
     card: Card
     verification_service: Identity | None = None
     data_key: SecretStr = _NO_KEY
+    gateway: BezanCard | None = None
 
     async def render(
         self,
@@ -484,6 +507,8 @@ class CustomerFlow:
     ) -> View | None:
         customers = Customers(self.shop, bot)
         try:
+            if cmd in {"gw_create", "gw_check"}:
+                return await self._gateway(customers, actor, d, snap, cmd)
             if d.page == "kyc":
                 return await verification.process(
                     customers, self.verification_service, actor, name, d, snap, cmd, msg
@@ -557,6 +582,76 @@ class CustomerFlow:
             d.active = 0
             d.hint = "acct_join_again"
             return membership(snap.appearance, MembershipRequired((), unavailable=True))
+
+    async def _gateway(
+        self, customers: Customers, actor: int, d: Dialog, snap: Snapshot, cmd: str
+    ) -> View | None:
+        service, key, app = self.gateway, d.deposit, snap.appearance
+        create = cmd == "gw_create"
+        async with customers.action(actor) as a:
+            if not (
+                key and service and checkout.owner(a, snap) and d.page == "payment"
+            ):
+                return checkout.unavailable(app)
+            screen = Screen(app, d, a.policy.rules)
+            if create:
+                if not d.gateway or not await checkout.enabled(service, a, snap):
+                    return checkout.unavailable(app)
+                if d.policy_revision != a.policy.revision:
+                    d.start("topup")
+                    d.policy_revision = a.policy.revision
+                    d.hint = "pay_change"
+                    return await self._page(a, screen, snap, "", "", None, False)
+                if pending := await self._pending(a, sandbox=True):
+                    d.deposit = pending.id
+                    return await self._checkout(a, snap, pending)
+                try:
+                    await service.reserve(a, key, d.amount)
+                except wallet.LimitExceeded as error:
+                    d.start("topup")
+                    return screen.limit(error.remaining)
+            else:
+                record = await wallet.get_deposit(a, key)
+                if not record.sandbox or record.method != Method.GATEWAY:
+                    raise PermissionError
+        # Commit the reservation and release all locks before contacting the provider.
+        try:
+            if create:
+                await service.dispatch(key)
+            else:
+                await service.reconcile(key)
+        except OSError:
+            # An interrupted call can still have reached the provider. Read durable state.
+            pass
+        async with customers.action(actor) as a:
+            record = await wallet.get_deposit(a, key)
+            if create and record.state == State.REJECTED:
+                return checkout.unavailable(app, failed=True)
+            return await self._checkout(a, snap, record)
+
+    async def _checkout(
+        self, a: CustomerAction, snap: Snapshot, record: Deposit
+    ) -> View:
+        if not (
+            checkout.owner(a, snap)
+            and record.sandbox
+            and record.method == Method.GATEWAY
+        ):
+            return checkout.unavailable(snap.appearance)
+        payment = await self.gateway.payment(a, record.id) if self.gateway else None
+        return checkout.payment(snap.appearance, record, payment)
+
+    @staticmethod
+    async def _pending(a: CustomerAction, *, sandbox: bool) -> Deposit | None:
+        for record in await wallet.recent(a, sandbox=sandbox):
+            if record.sandbox == sandbox and record.state in {
+                State.OPEN,
+                State.REVIEW,
+                State.UNKNOWN,
+                State.SENDING,
+            }:
+                return record
+        return None
 
     async def _phone(
         self, actor: int, screen: Screen, msg: Message | None
@@ -683,12 +778,28 @@ class CustomerFlow:
             if d.page == "account":
                 case = await identity.current(a)
                 screen.has_case = case is not None and case.state != "cancelled"
-        s = await wallet.statement(a)
+        choosing_gateway = d.page in {"amount", "quote"} and d.gateway
+        if d.page == "topup":
+            d.gateway = False
+        if changed and choosing_gateway:
+            d.start("topup")
+            d.hint = "pay_change"
+            choosing_gateway = False
+        if choosing_gateway:
+            if not await checkout.enabled(self.gateway, a, snap):
+                return checkout.unavailable(app)
+            if pending := await self._pending(a, sandbox=True):
+                d.page = "payment"
+                d.deposit = pending.id
+                return await self._checkout(a, snap, pending)
+        s = await wallet.statement(a, sandbox=choosing_gateway)
         if not s.matches:
             v = heading(app, "pay_mismatch", "pay_later")
             screen.support(v)
             screen.add(v, "home")
             return v
+        if choosing_gateway:
+            return screen.amount(a, s, msg)
         sms = bool(
             self.phone
             and rules.sms.template_id
@@ -699,6 +810,8 @@ class CustomerFlow:
             if not d.deposit:
                 raise ConflictError
             record = await wallet.get_deposit(a, d.deposit)
+            if record.sandbox:
+                return await self._checkout(a, snap, record)
             if cmd in {"cancel_invoice", "replace_card"} and can_close(record):
                 result = await wallet.cancel_invoice(a, d.deposit)
                 if cmd == "replace_card" and result == State.REJECTED:
@@ -719,20 +832,12 @@ class CustomerFlow:
                 elif not d.hint:
                     d.hint = "pay_bad_photo"
             return screen.payment(record, self.card, s)
-        pending = None
-        if s.reserved:
-            for record in await wallet.recent(a):
-                if record.state in {
-                    State.OPEN,
-                    State.REVIEW,
-                    State.UNKNOWN,
-                    State.SENDING,
-                }:
-                    pending = record
-                    d.deposit = record.id
-                    break
+        pending = await self._pending(a, sandbox=False) if s.reserved else None
+        if pending:
+            d.deposit = pending.id
         if d.page == "account":
             return screen.account(a, s, name, snap.shop_name, pending, sms)
+        gateway = await checkout.enabled(self.gateway, a, snap)
         if pending:
             d.start("topup")
             d.deposit = pending.id
@@ -751,15 +856,16 @@ class CustomerFlow:
                 screen.add(v, "unpaid")
             else:
                 screen.add(v, "track")
+            if gateway:
+                screen.add(v, "gateway")
             return screen.back(v)
-        limit = rules.full_limit if a.profile.full_at else rules.phone_limit
-        if (
-            Method.CARD not in rules.methods
-            or not self.card.ready
-            or not self.data_key.get_secret_value()
-            or not limit
-            or (not a.profile.verified_at and not sms)
-        ):
+        card = (
+            Method.CARD in rules.methods
+            and self.card.ready
+            and bool(self.data_key.get_secret_value())
+            and bool(a.profile.verified_at or sms)
+        )
+        if not card and not (gateway and d.page == "topup"):
             d.start("topup")
             return None
         if not a.profile.verified_at:
@@ -771,11 +877,16 @@ class CustomerFlow:
             d.start("topup")
             d.hint = "pay_change"
         if d.page == "topup":
-            if s.remaining < (rules.minimum or 0):
+            if s.remaining < (rules.minimum or 0) and not gateway:
                 return screen.limit(s.remaining)
             v = heading(app, "pay_method")
-            table(v, app, ("acct_left", money(s.remaining, app)))
-            screen.add(v, "card")
+            if card:
+                table(v, app, ("acct_left", money(s.remaining, app)))
+            elif gateway:
+                sandbox = await wallet.statement(a, sandbox=True)
+                table(v, app, ("acct_left", money(sandbox.remaining, app)))
+            methods = (["card"] if card else []) + (["gateway"] if gateway else [])
+            screen.add(v, *methods)
             return screen.back(v)
         if cmd == "get_card" and d.deposit:
             try:

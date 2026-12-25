@@ -237,15 +237,19 @@ def _buttons() -> dict[str, Button]:
         ],
         "payments": [
             [("card", "کارت به کارت", "💳")],
-            [("gateway", "بزن به کارت", "🏦")],
+            [("gateway", "بزن به کارت · آزمایشی", "🏦")],
             [("get_card", "دریافت شماره کارت", "")],
             [("edit_amount", "ویرایش مبلغ", "")],
             [("unpaid", "تغییر مبلغ یا لغو", "")],
             [("cancel_invoice", "لغو درخواست", "")],
-            [("pay_gateway", "پرداخت در درگاه", "")],
+            [("pay_gateway", "باز کردن درگاه", "")],
             [("track", "پیگیری پرداخت", "")],
             [("resume_card", "ادامه و ارسال رسید", "")],
             [("replace_card", "واریز نکردم، تغییر مبلغ", "")],
+            [("gw_create", "ساخت لینک پرداخت", "")],
+            [("gw_check", "بررسی وضعیت", "")],
+            [("gw_history", "بازگشت به سوابق", "")],
+            [("gw_back", "بازگشت به افزایش موجودی", "")],
         ],
         "kyc": [
             [("kyc_start", "شروع احراز", "")],
@@ -272,6 +276,7 @@ def _buttons() -> dict[str, Button]:
     }
     colors: dict[str, Color] = {
         "get_card": "success",
+        "gw_create": "success",
         "save": "success",
         "save_reset": "danger",
         "primary": "primary",
@@ -470,6 +475,8 @@ MESSAGE_LABELS.update(KYC_MESSAGES)
 
 
 def _payment_group(key: str) -> str:
+    if key.startswith("gw_") or key == "notice_gateway_test":
+        return "gateways"
     if key == "notice_photo" or "caption" in key:
         return "captions"
     if key in {"admin_uid", "admin_amount", "admin_disabled"}:
@@ -571,7 +578,7 @@ def message_limit(key: str) -> int:
         "pay_unknown",
     }:
         return 96
-    if key == "acct_unit":
+    if key in {"acct_unit", "gw_rial"}:
         return 32
     if key in {
         "edit_visible",
@@ -627,7 +634,12 @@ class Appearance(Model):
     @classmethod
     def extend_legacy_buttons(cls, value: dict[str, Button]) -> dict[str, Button]:
         # تنظیمات ذخیره شده و پیش‌نویس باز فاز دوم گروه‌های تازه را ندارند.
-        legacy = {"unpaid": "هنوز پرداخت نکردم", "cancel_invoice": "لغو فاکتور"}
+        legacy = {
+            "unpaid": "هنوز پرداخت نکردم",
+            "cancel_invoice": "لغو فاکتور",
+            "gateway": "بزن به کارت",
+            "pay_gateway": "پرداخت در درگاه",
+        }
         for name, old in legacy.items():
             if name in value and value[name].title == old:
                 value[name] = value[name].model_copy(

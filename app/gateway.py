@@ -277,7 +277,9 @@ class BezanCard:
         url = ""
         if (
             row["checkout"]
-            and row["result"] in ("requires_payment", "partially_paid")
+            and row["result"] == "requires_payment"
+            and not row["busy"]
+            and not row["received_rial"]
             and row["expires_at"].timestamp() > time.time()
             and await self.enabled(a)
         ):
@@ -299,19 +301,27 @@ class BezanCard:
         return await self._process(key, create=True)
 
     async def reconcile(self, key: UUID) -> State:
-        return await self._process(key, create=False)
+        return await self._process(key, create=False, refresh=True)
 
-    async def _process(self, key: UUID, *, create: bool) -> State:
+    async def _process(
+        self, key: UUID, *, create: bool, refresh: bool = False
+    ) -> State:
         claim = uuid4()
         async with self.engine.begin() as db:
             a, record = await _load(db, key, bound=True)
             row = await _details(db, key)
             if not record.sandbox or row["owner_id"] != record.user_id:
                 raise ConflictError
-            if row["flagged"] and not row["payment_id"]:
-                await _save(db, row, row["result"])
+            if row["busy"] or row["throttled"] or (not row["due"] and not refresh):
                 return record.state
-            if row["busy"] or row["throttled"] or not row["due"]:
+            if row["flagged"] and not row["payment_id"]:
+                if row["due"]:
+                    await db.execute(
+                        text(
+                            "UPDATE shop.payments SET next_check=NULL WHERE operation=:id"
+                        ),
+                        {"id": key},
+                    )
                 return record.state
             if create != (record.state == State.OPEN):
                 return record.state
@@ -396,7 +406,11 @@ class BezanCard:
                 delay = max(
                     result.retry_after, min(900, 10 * 2 ** min(row["checks"], 7))
                 )
-                await _save(db, row, row["result"], result, delay=delay)
+                # A stale unpaid response must not offer another payment after a timeout.
+                label = (
+                    "unknown" if row["result"] == "requires_payment" else row["result"]
+                )
+                await _save(db, row, label, result, delay=delay)
             return state
         await db.execute(
             text("SELECT pg_advisory_xact_lock(:id)"),
@@ -502,7 +516,7 @@ async def _save(
         text("""
         WITH updated AS (
             UPDATE shop.payments SET checking=NULL,lease_until=NULL,result=:label,flagged=flagged OR :flagged,
-                next_check=least(next_check,clock_timestamp()+make_interval(secs=>CAST(:delay AS integer))),
+                next_check=least(CASE WHEN checking IS NOT NULL THEN next_check END,clock_timestamp()+make_interval(secs=>CAST(:delay AS integer))),
                 retry_at=clock_timestamp()+make_interval(secs=>CAST(:retry AS integer))
             WHERE operation=:id RETURNING operation,expected_rial,received_rial
         )

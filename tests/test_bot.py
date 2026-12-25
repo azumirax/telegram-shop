@@ -45,12 +45,13 @@ from app import evidence, identity, wallet
 from app.access import AccessPolicy, Permission
 from app.appearance import BUTTONS, CUSTOMER, Appearance
 from app.appearance import Message as Template
-from app.bot import Worker
+from app.bot import Worker, checkout
 from app.bot.customer import Card
 from app.bot.dialog import Dialog
 from app.bot.telegram import rich
 from app.bot.views import View
 from app.customers import CustomerAction, Customers, MembershipRequired, Profile
+from app.gateway import BezanCard, Payment
 from app.identity import Case, Identity
 from app.phone import PhoneResult, PhoneVerification, SmsPolicy
 from app.rules import Channel, Method, Policy, Rules
@@ -138,10 +139,14 @@ def customer_store(monkeypatch: pytest.MonkeyPatch) -> None:
         )
         yield CustomerAction(cast(AsyncConnection, store), profile, store.policy)
 
-    async def statement(a: CustomerAction) -> wallet.Statement:
+    async def statement(
+        a: CustomerAction, *, sandbox: bool = False
+    ) -> wallet.Statement:
         return wallet.Statement(0, 0, 0, 0, 250000)
 
-    async def recent(a: CustomerAction) -> list[wallet.Deposit]:
+    async def recent(
+        a: CustomerAction, *, sandbox: bool = False
+    ) -> list[wallet.Deposit]:
         return cast(Store, a.db).pending
 
     monkeypatch.setattr(Customers, "action", action)
@@ -1538,3 +1543,257 @@ def test_receipt_photo_routes_use_shared_decision(
         assert not d.finance_data
 
     asyncio.run(scenario())
+
+
+def _enable_gateway(c: ChatApp) -> AsyncMock:
+    c.store.policy = Policy(
+        2, Rules(methods=(Method.GATEWAY,), minimum=1, maximum=500_000_000)
+    )
+    service = AsyncMock(spec=BezanCard)
+    service.enabled.return_value = True
+    c.worker.customer.gateway = service
+    return service
+
+
+def test_gateway_from_topup_to_link_history_and_status(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def scenario() -> None:
+        c = ChatApp()
+        c.store.verified = True
+        service = _enable_gateway(c)
+        original = Customers.action
+        locked = False
+
+        @asynccontextmanager
+        async def action(self: Customers, uid: int) -> AsyncIterator[CustomerAction]:
+            nonlocal locked
+            async with original(self, uid) as a:
+                locked = True
+                yield a
+                locked = False
+
+        async def call(key: UUID) -> wallet.State:
+            assert not locked
+            return wallet.State.UNKNOWN
+
+        async def statement(
+            a: CustomerAction, *, sandbox: bool = False
+        ) -> wallet.Statement:
+            return wallet.Statement(0, 0, 0, 0, 250_000 if sandbox else 0)
+
+        monkeypatch.setattr(Customers, "action", action)
+        monkeypatch.setattr(wallet, "statement", statement)
+        await c.say(BUTTONS["topup"].label)
+        assert "gateway" in c.actions() and "card" not in c.actions()
+        await c.clicks("gateway")
+        assert "۱٬۰۰۰" in (c.bot.edits[-1].text or "")
+        await c.say("۹۹۹")
+        assert c.dialog.page == "amount" and not c.dialog.deposit
+        await c.say("۲۲۰٬۰۰۰")
+        await c.clicks("edit_amount")
+        await c.say("۲۰۰٬۰۰۰")
+        key = c.dialog.deposit
+        assert key and c.dialog.amount == 200000
+        assert "۵۰٬۰۰۰" in (c.bot.edits[-1].text or "")
+        assert set(c.actions()) == {"gw_create", "edit_amount", "cancel"}
+        service.reserve.assert_not_awaited()
+        record = wallet.Deposit(
+            key,
+            OWNER,
+            Method.GATEWAY,
+            200000,
+            wallet.State.UNKNOWN,
+            datetime.now(UTC),
+            None,
+            sandbox=True,
+        )
+        url = "https://bezanbecard.com/checkout/demo"
+        payment = Payment(url, 2000127, 200000, "requires_payment", 0, 2000127)
+        lookup = AsyncMock(return_value=record)
+        monkeypatch.setattr(wallet, "get_deposit", lookup)
+        monkeypatch.setattr(
+            wallet, "history", AsyncMock(return_value=([record], False))
+        )
+        service.payment.return_value = payment
+        service.dispatch.side_effect = service.reconcile.side_effect = call
+        first, replay = c.tap("gw_create"), c.tap("gw_create")
+        await c.feed(first)
+        await c.feed(replay)
+        service.reserve.assert_awaited_once()
+        assert service.reserve.await_args.args[1:] == (key, 200000)
+        service.dispatch.assert_awaited_once_with(key)
+        assert set(c.actions()) == {"gw_check", "gw_history"}
+        assert url not in str(c.cache.data)
+        assert c.bot.inline
+        assert c.bot.inline.inline_keyboard[0][0].url == url
+        text = c.bot.edits[-1].text or ""
+        assert "۲٬۰۰۰٬۱۲۷ ریال" in text and "۲۰۰٬۰۰۰ تومان" in text
+        rich_page = c.bot.rich_edits[-1].rich_message
+        assert (
+            rich_page
+            and rich_page.blocks
+            and any(isinstance(b, InputRichBlockDetails) for b in rich_page.blocks)
+        )
+        assert url in rich_page.model_dump_json()
+        await c.clicks("gw_history")
+        assert "آزمایشی" in (c.bot.edits[-1].text or "")
+        c.restart()
+        c.worker.customer.gateway = service
+        await c.clicks("h." + key.hex)
+        lookup.return_value = replace(record, state=wallet.State.SETTLED)
+        service.payment.return_value = replace(
+            payment, status="succeeded", received_rial=2000127, remaining_rial=0
+        )
+        await c.clicks("gw_check")
+        service.reconcile.assert_awaited_once_with(key)
+        assert "موجودی واقعی" in (c.bot.edits[-1].text or "")
+        assert set(c.actions()) == {"gw_history"}
+        service.dispatch.assert_awaited_once()
+
+    asyncio.run(scenario())
+
+
+def test_gateway_permission_disable_and_pending_recovery() -> None:
+    async def scenario() -> None:
+        for actor in (CUSTOMER_ID, MANAGER, OWNER):
+            c = ChatApp(actor)
+            c.store.verified = actor != OWNER
+            service = _enable_gateway(c)
+            await c.say(BUTTONS["topup"].label)
+            assert "gateway" not in c.actions()
+            service.enabled.assert_not_awaited()
+        c = ChatApp()
+        c.store.verified = True
+        service = _enable_gateway(c)
+        await c.say(BUTTONS["topup"].label)
+        await c.clicks("gateway")
+        await c.say("۲۰۰۰۰۰")
+        service.enabled.return_value = False
+        await c.clicks("gw_create")
+        service.reserve.assert_not_awaited()
+        assert set(c.actions()) == {"gw_back"}
+        await c.clicks("gw_back")
+        assert "gateway" not in c.actions()
+        service.enabled.return_value = True
+        await c.say(BUTTONS["topup"].label)
+        await c.clicks("gateway")
+        await c.say("۲۰۰۰۰۰")
+        c.store.policy = replace(c.store.policy, revision=3)
+        await c.clicks("gw_create")
+        service.reserve.assert_not_awaited()
+        assert c.dialog.page == "topup"
+        key = uuid4()
+        c.store.pending = [
+            wallet.Deposit(
+                key,
+                OWNER,
+                Method.GATEWAY,
+                100000,
+                wallet.State.UNKNOWN,
+                datetime.now(UTC),
+                None,
+                sandbox=True,
+            )
+        ]
+        service.payment.return_value = None
+        await c.clicks("gateway")
+        assert c.dialog.deposit == key and set(c.actions()) == {
+            "gw_check",
+            "gw_history",
+        }
+        service.dispatch.assert_not_awaited()
+        c.store.joined = False
+        await c.clicks("gw_check")
+        assert c.dialog.page == "join"
+        service.reconcile.assert_not_awaited()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "status,expected",
+    [
+        ("processing", "در حال بررسی پرداخت"),
+        ("partially_paid", "۵۰۰٬۱۲۷ ریال"),
+        ("overpaid", "۱۰۰٬۰۰۰ ریال"),
+        ("late", "دیرتر"),
+        ("expired", "تموم شد"),
+        ("canceled", "لغو کرد"),
+        ("requires_review", "نیاز به بررسی"),
+        ("duplicate_transfer", "مغایرت"),
+        ("mismatch", "مغایرت"),
+        ("unknown", "مشخص نیست"),
+        ("succeeded", "مشخص نیست"),
+    ],
+)
+def test_gateway_never_reissues_link_or_credits_ambiguous_payments(
+    status: str, expected: str
+) -> None:
+    r = wallet.Deposit(
+        uuid4(),
+        OWNER,
+        Method.GATEWAY,
+        200000,
+        wallet.State.UNKNOWN,
+        datetime.now(UTC),
+        None,
+        sandbox=True,
+    )
+    p = Payment(
+        "https://bezanbecard.com/checkout/test",
+        2000127,
+        r.amount,
+        status,
+        2100127 if status == "overpaid" else 1500000,
+        500127,
+    )
+    v = checkout.payment(Appearance(), r, p)
+    assert expected in v.plain and expected in rich(v, "nonce").model_dump_json()
+    assert not any(item.url for row in v.keys for item in row)
+    assert v.accepts("gw_check") and v.accepts("gw_history")
+    assert not v.accepts("cancel_invoice") and "شارژ شد" not in v.plain
+
+
+def test_gateway_catalog_preserves_existing_layout_and_premium_text() -> None:
+    old = Appearance().model_dump()
+    for k in list(old["buttons"]):
+        if k.startswith(("gw_", "label_gw_", "label_notice_gateway_test")):
+            old["buttons"].pop(k)
+    for k in list(old["messages"]):
+        if k.startswith("gw_") or k == "notice_gateway_test":
+            old["messages"].pop(k)
+    b = old["buttons"]["gateway"]
+    b.update(title="روش پرداخت من", row=11, custom_emoji_id="100")
+    old["buttons"]["pay_gateway"]["title"] = "پرداخت در درگاه"
+    app = Appearance.model_validate(old)
+    assert app.buttons["gateway"].model_dump() == b
+    assert app.buttons["pay_gateway"].title == BUTTONS["pay_gateway"].title
+    assert app.buttons["gw_create"].row != 11
+    app.messages["gw_new"] = Template(
+        html='<tg-emoji emoji-id="1234">⭐</tg-emoji> تست', plain="⭐ تست"
+    )
+    r = wallet.Deposit(
+        uuid4(),
+        OWNER,
+        Method.GATEWAY,
+        200000,
+        wallet.State.UNKNOWN,
+        datetime.now(UTC),
+        None,
+        sandbox=True,
+    )
+    p = Payment(
+        "https://bezanbecard.com/checkout/test",
+        2000127,
+        200000,
+        "requires_payment",
+        0,
+        2000127,
+    )
+    v = checkout.payment(app, r, p)
+    assert (
+        "⭐ تست" in v.plain
+        and '"custom_emoji_id":"1234"' in rich(v, "n").model_dump_json()
+    )
+    assert checkout.limits(Rules(minimum=1, maximum=10**10)) == (1000, 200_000_000)
