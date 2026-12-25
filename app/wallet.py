@@ -217,9 +217,18 @@ async def cancel_invoice(action: CustomerAction, key: UUID) -> State:
         raise PermissionError
     if record.state is not State.OPEN:
         return record.state
-    await action.db.execute(
-        text("UPDATE shop.deposits SET state='rejected' WHERE id=:key"), {"key": key}
+    if record.has_image or record.issue or record.receipt_message is not None:
+        raise ConflictError
+    closed = await action.db.scalar(
+        text("""
+            UPDATE shop.deposits SET state='rejected'
+            WHERE id=:key AND user_id=:uid AND state='open' AND receipt_message IS NULL
+            RETURNING id
+        """),
+        {"key": key, "uid": record.user_id},
     )
+    if closed is None:
+        return (await get_deposit(action, key)).state
     await _event(action.db, key, State.REJECTED, record.user_id, "customer_cancelled")
     return State.REJECTED
 
