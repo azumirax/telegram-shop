@@ -1,0 +1,30 @@
+{
+  "name": "starino-private-preview",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "vue-tsc --noEmit && vite build",
+    "dev": "vite",
+    "test": "node --test ../tests/catalog.test.mjs",
+    "e2e": "playwright test",
+    "capture": "CAPTURE=1 playwright test --project=desktop --project=mobile"
+  },
+  "dependencies": {
+    "@fontsource-variable/vazirmatn": "5.3.1",
+    "@lucide/vue": "1.96.0",
+    "vue": "3.5.48"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.1",
+    "@types/node": "24.19.5",
+    "@vitejs/plugin-vue": "6.1.2",
+    "typescript": "6.0.3",
+    "vite": "8.4.6",
+    "vite-plugin-singlefile": "2.3.4",
+    "vue-tsc": "3.4.4"
+  }
+}
