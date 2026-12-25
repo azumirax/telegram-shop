@@ -43,6 +43,14 @@ const validation = computed(() => {
 const ready = computed(() => validReason(reason.value) && !pending.value && !loading.value &&
   !stale.value && !validation.value && saved.value)
 const canTest = computed(() => !!sms.value && !!saved.value?.configured && !dirty.value && !pending.value && !stale.value)
+const testHint = computed(() => {
+  if (stale.value) return 'آخرین نسخه تنظیمات را دریافت کنید.'
+  if (dirty.value) return 'ابتدا تغییرات را ذخیره کنید یا انصراف بزنید.'
+  if (!saved.value?.configured) return 'ابتدا کلید را وارد و ذخیره کنید.'
+  if (!saved.value.available) return 'کلیدهای داخلی سرور آماده نیستند.'
+  if (reason.value.trim() && !validReason(reason.value)) return 'دلیل را کامل کنید یا خالی بگذارید.'
+  return ''
+})
 function forget() {
   if (secret.value) secret.value.value = ''
   keyChanged.value = invalidKey.value = privateReason.value = false
@@ -91,6 +99,7 @@ function choose(t: Template) {
   if (templateChanged.value) enabled.value = false
 }
 function review(test: boolean) {
+  if (test && !reason.value.trim()) reason.value = 'بررسی اتصال پیامک'
   checkPrivateReason()
   if (!ready.value || (test ? !canTest.value : !dirty.value)) return
   testing.value = test
@@ -148,8 +157,12 @@ async function save() {
             :placeholder="saved.configured ? 'خالی بگذارید تا کلید قبلی حفظ شود' : ''" @input="changeKey" />
         </label>
         <label class="flex gap-2 items-center"><input v-model="enabled" type="checkbox"
+          @change="!reason.trim() && (reason = ($event.target as HTMLInputElement).checked ? 'فعال کردن پیامک' : 'خاموش کردن پیامک')"
           :disabled="!enabled && !canEnable" />فعال باشد</label>
         <template v-if="sms">
+          <p v-if="!enabled && !canEnable" class="hint">{{ testHint || (proposed?.template_id
+            ? 'برای فعال کردن پیامک، بررسی اتصال باید موفق باشد.'
+            : 'بررسی اتصال را بزنید، قالب تاییدشده را انتخاب و ذخیره کنید و دوباره اتصال را بررسی کنید.') }}</p>
           <h3 class="pt-4 border-t border-line">قالب و محدودیت پیامک</h3>
           <div v-if="saved.suggestion && !templateChanged && (saved.suggestion.id !== proposed?.template_id || saved.suggestion.parameters[0] !== proposed?.parameter)"
             class="p-4 bg-pale rounded-xl">
@@ -210,9 +223,9 @@ async function save() {
       <div class="detail"><span>عملیات واقعی</span><b>{{ resultLabel(saved.last_operation_result) }}</b></div>
       <div v-if="saved.last_operation_at" class="detail"><span>زمان عملیات</span><b>{{ stamp(saved.last_operation_at) }}</b></div>
       <p v-if="saved.last_error && saved.last_error !== saved.last_test_result" class="warning">{{ resultLabel(saved.last_error) }}</p>
-      <button v-if="sms" class="btn white mt-4" :disabled="!canTest || !ready" @click="review(true)"><RefreshCw />بررسی اتصال</button>
+      <button v-if="sms" class="btn white mt-4" :disabled="!canTest || loading || !!validation || !!testHint" @click="review(true)"><RefreshCw />بررسی اتصال</button>
       <button v-else class="btn mt-4" disabled>آزمون زنده مسدود است</button>
-      <p v-if="sms" class="hint mt-2">برای آزمون آخرین نسخه ذخیره شده، دلیل را بنویسید. پیامکی ارسال نمی‌شود.</p>
+      <p v-if="sms" class="hint mt-2">{{ testHint || 'آخرین تنظیمات ذخیره شده بررسی می‌شود. پیامکی ارسال نمی‌شود.' }}</p>
       <details class="mt-5 pt-4 border-t border-line">
         <summary class="cursor-pointer font-semibold">تاریخچه تغییرات</summary>
         <p v-if="!saved.history.length" class="hint mt-3">تغییری ثبت نشده است.</p>
