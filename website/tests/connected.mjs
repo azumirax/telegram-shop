@@ -20,6 +20,7 @@ async function verify(width) {
   const url = 'http://127.0.0.1:'+port
   const child = spawn('.venv/bin/python',['-m','starino.demo','--port',String(port)],
     {cwd:'../backend',stdio:['ignore','pipe','inherit']})
+  let runtime
   const lines = createInterface({input:child.stdout})
   const exit = once(child,'exit')
   const page = await browser.newPage({ viewport: {width,height:width===390?844:960}, hasTouch:width===390, locale:'fa-IR' })
@@ -27,6 +28,7 @@ async function verify(width) {
   try {
     const [line] = await once(lines,'line',{signal:AbortSignal.timeout(20000)})
     const dir = line.split(' ').at(-1)
+    runtime = dir
     const secret = readFileSync(join(dir,'owner'),'utf8')
     for(let i=0;i<80;i++) {
       if((await fetch(url+'/health').catch(()=>null))?.ok) break
@@ -45,8 +47,27 @@ async function verify(width) {
     page.on('response',res=>{if(res.status()>=400) errors.push([new URL(res.url()).pathname,res.status()])})
     const button = name=>page.getByRole('button',{name,exact:true})
     const click = name=>button(name).click()
+    const direct = await page.goto(url+'/guide')
+    assert.equal(direct.status(),200)
+    await expect(page.locator('main h1')).toContainText('راهنمای خرید')
+    await expect(page.locator('link[rel=canonical]')).toHaveAttribute('href','https://starino.top/guide')
+    await page.addInitScript(() => {
+      window.measure = {lcp:0,cls:0}
+      new PerformanceObserver(list => {
+        for(const entry of list.getEntries()) if(!entry.hadRecentInput) window.measure.cls += entry.value
+      }).observe({type:'layout-shift',buffered:true})
+      new PerformanceObserver(list => {
+        window.measure.lcp = list.getEntries().at(-1).startTime
+      }).observe({type:'largest-contentful-paint',buffered:true})
+    })
     await page.goto(url)
     await expect(page.locator('.catalog')).toContainText('۱۵۴٬۵۰۰')
+    await page.evaluate(()=>document.fonts.ready)
+    await pause(500)
+    console.log(width,await page.evaluate(()=>({
+      ...window.measure,fcp:performance.getEntriesByName('first-contentful-paint')[0]?.startTime,
+      bytes:performance.getEntriesByType('navigation')[0].encodedBodySize,
+    })))
     await page.locator('.choices a').first().click()
     await page.locator('#quantity').fill('۱۲۵')
     await expect(page.locator('.sum')).toContainText('۳۸۶٬۲۵۰')
@@ -113,5 +134,6 @@ async function verify(width) {
     child.kill('SIGTERM')
     await exit
     await page.close()
+    if (runtime) assert.equal(existsSync(runtime),false, "پوشهٔ آزمایشی باید پس از خروج بسته شود")
   }
 }
