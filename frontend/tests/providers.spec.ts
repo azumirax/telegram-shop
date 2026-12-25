@@ -30,7 +30,7 @@ async function panel(page: Page, name: ProviderName) {
         mock.calls.push('test')
         expect(Object.keys(payload).sort()).toEqual(['confirmed', 'reason', 'revision'])
         stored.last_test_at = '2026-12-25T09:30:00Z'
-        stored.last_test_result = stored.sms?.template_id ? 'ok' : 'template_missing'
+        stored.last_test_result = stored.gateway || stored.sms?.template_id ? 'ok' : 'template_missing'
         stored.can_enable = stored.healthy = stored.last_test_result === 'ok'
         stored.suggestion = { id: 777, parameters: ['OTP'] }
         stored.templates = [stored.suggestion]
@@ -110,17 +110,23 @@ test('SMS key is write-only, activation requires template selection and a second
 
 test('gateway uses its own settings, blocks unsafe callbacks and never attempts a live test', async ({ page }) => {
   const mock = await panel(page, 'gateway')
-  await expect(button(page, 'آزمون زنده مسدود است')).toBeDisabled()
+  await expect(button(page, 'بررسی اتصال')).toBeDisabled()
   await expect(page.getByRole('checkbox')).toBeDisabled()
   await page.getByLabel('نشانی اعلام نتیجه').fill('https://other.example.invalid/redirect')
   await expect(page.getByRole('alert')).toContainText('دامنه همین پنل')
   await page.getByLabel('نشانی اعلام نتیجه').fill('')
+  await page.locator('input[type=password]').fill('FAKE__TEST')
   await page.getByLabel('شناسه حساب پذیرنده').fill('demo-only')
   await save(page)
   expect(mock.stored.gateway?.merchant).toBe('demo-only')
   expect(mock.stored.sms).toBeNull()
   expect(mock.stored.enabled).toBe(false)
-  expect(mock.calls).toEqual(['save'])
+  await button(page, 'بررسی اتصال').click()
+  await expect(page.getByRole('dialog')).toContainText('پرداختی ساخته نمی‌شود')
+  await button(page, 'تایید آزمون').click()
+  await expect(page.getByRole('status')).toContainText('پرداختی ساخته نشد')
+  await expect(page.getByRole('checkbox')).toBeDisabled()
+  expect(mock.calls).toEqual(['save', 'test'])
 })
 
 test('service revision conflict clears any entered key and prevents blind retries', async ({ page }) => {
