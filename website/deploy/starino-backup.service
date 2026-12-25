@@ -1,0 +1,16 @@
+[Unit]
+Description=Starino verified website snapshot
+
+[Service]
+Type=oneshot
+WorkingDirectory=@SITE_ROOT@
+ExecStart=/usr/bin/python3 -I state.py daily state snapshots keys/store.key
+UMask=0077
+NoNewPrivileges=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=@SITE_ROOT@/snapshots
+RestrictSUIDSGID=yes
+Nice=10

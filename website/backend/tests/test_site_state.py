@@ -211,3 +211,24 @@ def test_cli_is_standalone(paths: tuple[Path, Path, Path, Path]) -> None:
     failure = cli("restore", archive, dest, key)
     assert failure.returncode != 0
     assert not failure.stdout and str(dest).encode() not in failure.stderr
+
+
+def test_daily_rotates_only_authenticated_snapshots(
+    paths: tuple[Path, Path, Path, Path],
+) -> None:
+    root, archive, key, dest = paths
+    folder = archive.parent
+    state.backup(root, archive, key, NOW)
+    state.daily(root, folder, key, NOW)
+    day = 86400
+    first = folder / f"daily-{NOW}.starino"
+    state.daily(root, folder, key, NOW + 28 * day)
+    assert first.is_file()
+    unrelated = folder / "daily-1000.starino"
+    unrelated.write_bytes(b"other")
+    unrelated.chmod(0o600)
+    state.daily(root, folder, key, NOW + 29 * day)
+    assert not first.exists()
+    assert archive.is_file() and unrelated.is_file()
+    state.restore(folder / f"daily-{NOW + 29 * day}.starino", dest, key, NOW + 29 * day)
+    assert (dest / DB).is_file()

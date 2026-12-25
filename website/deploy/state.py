@@ -298,12 +298,49 @@ def restore(archive: Path, dest: Path, key: Path, now: int) -> None:
         _sync(dest.parent)
 
 
+def daily(root: Path, folder: Path, key: Path, now: int) -> None:
+    """یک کپی تازه، کنترل رمزگشایی و سلامت، سپس چرخش کپی‌های روزانهٔ همین کلید."""
+    dest = folder / f"daily-{now}.starino"
+    backup(root, dest, key, now)
+    secret = _key(dest, key)
+    with tempfile.TemporaryDirectory(dir=folder) as temp:
+        target = Path(temp) / "check"
+        settings = _open(dest, target, secret, now)
+        with closing(sqlite3.connect(target)) as db:
+            _sanitize(db, settings["database/identity"], now)
+    for old in folder.iterdir():
+        match = re.fullmatch(r"daily-([0-9]{1,12})[.]starino", old.name)
+        if not match or now - int(match[1]) < LIFETIME - 86400:
+            continue
+        # فقط نام، تاریخ، امضا و نوع مورد انتظار. کپی دستی و فایل دیگر را کنار بگذار.
+        with _read(old) as stream:
+            info = os.fstat(stream.fileno())
+            header = stream.read(HEADER.size)
+            if len(header) != HEADER.size:
+                continue
+            magic, made, nonce, _ = HEADER.unpack(header)
+            if magic != MAGIC or made != int(match[1]):
+                continue
+            tag = stream.read(16)
+            if len(tag) != 16:
+                continue
+            decrypt = Cipher(algorithms.AES(secret), modes.GCM(nonce, tag)).decryptor()
+            decrypt.authenticate_additional_data(header)
+            while chunk := stream.read(CHUNK):
+                decrypt.update(chunk)
+            decrypt.finalize()
+            _check(os.path.samestat(info, old.lstat()))
+            old.unlink()
+    _sync(folder)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     for name, args in (
         ("keygen", ("key",)),
         ("backup", ("state", "archive", "key")),
+        ("daily", ("state", "folder", "key")),
         ("restore", ("archive", "state", "key")),
     ):
         command = commands.add_parser(name)
@@ -315,6 +352,8 @@ def main() -> None:
     try:
         if options.command == "keygen":
             keygen(options.key)
+        elif options.command == "daily":
+            daily(options.state, options.folder, options.key, now)
         elif options.command == "backup":
             backup(options.state, options.archive, options.key, now)
         else:

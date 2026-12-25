@@ -200,6 +200,8 @@ async function management(site, panel) {
     await page.locator('#token').fill(token)
     await click('ورود به پنل')
     await expect(page.locator('#page-title')).toHaveText('صف سفارش‌ها')
+    // The title is set before the queue request resolves. Navigation unlocks after that read.
+    await expect(page.locator('#workspace')).not.toHaveAttribute('aria-busy', 'true')
     await page.locator('#nav-controls').click()
     for (const service of ['login', 'ordering']) {
       await expect(page.locator('#service-' + service + ' button')).toBeDisabled()

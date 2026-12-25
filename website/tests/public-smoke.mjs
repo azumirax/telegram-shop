@@ -77,7 +77,11 @@ async function verify(browser, width) {
   page.on('pageerror', () => failures.push('script'))
   const click = locator => mobile ? locator.tap() : locator.click()
   const shot = async name => {
-    await page.evaluate(() => document.fonts.ready)
+    await page.evaluate(async () => {
+      await document.fonts.ready
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+      window.scrollTo({top: 0, behavior: 'instant'})
+    })
     await page.screenshot({
       path: join(folder, device + '-' + name + '.png'),
       type: 'png', fullPage: true, animations: 'disabled', scale: 'css',
