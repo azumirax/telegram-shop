@@ -29,7 +29,7 @@ const issue = computed(() => {
   if (!manual || !customer.value || !info.value) return ''
   const rules = info.value
   if (!rules.enabled) return 'شارژ دستی در تنظیمات غیرفعال است.'
-  if (!customer.value.verified_at) return 'شماره این کاربر هنوز تایید نشده است.'
+  if (!customer.value.verified_at && !customer.value.trial) return 'شماره این کاربر هنوز تایید نشده است.'
   if (!customer.value.remaining) return 'امروز امکان شارژ این حساب وجود ندارد.'
   const n = value.value
   if (n === null) return ''
@@ -76,7 +76,7 @@ async function submit() {
     const result = await request<{ state: string }>('credit', body, props.csrf)
     if (result.state !== 'settled') throw new Error('Unconfirmed')
     locked.value = true
-    emit('close', 'واریز ' + money(value.value) + ' تایید شد. شناسه پیگیری ' + id)
+    emit('close', (customer.value.trial ? 'واریز آزمایشی ' : 'واریز ') + money(value.value) + ' تایید شد. شناسه پیگیری ' + id)
   } catch (error) {
     failure.value = operationError(error)
     locked.value = uncertain(error) || error instanceof ApiError && error.status === 409
@@ -110,12 +110,13 @@ async function submit() {
         <span class="pill" :class="{ neutral: !customer.verified_at }">{{ level(customer) }}</span></div>
       <div class="detail"><span>تاریخ عضویت</span><b>{{ stamp(customer.created_at) }}</b></div>
       <div v-if="customer.phone_suffix" class="detail"><span>شماره موبایل</span><bdi dir="ltr">•••• ••• {{ customer.phone_suffix }}</bdi></div>
-      <div class="detail"><span>موجودی</span><b>{{ money(customer.balance) }}</b></div>
+      <div v-if="customer.trial" class="detail"><span>تایید شماره</span><b>انجام نشده</b></div>
+      <div class="detail"><span>{{ customer.trial ? 'موجودی آزمایشی' : 'موجودی' }}</span><b>{{ money(customer.balance) }}</b></div>
       <div class="detail"><span>مانده سقف امروز</span><b>{{ money(customer.remaining) }}</b></div>
       <button v-if="standalone && locked" class="btn white mt-3" @click="emit('close')">بازگشت</button>
       <div v-if="owner" class="actions">
-        <button v-if="profile && customer.verified_at" class="btn" :disabled="pending" @click="emit('credit', customer)"><Plus />شارژ دستی</button>
-        <button class="btn white" :disabled="pending" @click="emit('journal', customer.user_id)"><BookOpen />مشاهده دفترکل</button>
+        <button v-if="profile && (customer.verified_at || customer.trial)" class="btn" :disabled="pending" @click="emit('credit', customer)"><Plus />شارژ دستی</button>
+        <button v-if="!customer.trial" class="btn white" :disabled="pending" @click="emit('journal', customer.user_id)"><BookOpen />مشاهده دفترکل</button>
         <button v-if="profile" class="btn white" :disabled="pending" @click="emit('identity', customer.user_id)"><FileCheck2 />صف بررسی احراز</button>
       </div>
     </section>
@@ -138,6 +139,7 @@ async function submit() {
   </div>
   <Confirmation v-if="customer && !profile" ref="modal" title="تایید شارژ دستی" action="تایید شارژ"
     :reason="reason" :pending="pending" @confirm="submit">
+    <p v-if="customer.trial" class="warning">شارژ آزمایشی است و موجودی واقعی را تغییر نمی‌دهد.</p>
     <div class="detail"><span>شناسه کاربر</span><bdi>{{ customer.user_id }}</bdi></div>
     <div class="detail"><span>مبلغ</span><b>{{ money(value) }}</b></div>
     <div class="detail"><span>شناسه انتقال</span><bdi>{{ bank }}</bdi></div>

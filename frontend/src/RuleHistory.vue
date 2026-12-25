@@ -15,7 +15,7 @@ const { page, data, loading, failure, size, retry } = useListing<RuleChange>(
       <button class="btn white mt-3" @click="retry++">تلاش دوباره</button></div>
     <template v-else-if="data?.items.length">
       <details v-for="item in data.items" :key="item.revision" class="border-b border-line py-4">
-        <summary class="cursor-pointer">نسخه {{ digits(item.revision) }} · {{ stamp(item.at) }} · {{ item.reason }}</summary>
+        <summary class="cursor-pointer">نسخه {{ digits(item.revision) }} · {{ stamp(item.at) }}<template v-if="item.reason"> · {{ item.reason }}</template></summary>
         <div class="mt-4 rounded-xl bg-pale p-4">
           <div class="detail"><span>شناسه مالک</span><bdi>{{ item.actor_id }}</bdi></div>
           <div v-for="change in diff(item.previous, item.current_value)" :key="change.name" class="detail flex-wrap">

@@ -1,6 +1,6 @@
-from typing import Literal
+from typing import Literal, Self
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import URL
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
@@ -12,12 +12,14 @@ from app.shop import Shop
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="SHOP_", hide_input_in_errors=True)
 
-    environment: Literal["development", "test", "staging"]
+    environment: Literal["development", "test", "staging", "production"]
     db_password: SecretStr = Field(min_length=24)
     redis_password: SecretStr = Field(min_length=24)
     timeout: float = Field(default=3, ge=0.1, le=10)
 
     owner_id: int = Field(default=0, ge=0, lt=2**52, repr=False)
+    trial_owner_id: int = Field(default=0, ge=0, lt=2**52, repr=False)
+    production_allowed: bool = False
     manager_id: int = Field(default=0, ge=0, lt=2**52, repr=False)
     owner_name: str = Field(default="مالک", min_length=1, max_length=64)
     manager_name: str = Field(default="مدیر", min_length=1, max_length=64)
@@ -34,6 +36,12 @@ class Settings(BaseSettings):
     phone_secret: SecretStr = SecretStr("")
     bot_username: str = Field(default="", pattern=r"^(?:[A-Za-z][A-Za-z0-9_]{4,31})?$")
 
+    @model_validator(mode="after")
+    def check_environment(self) -> Self:
+        if self.production_allowed and self.environment != "production":
+            raise ValueError("Production payments require a production environment")
+        return self
+
     def shop(self, engine: AsyncEngine) -> Shop | None:
         if not self.owner_id:
             return None
@@ -43,6 +51,9 @@ class Settings(BaseSettings):
             self.manager_id or None,
             self.owner_name,
             self.manager_name,
+            trial_owner_id=self.trial_owner_id
+            if self.environment == "staging" and not self.production_allowed
+            else 0,
         )
 
     def accounts(self) -> tuple[Account, ...]:

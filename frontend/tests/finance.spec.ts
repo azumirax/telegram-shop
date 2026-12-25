@@ -19,7 +19,7 @@ const initial: Policy = { revision: 1, rules: {
 
 async function setup(page: Page) {
   const mock = { state: owner(), policy: structuredClone(initial), status: 0, detail: '', writes: [] as Record<string, unknown>[],
-    requests: [] as URL[], imageStatus: 0, deposit: structuredClone(deposit) }
+    customer: structuredClone(customer), requests: [] as URL[], imageStatus: 0, deposit: structuredClone(deposit) }
   const image = await page.evaluate(() => document.createElement('canvas').toDataURL('image/jpeg').split(',')[1])
   await page.route('**/api/**', async route => {
     const req = route.request()
@@ -34,7 +34,7 @@ async function setup(page: Page) {
     }
     if (name === 'credit-info') {
       expect(url.searchParams.get('user_id')).toBe(String(customer.user_id))
-      return route.fulfill({ json: { customer, enabled: true, minimum: 50000, maximum: 1000000 } })
+      return route.fulfill({ json: { customer: mock.customer, enabled: true, minimum: 50000, maximum: 1000000 } })
     }
     if (req.method() === 'POST') {
       expect(req.headers()['x-csrf-token']).toBe(mock.state.csrf)
@@ -50,7 +50,7 @@ async function setup(page: Page) {
     }
     if (name === 'rules') return route.fulfill({ json: mock.policy })
     const entries = {
-      customers: [customer], deposits: [mock.deposit],
+      customers: [mock.customer], deposits: [mock.deposit],
       reconciliation: [{ ...customer, verified_at: undefined, matches: false, journal_total: 1, settled_total: 2 }],
       journal: [{ id: 1, deposit_id: id, user_id: customer.user_id, amount: 200000, balance_after: 600000, method: 'card', at }],
       'rules/history': [{ revision: 2, actor_id: 1, at, reason: 'آزمون', previous: initial.rules, current_value: mock.policy.rules }],
@@ -66,6 +66,59 @@ async function fits(page: Page) {
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
 }
 const mobile = { width: 360, height: 800 }
+
+test('gateway rows show exact rial and sandbox flags without manual receipt decisions', async ({ page }) => {
+  const mock = await setup(page)
+  Object.assign(mock.deposit, { method: 'gateway', state: 'unknown', sandbox: true, has_receipt: false, received_at: null,
+    issue: true, gateway_status: 'overpaid', expected_rial: 2000013, received_rial: 2000014 })
+  await page.goto('./')
+  await button(page, 'امور مالی').click()
+  const row = page.locator('article')
+  await expect(row).toContainText('آزمایشی')
+  await expect(row).toContainText('اضافه‌واریز')
+  await expect(row).toContainText('مبلغ درگاه ۲٬۰۰۰٬۰۱۳ ریال')
+  await expect(row).toContainText('دریافتی ۲٬۰۰۰٬۰۱۴ ریال')
+  await expect(row).toContainText('۲۰۰٬۰۰۰ تومان')
+  await expect(row.getByRole('button')).toHaveCount(0)
+  await fits(page)
+  await page.setViewportSize(mobile)
+  Object.assign(mock.deposit, { issue: false, gateway_status: 'partially_paid', received_rial: 120000 })
+  await button(page, 'دریافت دوباره').click()
+  await expect(row).toContainText('پرداخت ناقص')
+  await expect(row).toContainText('دریافتی ۱۲۰٬۰۰۰ ریال')
+  await fits(page)
+  Object.assign(mock.deposit, { state: 'settled', gateway_status: 'succeeded', received_rial: 2000013 })
+  await button(page, 'دریافت دوباره').click()
+  await expect(row).toContainText('ثبت اعتبار آزمایشی')
+  expect(mock.writes).toHaveLength(0)
+})
+
+test('gateway follows the provider and stays in methods while editing other rules', async ({ page }) => {
+  const mock = await setup(page)
+  mock.policy.rules.methods.push('gateway', 'card')
+  await page.goto('./')
+  await button(page, 'تنظیمات فروشگاه').click()
+  await button(page, 'روش‌های شارژ').click()
+  await expect(page.getByLabel('درگاه بزن به کارت')).toHaveCount(0)
+  await expect(page.getByLabel('کارت به کارت')).toHaveCount(0)
+  await page.getByLabel('حداقل مبلغ').fill('۶۰۰۰۰')
+  await page.getByLabel('دلیل تغییر').fill('تغییر روش شارژ')
+  await button(page, 'ذخیره تغییرات').click()
+  await button(page, 'تایید و ذخیره').click()
+  await expect(page.getByRole('status')).toContainText('ذخیره شد')
+  expect(mock.policy.rules.methods).toEqual(['manual', 'gateway', 'card'])
+  await button(page, 'عضویت').click()
+  await button(page, 'افزودن کانال').click()
+  await page.getByLabel('عنوان کانال').fill('فروشگاه')
+  await page.getByLabel('شناسه عددی کانال').fill('-100000')
+  await page.getByLabel('لینک عضویت').fill('https://t.me/shop_example')
+  await page.getByLabel('دلیل تغییر').fill('افزودن کانال')
+  await button(page, 'ذخیره تغییرات').click()
+  await button(page, 'تایید و ذخیره').click()
+  await expect(page.getByRole('status')).toContainText('ذخیره شد')
+  expect(mock.policy.rules.methods).toEqual(['manual', 'gateway', 'card'])
+  expect(mock.policy.rules.minimum).toBe(60000)
+})
 
 test('owner configures limits with revision and reason, stale saves never overwrite a new revision', async ({ page }) => {
   const mock = await setup(page)
@@ -84,7 +137,7 @@ test('owner configures limits with revision and reason, stale saves never overwr
   await page.locator('summary').click()
   await expect(page.locator('details')).toContainText('۳٬۰۰۰٬۰۰۰')
   await button(page, 'روش‌های شارژ').click()
-  await page.getByLabel('کارت به کارت').check()
+  await page.getByLabel('حداقل مبلغ').fill('۵۵۰۰۰')
   await page.getByLabel('دلیل تغییر').fill('آزمون')
   mock.status = 409
   await button(page, 'ذخیره تغییرات').click()
@@ -92,7 +145,7 @@ test('owner configures limits with revision and reason, stale saves never overwr
   await expect(page.getByRole('alert')).toContainText('آخرین اطلاعات')
   await expect(button(page, 'ذخیره تغییرات')).toBeDisabled()
   await button(page, 'دریافت آخرین نسخه').click()
-  await expect(page.getByLabel('کارت به کارت')).not.toBeChecked()
+  await expect(page.getByLabel('حداقل مبلغ')).toHaveValue('50000')
 })
 
 test('card review requires bank verification, blocks duplicate transfers and permits rejection separately', async ({ page }) => {
@@ -290,4 +343,48 @@ test('credit-only manager can load just the requested account and submit one man
   await expect(page.getByRole('status')).toContainText('تایید شد')
   expect(mock.writes).toHaveLength(1)
   expect(mock.requests.map(req => req.pathname)).toEqual(['/api/session', '/api/credit-info', '/api/credit'])
+})
+
+test('notification settings are ordinary, changing the shared amount is sensitive', async ({ page }) => {
+  const mock = await setup(page)
+  mock.policy.rules.methods.push('card', 'gateway')
+  await page.goto('./')
+  await button(page, 'تنظیمات فروشگاه').click()
+  await button(page, 'روش‌های شارژ').click()
+  await page.getByLabel('اعلان رسید').check()
+  await expect(page.getByLabel('دلیل تغییر')).toHaveCount(0)
+  await button(page, 'ذخیره تغییرات').click()
+  await expect(page.getByRole('dialog')).not.toContainText('دلیل تغییر')
+  await button(page, 'تایید و ذخیره').click()
+  await expect(page.getByRole('status')).toContainText('ذخیره شد')
+  expect(mock.writes).toHaveLength(1)
+  expect(mock.writes[0]).toMatchObject({ reason: '', rules: { notify_reviewers: true, methods: ['manual', 'card', 'gateway'] } })
+  await page.getByLabel('اعلان رسید').uncheck()
+  await page.getByLabel('حداقل مبلغ').fill('۷۰۰۰۰')
+  await expect(page.getByLabel('دلیل تغییر')).toBeVisible()
+  await expect(button(page, 'ذخیره تغییرات')).toBeDisabled()
+})
+
+test('trial owner shows isolated credit, no verified phone or real journal', async ({ page }) => {
+  const mock = await setup(page)
+  Object.assign(mock.customer, { trial: true, verified_at: null, phone_suffix: null, balance: 0, remaining: 650000 })
+  await page.goto('./')
+  await button(page, 'کاربران').click()
+  await expect(page.getByText('سطح اول آزمایشی')).toBeVisible()
+  await button(page, 'مشاهده').click()
+  await expect(page.getByText('انجام نشده')).toBeVisible()
+  await expect(page.getByText('موجودی آزمایشی')).toBeVisible()
+  await expect(page.getByText('۶۵۰٬۰۰۰ تومان')).toBeVisible()
+  await expect(button(page, 'مشاهده دفترکل')).toHaveCount(0)
+  await button(page, 'شارژ دستی').click()
+  await page.getByLabel('مبلغ به تومان').fill('۶۵۰۰۰۰')
+  await page.getByLabel('شناسه انتقال').fill('AB۱۲۳۴')
+  await page.getByLabel('دلیل تغییر').fill('شارژ آزمایشی')
+  await expect(button(page, 'بررسی شارژ')).toBeEnabled()
+  await button(page, 'بررسی شارژ').click()
+  await expect(page.getByRole('dialog')).toContainText('شارژ آزمایشی است و موجودی واقعی را تغییر نمی‌دهد.')
+  await page.keyboard.press('Escape')
+  await page.getByLabel('مبلغ به تومان').fill('۶۵۰۰۰۱')
+  await expect(button(page, 'بررسی شارژ')).toBeDisabled()
+  expect(mock.writes).toHaveLength(0)
 })

@@ -1,6 +1,7 @@
 """سیاست مشترک پنل، ربات و سرویس مالی، مستقل از نشست و وضعیت گفتگو."""
 
 import json
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Annotated, Self
@@ -134,37 +135,83 @@ async def owner_only(shop: Shop, db: AsyncConnection, actor: int) -> None:
 
 
 async def change_policy(
-    shop: Shop, actor: int, revision: int, rules: Rules, reason: str
+    shop: Shop,
+    actor: int,
+    revision: int,
+    rules: Rules,
+    reason: str,
+    *,
+    from_panel: bool = False,
+    check_channels: Callable[[tuple[Channel, ...]], Awaitable[None]] | None = None,
 ) -> Policy:
+    rules = Rules.model_validate(rules.model_dump())
+    active = tuple(c for c in rules.channels if c.active)
+    if active:
+        # Authorize before calling Telegram, release all DB locks during I/O,
+        # and re-check both role and revision below. Removal must work offline.
+        async with shop.engine.begin() as db:
+            await owner_only(shop, db, actor)
+            prior = await load_policy(db)
+            if prior.revision != revision:
+                raise ConflictError
+        if any(c not in prior.rules.channels for c in active):
+            if check_channels is None:
+                raise ValueError("Channel verification required")
+            await check_channels(rules.channels)
     async with shop.engine.begin() as db:
         await owner_only(shop, db, actor)
         current = await load_policy(db, write=True)
         if current.revision != revision:
             raise ConflictError
-        rules = Rules.model_validate(rules.model_dump())
+        if from_panel and (
+            set(current.rules.methods).symmetric_difference(rules.methods)
+            & {Method.GATEWAY, Method.CARD}
+        ):
+            raise ValueError("Use provider settings")
         if current.rules.sms != rules.sms:
             raise ValueError("Use the SMS provider settings")
         if current.rules == rules:
             raise ValueError("Unchanged rules")
-        reason = _clean(reason, 1, 160)
-        updated = Policy(revision + 1, rules)
-        await db.execute(
-            text("""
-            UPDATE shop.rules SET revision=:revision,value=CAST(:data AS jsonb) WHERE singleton
-        """),
-            {"revision": updated.revision, "data": rules.model_dump_json()},
+        sensitive = (
+            current.rules.model_copy(
+                update={
+                    "support": rules.support,
+                    "notify_reviewers": rules.notify_reviewers,
+                }
+            )
+            != rules
         )
-        await db.execute(
-            text("""
-            INSERT INTO shop.rule_changes (revision,actor_id,reason,previous,current_value)
-            VALUES (:revision,:actor,:reason,CAST(:before AS jsonb),CAST(:after AS jsonb))
-        """),
-            {
-                "revision": updated.revision,
-                "actor": actor,
-                "reason": reason,
-                "before": json.dumps(current.rules.audit()),
-                "after": json.dumps(rules.audit()),
-            },
-        )
-        return updated
+        reason = _clean(reason, int(sensitive), 160)
+        return await write_rules(db, actor, current, rules, reason)
+
+
+async def write_rules(
+    db: AsyncConnection, actor: int, current: Policy, rules: Rules, reason: str
+) -> Policy:
+    """The caller holds both owner and policy locks."""
+    if Method.GATEWAY in rules.methods and (
+        (rules.minimum or 0) > 200_000_000 or (rules.maximum or 0) < 1_000
+    ):
+        raise ValueError("Incompatible gateway limits")
+    revision = current.revision
+    updated = Policy(revision + 1, rules)
+    await db.execute(
+        text("""
+        UPDATE shop.rules SET revision=:revision,value=CAST(:data AS jsonb) WHERE singleton
+    """),
+        {"revision": updated.revision, "data": rules.model_dump_json()},
+    )
+    await db.execute(
+        text("""
+        INSERT INTO shop.rule_changes (revision,actor_id,reason,previous,current_value)
+        VALUES (:revision,:actor,:reason,CAST(:before AS jsonb),CAST(:after AS jsonb))
+    """),
+        {
+            "revision": updated.revision,
+            "actor": actor,
+            "reason": reason,
+            "before": json.dumps(current.rules.audit()),
+            "after": json.dumps(rules.audit()),
+        },
+    )
+    return updated

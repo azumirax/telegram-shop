@@ -305,7 +305,7 @@ async def _form(
         customer = info["customer"]
         if (
             not info["enabled"]
-            or not customer["verified_at"]
+            or not (customer["verified_at"] or customer.get("trial"))
             or customer["remaining"] < info["minimum"]
         ):
             return _result(d, app, "admin_disabled")

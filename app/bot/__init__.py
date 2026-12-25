@@ -15,13 +15,16 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.appearance import CUSTOMER, Appearance, system
 from app.bot import finance
-from app.bot.customer import Card, CustomerFlow, is_form, step
+from app.bot.customer import CustomerFlow, is_form, step
 from app.bot.dialog import CUSTOMER_PAGES, Dialog, can_edit, can_open_web, labels, staff
 from app.bot.telegram import display, remove
 from app.bot.views import render, unavailable
+from app.cards import EMPTY, Card
+from app.channels import serve_checks
+from app.gateway import BezanCard
 from app.identity import Identity
 from app.phone import PhoneVerification
-from app.shop import ConflictError, Shop, Snapshot
+from app.shop import ConflictError, Shop, Snapshot, pledge_changed
 
 logger = logging.getLogger(__name__)
 _NO_KEY = SecretStr("")
@@ -73,6 +76,10 @@ def _message(d: Dialog, msg: Message, snap: Snapshot) -> bool:
         d.hint = "stale"
     elif text in {"/back", "/cancel"} and d.page != "uncertain":
         d.act(text[1:], snap.appearance)
+    elif (
+        d.page == "preview" and d.draft and not pledge_changed(snap.appearance, d.draft)
+    ):
+        d.hint = "choose_menu"
     elif d.page in {
         "title",
         "icon",
@@ -114,13 +121,15 @@ class Worker:
         card: Card | None = None,
         identity: Identity | None = None,
         data_key: SecretStr = _NO_KEY,
+        gateway: BezanCard | None = None,
     ) -> None:
         self.customer = CustomerFlow(
             shop,
             phone,
-            card or Card(SecretStr(""), SecretStr(""), SecretStr("")),
+            card or EMPTY,
             identity,
             data_key,
+            gateway,
         )
         self._last_appearance: Appearance | None = None
         self.shop = shop
@@ -200,7 +209,7 @@ class Worker:
                 d.start("appearance")
                 d.hint = "edit_conflict"
         except ValueError:
-            d.page = "confirm"
+            d.page = "confirm" if d.reason else "preview"
             d.hint = "edit_failed"
         except (SQLAlchemyError, OSError, TimeoutError):
             logger.warning("Appearance commit result pending")
@@ -456,9 +465,9 @@ async def run(
     panel_url: str,
     *,
     phone: PhoneVerification | None,
-    card: Card,
     identity: Identity | None = None,
     data_key: SecretStr = _NO_KEY,
+    gateway: BezanCard | None = None,
 ) -> None:
     from app.notifications import deliver
 
@@ -467,9 +476,9 @@ async def run(
         cache,
         panel_url,
         phone=phone,
-        card=card,
         identity=identity,
         data_key=data_key,
+        gateway=gateway,
     )
     dp = Dispatcher(disable_fsm=True)
     dp.message.register(worker.handle)
@@ -478,6 +487,7 @@ async def run(
     for name in ("aiogram.dispatcher", "aiogram.event"):
         logging.getLogger(name).disabled = True
     async with Bot(token) as bot, asyncio.TaskGroup() as group:
+        channel_checks = group.create_task(serve_checks(cache, bot))
         notifications = group.create_task(deliver(shop, bot, data_key))
         try:
             await dp.start_polling(
@@ -487,4 +497,5 @@ async def run(
                 close_bot_session=False,
             )
         finally:
+            channel_checks.cancel()
             notifications.cancel()

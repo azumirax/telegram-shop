@@ -33,6 +33,7 @@ from app.bot.dialog import (
     staff,
 )
 from app.bot.formatting import plain_text, rich_blocks, rich_text
+from app.shop import pledge_changed
 
 __all__ = ["Option", "View", "choice", "render", "rich_text", "unavailable"]
 
@@ -268,13 +269,18 @@ def _preview(d: Dialog, app: Appearance, draft: Appearance, shop_name: str) -> V
             ],
             message.plain + "\n" + plain_text(comparison),
         )
+    submit = (
+        _key(app, "reason")
+        if pledge_changed(app, draft)
+        else _key(app, "save_reset" if d.reset else "save", "save")
+    )
     if d.is_message:
         message = draft.messages[d.key].sample(shop_name)
         title = app.messages["edit_reset" if d.reset else "edit_preview"]
         simple = app.messages["edit_simple"]
         return View(
             f"{title.html}\n{message.html}\n<blockquote expandable>{simple.html}\n{esc(message.plain)}</blockquote>",
-            [[_key(app, "reason")]],
+            [[submit]],
             f"{title.plain}\n{message.source}\n\n{simple.plain}\n{message.plain}",
         )
     b = draft.buttons[d.key]
@@ -283,7 +289,7 @@ def _preview(d: Dialog, app: Appearance, draft: Appearance, shop_name: str) -> V
     return _page(
         title,
         [[choice(draft.buttons[k], "sample") for k in line] for line in keys]
-        + [[_key(app, "reason")]],
+        + [[submit]],
     )
 
 

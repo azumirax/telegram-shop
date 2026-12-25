@@ -55,6 +55,8 @@ class Snapshot:
 
 def _clean(value: str, low: int, high: int) -> str:
     value = value.strip()
+    if low == 0 and not value:
+        return ""
     if (
         not low <= len(value) <= high
         or _INVALID.search(value)
@@ -102,9 +104,12 @@ class Shop:
         manager_id: int | None,
         owner_name: str,
         manager_name: str,
+        *,
+        trial_owner_id: int = 0,
     ):
         self.engine = engine
         self._base = AccessPolicy(owner_id, manager_id)
+        self.trial_owner_id = trial_owner_id if trial_owner_id == owner_id else 0
         self._owner_name = _clean(owner_name, 1, 64)
         self._manager_name = _clean(manager_name, 1, 64)
 
@@ -168,8 +173,11 @@ class Shop:
             old.policy.require(actor_id, action)
             if old.revision != revision:
                 raise ConflictError
-            reason = _clean(reason, 1, 160)
             state, kind, before, after = _apply(old, action, value)
+            sensitive = action == Permission.MANAGE_ACCESS or pledge_changed(
+                old.appearance, state.appearance
+            )
+            reason = _clean(reason, int(sensitive), 160)
             role = old.policy.role_for(actor_id)
             await db.execute(
                 text("""
@@ -260,6 +268,10 @@ class Shop:
                 )
             ).mappings()
             return {"total": total, "items": [dict(r) for r in rows]}
+
+
+def pledge_changed(before: Appearance, after: Appearance) -> bool:
+    return before.messages["kyc_pledge_text"] != after.messages["kyc_pledge_text"]
 
 
 def _apply(
