@@ -4,6 +4,7 @@ export const status: Record<Stage, string> = {
   unpaid: 'در انتظار پرداخت',
   upload: 'در انتظار ارسال رسید',
   review: 'در انتظار بررسی',
+  mismatch: 'در انتظار بررسی مغایرت',
   fix: 'نیازمند اصلاح',
   rejected: 'رسید رد شد',
   paid: 'پرداخت تأیید شد',

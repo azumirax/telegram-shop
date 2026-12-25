@@ -2,21 +2,44 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { ArrowLeft, ArrowRight, Check, ChevronDown, Gift, Info, UserRound } from '@lucide/vue'
 import Art from './Art.vue'
-import { fa, labels, packages, parseQuantity, parseRecipient, periods, priceFor, type Product } from '../catalog'
+import { api, connected, problem, choices, listed, limits } from '../localApi'
+import { fa, labels, parseQuantity, parseRecipient, type Product } from '../catalog'
 import { session } from '../session'
 
 const props = defineProps<{ page: Product | 'prices' }>()
 const kind: Product = props.page === 'premium' ? 'premium' : 'stars'
 const stars = kind === 'stars'
 const groups = ['stars', 'premium'] as const
-const popular = [50, 75, 100, 150, 250, 500]
+const packages = choices('stars')
+const periods = choices('premium')
+const [minimum,maximum] = limits()
+const popular = connected ? packages.slice(0,6) : [50, 75, 100, 150, 250, 500]
+const initial = stars ? (packages.includes(100) ? 100 : packages[0] ?? minimum) : periods[0] ?? 3
+const busy = ref(false)
+const problemText = ref('')
 const saved = [session.selection, session.draft].find(item => item?.product === kind)
-const amount = ref(String(saved?.amount ?? (stars ? 100 : 3)))
+const amount = ref(String(saved?.amount ?? initial))
 const expanded = ref(false)
 const options = computed(() => stars ? (expanded.value ? packages : popular) : periods)
-const chosen = computed(() => parseQuantity(amount.value))
+const chosen = computed(() => {
+  const value = parseQuantity(amount.value)
+  return value && value >= minimum && value <= maximum ? value : null
+})
 const quantity = computed(() => stars ? chosen.value : Number(amount.value))
-const total = computed(() => quantity.value ? priceFor(kind,quantity.value) : null)
+const total = ref<number>()
+watch(quantity, (n,_,cleanup) => {
+  problemText.value = ''
+  total.value = n ? listed(kind,n) : undefined
+  if (!connected || !n || total.value || props.page === 'prices') return
+  let current = true
+  const timer = setTimeout(async () => {
+    try {
+      const result = await api<{price: number}>('prices',{product:kind,amount:n})
+      if (current) total.value = result.price
+    } catch (e) { if (current) problemText.value = problem(e) }
+  },180)
+  cleanup(() => { current = false; clearTimeout(timer) })
+},{immediate:true})
 const gift = ref(saved?.gift ?? false)
 const name = ref(saved?.recipient ?? '')
 const recipient = ref<HTMLInputElement>()
@@ -45,7 +68,8 @@ function setGift(other: boolean) {
   invalidName.value = false
   nextTick(() => recipient.value?.focus())
 }
-function purchase() {
+async function purchase() {
+  if (busy.value) return
   if (!total.value || !quantity.value) {
     count.value?.focus()
     return
@@ -56,11 +80,15 @@ function purchase() {
     recipient.value?.focus()
     return
   }
+  const selection = { product: kind, amount: quantity.value, recipient: username, gift: gift.value }
+  busy.value = true
+  try {
+    session.draft = connected
+      ? await api<NonNullable<typeof session.draft>>('quotes',selection)
+      : { ...selection, price: total.value, quotedAt: Date.now() }
+  } catch (e) { problemText.value = problem(e); return }
+  finally { busy.value = false }
   session.selection = undefined
-  session.draft = {
-    product: kind, amount: quantity.value, recipient: username, gift: gift.value,
-    price: total.value, quotedAt: Date.now(),
-  }
   session.checkout = true
   session.next = ''
   location.hash = session.loggedIn ? '/summary' : '/login'
@@ -79,12 +107,13 @@ function purchase() {
       <div class="price-list">
         <section v-for="key in groups" :key="key" class="sheet">
           <h2><Art :kind="key" />{{ labels[key] }}</h2>
-          <table>
+          <p v-if="!choices(key).length">قیمت فعلاً در دسترس نیست.</p>
+          <table v-else>
             <thead><tr><th>{{ key === 'stars' ? 'تعداد استارز' : 'دوره اشتراک' }}</th><th>قیمت به تومان</th></tr></thead>
             <tbody>
               <tr v-for="item in (key === 'stars' ? packages : periods)" :key="item">
                 <td>{{ fa(item) }} {{ key === 'premium' ? 'ماهه' : '' }}</td>
-                <td>{{ fa(priceFor(key,item)) }}</td>
+                <td>{{ fa(listed(key,item)!) }}</td>
               </tr>
             </tbody>
           </table>
@@ -106,18 +135,18 @@ function purchase() {
           <button v-for="n of options" :key="n" type="button" :aria-pressed="!custom && quantity === n" @click="setAmount(n)">
             <Check v-if="!custom && quantity === n" :size="16" />
             <strong>{{ fa(n) }}{{ stars ? '' : ' ماهه' }}</strong>
-            <span>{{ fa(priceFor(kind,n)) }} تومان</span>
+            <span>{{ fa(listed(kind,n)!) }} تومان</span>
           </button>
         </div>
         <template v-if="stars">
-          <button type="button" class="text-link more" :aria-expanded="expanded" @click="expanded = !expanded">
-            {{ expanded ? 'بسته‌های پرکاربرد' : 'نمایش همه ۲۲ بسته' }} <ChevronDown :size="17" />
+          <button v-if="packages.length > popular.length" type="button" class="text-link more" :aria-expanded="expanded" @click="expanded = !expanded">
+            {{ expanded ? 'بسته‌های پرکاربرد' : 'نمایش همه ' + fa(packages.length) + ' بسته' }} <ChevronDown :size="17" />
           </button>
           <label for="quantity">تعداد دلخواه</label>
           <input id="quantity" ref="count" v-model="customText" inputmode="numeric" dir="ltr" placeholder="مثلاً ۳۲۰"
             :aria-invalid="!quantity" aria-describedby="range" :class="{ active: custom }" @input="editCount">
           <small id="range" :class="{ error: !quantity }" aria-live="polite">
-            {{ quantity ? 'از ۵۰ تا ۱۰٬۰۰۰٬۰۰۰ استارز' : 'یک عدد صحیح از ۵۰ تا ۱۰٬۰۰۰٬۰۰۰، بدون جداکننده بنویسید.' }}
+            {{ quantity ? 'از ' + fa(minimum) + ' تا ' + fa(maximum) + ' استارز' : 'یک عدد صحیح از ' + fa(minimum) + ' تا ' + fa(maximum) + '، بدون جداکننده بنویسید.' }}
           </small>
         </template>
         <h2 id="select-target" class="target">گیرنده</h2>
@@ -144,7 +173,8 @@ function purchase() {
         </div>
         <div class="target-row"><span>{{ gift ? 'هدیه برای' : 'برای خودم' }}</span><bdi dir="ltr">{{ parseRecipient(name) ? '@'+parseRecipient(name) : '—' }}</bdi></div>
         <div class="sum" aria-live="polite">مبلغ نهایی <strong>{{ total ? fa(total) + ' تومان' : '—' }}</strong></div>
-        <button class="btn" type="submit">{{ stars ? 'خرید استارز' : 'خرید پرمیوم' }} <ArrowLeft :size="19" /></button>
+        <p role="alert" v-if="problemText" class="error">{{ problemText }}</p>
+        <button class="btn" type="submit" :disabled="busy || (connected && !total)">{{ stars ? 'خرید استارز' : 'خرید پرمیوم' }} <ArrowLeft :size="19" /></button>
         <p class="notice"><Info :size="17" />قیمت نمونه است. این خرید آزمایشی است و پرداخت واقعی ندارد.</p>
         <a class="text-link" href="#/guide">راهنمای خرید</a>
       </aside>

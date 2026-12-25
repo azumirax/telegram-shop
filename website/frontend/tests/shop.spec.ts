@@ -47,6 +47,7 @@ test('فروشگاه، مقصد و قیمت، ورود، رسید، پیگیری
   await expect(page.locator('.catalog a')).toHaveCount(2)
   await expect(page.getByText('به‌زودی',{ exact: true })).toHaveCount(3)
   await view('01-home')
+  expect(await page.evaluate(() => Array.from(document.fonts).some(f => f.family.includes('Estedad') && f.status==='loaded'))).toBe(true)
   if (process.env.CAPTURE) {
     await page.locator('.catalog').screenshot({ path: join(folder, info.project.name,'icons.png') })
   }

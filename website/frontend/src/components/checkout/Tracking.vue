@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { api, connected, problem } from '../../localApi'
+import { fromServer } from '../../session'
+import { computed, ref } from 'vue'
 import { Check, CircleAlert, Headphones } from '@lucide/vue'
 import { supportUrl } from '../../info'
 import type { Order, Stage } from '../../session'
@@ -13,6 +15,7 @@ const details: Record<Stage, string> = {
   unpaid: 'هنوز رسیدی ثبت نشده است. می‌توانید به صفحه پرداخت برگردید یا سفارش پرداخت‌نشده را لغو کنید.',
   upload: 'برای ادامه، تصویر آزمایشی را انتخاب و ثبت کنید.',
   review: 'رسید آزمایشی دریافت شد. دریافت رسید به معنی تأیید پرداخت یا تحویل سفارش نیست.',
+  mismatch: 'مغایرت واریز در حال بررسی است. تا اعلام نتیجه دوباره واریز نکنید.',
   fix: 'تصویر خوانا نیست. رسید واضح‌تری روی همین سفارش ثبت کنید و دوباره واریز نکنید.',
   rejected: 'مشخصات رسید با این سفارش مطابقت ندارد. برای بررسی، کد پیگیری را به پشتیبانی بدهید.',
   paid: 'در این نمونه، بررسی پرداخت تمام شده و سفارش در صف انجام است.',
@@ -36,18 +39,28 @@ const delivery = computed(() => {
   if (stage.value === 'paid') return 'در صف'
   return 'انجام نشده'
 })
+const error = ref('')
+async function refresh(cancel = false) {
+  if (!connected) { if (cancel) props.order.stage = 'cancelled'; return }
+  error.value = ''
+  try {
+    const path = 'orders/' + props.order.id + (cancel ? '/cancel' : '')
+    const item = await api<Order>(path, cancel ? {} : undefined)
+    Object.assign(props.order,{reason: undefined},fromServer(item))
+  } catch (e) { error.value = problem(e) }
+}
 </script>
 
 <template>
   <div class="co-card tracking">
     <div class="co-heading"><h1>پیگیری سفارش</h1><a href="#/orders" class="co-link">سفارش‌های من</a></div>
-    <div class="result" :class="{ attention: ['fix', 'rejected'].includes(stage) }" role="status">
+    <div class="result" :class="{ attention: ['fix', 'rejected', 'mismatch'].includes(stage) }" role="status">
       <strong>
         <Check v-if="['review','complete','paid'].includes(stage)" :size="19" />
         <CircleAlert v-else :size="19" />
         {{ status[stage] }}
       </strong>
-      <p>{{ details[stage] }}</p>
+      <p>{{ order.reason || details[stage] }}</p>
     </div>
     <dl>
       <div><dt>کد پیگیری</dt><dd><bdi dir="ltr">{{ order.id }}</bdi></dd></div>
@@ -60,10 +73,12 @@ const delivery = computed(() => {
     </dl>
     <OrderFacts :item="order" />
     <a v-if="open" class="btn" href="#/payment">{{ stage === 'fix' ? 'اصلاح رسید' : 'ادامه سفارش' }}</a>
-    <button v-if="stage === 'unpaid' || stage === 'upload'" class="co-link" @click="order.stage = 'cancelled'">
+    <button v-if="stage === 'unpaid' || stage === 'upload'" class="co-link" @click="refresh(true)">
       واریز نکردم، لغو سفارش
     </button>
-    <details v-if="transitions[stage]" :key="stage">
+    <button v-if="connected" class="co-link" @click="refresh()">به‌روزرسانی وضعیت</button>
+    <p v-if="error" role="alert" class="co-error">{{ error }}</p>
+    <details v-if="!connected && transitions[stage]" :key="stage">
       <summary>شبیه‌سازی نتیجه بررسی</summary>
       <p>برای دیدن مرحله بعد در این نمونه، یکی از وضعیت‌ها را انتخاب کنید.</p>
       <div class="states">

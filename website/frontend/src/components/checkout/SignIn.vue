@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { ArrowLeft, ArrowRight, Check, ChevronLeft, KeyRound, Smartphone, UserRound } from '@lucide/vue'
+import { api, connected, problem } from '../../localApi'
 import { normalize } from '../../catalog'
 import { customer, enter, issue, mobileDigits, requestCode, sampleMobile, session, verify } from '../../session'
 
@@ -40,25 +41,33 @@ function replacePage(event: MouseEvent) {
   location.replace(link.hash)
 }
 
-function check() {
-  if (!otp.value) return
-  error.value = verify(code.value)
+async function check() {
+  if (!otp.value || pending.value) return
+  pending.value = true
+  error.value = await verify(code.value)
+  pending.value = false
   if (!error.value) enter()
 }
 
-function resend() {
+async function resend() {
   if (!otp.value) return
-  error.value = issue(otp.value.account, otp.value.mobile)
+  error.value = connected ? await requestCode() : issue(otp.value.account, otp.value.mobile)
   if (!error.value) code.value = ''
 }
 
-function profile() {
+async function profile() {
   const name = /^[\p{L}][\p{L}\p{M}\u200c .'-]*\p{L}$/u
   if (!name.test(first.value.trim()) || !name.test(last.value.trim())) {
     error.value = 'نام و نام خانوادگی را هر کدام با دست‌کم دو حرف وارد کنید.'
     return
   }
-  if (!customer.value) return
+  if (!customer.value || pending.value) return
+  if (connected) {
+    pending.value = true
+    try { await api('profile',{first: first.value.trim(), last: last.value.trim()}) }
+    catch (e) { error.value = problem(e); return }
+    finally { pending.value = false }
+  }
   customer.value.first = first.value.trim()
   customer.value.last = last.value.trim()
   enter()
@@ -106,7 +115,7 @@ function profile() {
       </button>
       <p v-else-if="!error" class="co-error" role="alert">این کد دیگر معتبر نیست. کد تازه بگیرید.</p>
       <p v-if="error" class="co-error" role="alert">{{ error }}</p>
-      <button class="btn" :disabled="!valid">تأیید و ادامه <ArrowLeft :size="18" /></button>
+      <button class="btn" :disabled="!valid || pending">تأیید و ادامه <ArrowLeft :size="18" /></button>
       <button type="button" class="co-link resend" :disabled="elapsed < 60" @click="resend">
         {{ elapsed >= 60 ? 'دریافت دوباره کد' : 'درخواست دوباره تا ' + (60 - elapsed).toLocaleString('fa-IR') + ' ثانیه دیگر' }}
       </button>
@@ -127,7 +136,7 @@ function profile() {
         تکمیل با نام نمونه <Check :size="16" />
       </button>
       <p v-if="error" class="co-error" role="alert">{{ error }}</p>
-      <button class="btn">ادامه <ArrowLeft :size="18" /></button>
+      <button class="btn" :disabled="pending">ادامه <ArrowLeft :size="18" /></button>
       <a href="#/login" class="co-link resend" @click.prevent="replacePage">ویرایش شماره</a>
     </form>
   </div>

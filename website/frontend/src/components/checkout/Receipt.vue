@@ -2,7 +2,8 @@
 import { onUnmounted, ref } from 'vue'
 import { Check, Copy, CreditCard, FileImage, ImagePlus, LockKeyhole, X } from '@lucide/vue'
 import { fa } from '../../catalog'
-import { type Order } from '../../session'
+import { api, connected, problem } from '../../localApi'
+import { fromServer, type Order } from '../../session'
 
 const props = defineProps<{ order: Order }>()
 const copied = ref('')
@@ -11,6 +12,7 @@ const receipt = ref('')
 const checking = ref(false)
 const input = ref<HTMLInputElement>()
 let preview = ''
+let fileData: Blob | undefined
 let clearNotice: ReturnType<typeof setTimeout>
 
 async function copyAmount() {
@@ -27,12 +29,36 @@ async function copyAmount() {
 function clear() {
   if (input.value) input.value.value = ''
   if (preview) URL.revokeObjectURL(preview)
+  fileData = undefined
   preview = receipt.value = error.value = ''
 }
 onUnmounted(() => { clear(); clearTimeout(clearNotice) })
 
-function sample() {
+async function begin() {
+  if (props.order.stage !== 'unpaid') return
+  if (connected) await api('orders/' + props.order.id + '/upload',{})
+  props.order.stage = 'upload'
+}
+async function sample() {
   clear()
+  if (connected) {
+    checking.value = true
+    try {
+      await begin()
+      const canvas = document.createElement('canvas')
+      canvas.width = 520
+      canvas.height = 160
+      const ctx = canvas.getContext('2d')!
+      ctx.fillStyle = '#fff'
+      ctx.fillRect(0,0,520,160)
+      ctx.fillStyle = '#1b1b38'
+      ctx.font = '22px sans-serif'
+      ctx.fillText('DEMO ' + props.order.id,20,45)
+      ctx.fillText(String(props.order.price) + ' / ' + String(props.order.receipts+1),20,105)
+      fileData = await new Promise<Blob>((resolve,reject) => canvas.toBlob(b => b ? resolve(b) : reject()))
+    } catch (e) { error.value = problem(e); return }
+    finally { checking.value = false }
+  }
   receipt.value = 'sample'
   if (props.order.stage === 'unpaid') props.order.stage = 'upload'
 }
@@ -56,8 +82,9 @@ async function choose() {
     const image = new Image()
     image.src = preview = URL.createObjectURL(file)
     await image.decode()
+    await begin()
+    fileData = file
     receipt.value = preview
-    if (props.order.stage === 'unpaid') props.order.stage = 'upload'
   } catch {
     clear()
     error.value = 'تصویر باز نشد. تصویر دیگری انتخاب کنید.'
@@ -66,10 +93,20 @@ async function choose() {
   }
 }
 
-function submit() {
-  if (!receipt.value || !['upload', 'fix'].includes(props.order.stage)) return
-  props.order.stage = 'review'
-  props.order.receipts++
+async function submit() {
+  if (checking.value || !receipt.value || !['upload', 'fix'].includes(props.order.stage)) return
+  if (connected) {
+    if (!fileData) return
+    checking.value = true
+    try {
+      const updated = await api<Order>('orders/' + props.order.id + '/receipt',fileData)
+      Object.assign(props.order,{reason:undefined},fromServer(updated))
+    } catch (e) { error.value = problem(e); return }
+    finally { checking.value = false }
+  } else {
+    props.order.stage = 'review'
+    props.order.receipts++
+  }
   clear()
   location.replace('#/order')
 }
@@ -95,7 +132,7 @@ function submit() {
         <button disabled type="button"><Copy :size="15" /> کپی شماره</button>
       </div>
     </section>
-    <p v-if="order.stage === 'fix'" class="co-error">رسید خوانا نیست. تصویر واضح‌تری انتخاب کنید. نیازی به واریز دوباره نیست.</p>
+    <p v-if="order.stage === 'fix'" class="co-error">{{ order.reason || 'رسید خوانا نیست. تصویر واضح‌تری انتخاب کنید. نیازی به واریز دوباره نیست.' }}</p>
     <p v-else>در خرید کارت‌به‌کارت، مبلغ و مقصد را با سفارش تطبیق می‌دهید و تصویر رسید را همین‌جا می‌فرستید.</p>
     <h2>رسید پرداخت</h2>
     <div class="upload">
@@ -109,13 +146,14 @@ function submit() {
       <template v-else>
         <div v-if="receipt === 'sample'" class="mock"><FileImage /> رسید نمونه <strong>{{ fa(order.price) }} تومان</strong></div>
         <img v-else :src="receipt" alt="تصویر آزمایشی انتخاب‌شده" />
-        <button type="button" class="co-link" @click="clear"><X :size="16" /> حذف و انتخاب دوباره</button>
+        <button type="button" class="co-link" :disabled="checking" @click="clear"><X :size="16" /> حذف و انتخاب دوباره</button>
       </template>
       <input ref="input" hidden type="file" accept="image/png,image/jpeg" aria-label="تصویر رسید" @change="choose" />
     </div>
     <p v-if="error" class="co-error" role="alert">{{ error }}</p>
-    <p class="privacy">تصویر فقط در همین صفحه دیده می‌شود و جایی فرستاده نمی‌شود.</p>
-    <button class="btn submit" :disabled="!receipt" type="button" @click="submit">
+    <p v-if="connected" class="privacy">تصویر آزمایشی در پایگاه خصوصی این نمونه ذخیره می‌شود.</p>
+    <p v-else class="privacy">تصویر فقط در همین صفحه دیده می‌شود و جایی فرستاده نمی‌شود.</p>
+    <button class="btn submit" :disabled="checking || !receipt" type="button" @click="submit">
       ثبت رسید آزمایشی <Check :size="18" />
     </button>
     <a href="#/order" class="co-link">جزئیات سفارش و ادامه در فرصتی دیگر</a>

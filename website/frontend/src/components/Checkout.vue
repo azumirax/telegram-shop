@@ -2,7 +2,8 @@
 import { computed, ref, watch } from 'vue'
 import { ArrowLeft, Check, Pencil, TriangleAlert } from '@lucide/vue'
 import { fa, priceFor } from '../catalog'
-import { cancelDraft, currentOrder, customer, placeOrder, session } from '../session'
+import { connected, problem } from '../localApi'
+import { confirmRemote, cancelDraft, currentOrder, customer, placeOrder, session } from '../session'
 import Account from './checkout/Account.vue'
 import OrderFacts from './checkout/OrderFacts.vue'
 import Receipt from './checkout/Receipt.vue'
@@ -25,7 +26,7 @@ const confirmed = ref(false)
 // A quote stays fixed once submitted. A stale draft always needs a new confirmation.
 function updateQuote() {
   const item = draft.value
-  if (!item) return false
+  if (!item || connected) return false
   const price = priceFor(item.product, item.amount)
   if (price === item.price && Date.now() - item.quotedAt < 300000) return false
   previousPrice.value = item.price
@@ -34,8 +35,24 @@ function updateQuote() {
   confirmed.value = false
   return true
 }
-function submit() {
-  if (!updateQuote() && confirmed.value) placeOrder()
+const busy = ref(false)
+const error = ref('')
+async function submit() {
+  if (!confirmed.value || busy.value || !draft.value) return
+  if (!connected) {
+    if (!updateQuote()) placeOrder()
+    return
+  }
+  busy.value = true
+  error.value = ''
+  const previous = draft.value.price
+  try {
+    if (!(await confirmRemote())) {
+      previousPrice.value = previous
+      confirmed.value = false
+    }
+  } catch (e) { error.value = problem(e) }
+  finally { busy.value = false }
 }
 
 watch(() => props.page, page => {
@@ -87,7 +104,8 @@ watch(() => props.page, page => {
         </p>
         <p>فقط قالب نام کاربری بررسی شده است. پیش از ثبت، مقصد را با حساب تلگرام گیرنده تطبیق دهید.</p>
         <label class="consent"><input v-model="confirmed" type="checkbox"> نام کاربری مقصد و مبلغ را تأیید می‌کنم.</label>
-        <button type="button" class="btn" :disabled="!confirmed" @click="submit">
+        <p v-if="error" class="co-error" role="alert">{{ error }}</p>
+        <button type="button" class="btn" :disabled="!confirmed || busy" @click="submit">
           ثبت سفارش آزمایشی <ArrowLeft :size="18" />
         </button>
         <a class="co-link" href="#/services" @click="cancelDraft">انصراف از خرید</a>

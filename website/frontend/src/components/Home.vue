@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { ArrowLeft, AtSign, ChevronDown, ChevronLeft, FileCheck2, Info, ListChecks, Sparkles } from '@lucide/vue'
 import Art from './Art.vue'
-import { labels, fa, priceFor } from '../catalog'
+import { lowest } from '../localApi'
+import { labels, fa } from '../catalog'
 import { faq } from '../info'
 import hero from '../assets/hero.webp'
 
@@ -45,7 +46,8 @@ const steps = [
         <a v-for="key in products" :key="key" :href="'#/' + key" class="service ready">
           <Art :kind="key" />
           <h3>{{ labels[key] }}</h3>
-          <span>از <b>{{ fa(priceFor(key,key === 'stars' ? 50 : 3)) }}</b> تومان</span>
+          <span v-if="lowest(key)">از <b>{{ fa(lowest(key)!) }}</b> تومان</span>
+          <span v-else>قیمت فعلاً در دسترس نیست</span>
           <span class="purchase">انتخاب و خرید <ChevronLeft :size="17" /></span>
         </a>
         <article v-for="[key, label, description] in upcoming" :key="key" class="service later">
@@ -93,7 +95,7 @@ const steps = [
 .stage { display: grid; grid-template-columns: 1fr 1fr; align-items: center; padding-block: 48px 44px; min-height: 470px; position: relative }
 .visual { width: 96%; justify-self: end }
 .visual img { display: block; width: 100%; height: auto }
-.copy h1 { font-size: clamp(40px, 4.25vw, 60px); font-weight: 950; line-height: 1.49; letter-spacing: -1.4px }
+.copy h1 { font-size: clamp(40px, 4.25vw, 60px); font-weight: 890; line-height: 1.49 }
 .copy h1 span { color: var(--brand); display: inline-block; position: relative }
 .copy h1 svg { position: absolute; width: 102%; height: .23em; bottom: 0; right: 0 }
 .copy p { font-size: clamp(16px, 1.34vw, 19px); color: #575777; margin-block: 20px 29px }
@@ -158,7 +160,7 @@ details[open] summary { color: var(--brand) }
 @media(max-width: 720px) {
   .stage { grid-template-columns: 1fr; text-align: center; padding-block: 24px 30px; gap: 8px }
   .visual { grid-row: 1; width: min(78%,300px); margin-inline: auto }
-  .copy h1 { font-size: clamp(29px, 8.65vw, 42px); letter-spacing: -.7px }
+  .copy h1 { font-size: clamp(29px, 8.65vw, 42px) }
   .copy p { font-size: clamp(13px,3.55vw,16px); margin-block: 10px 19px }
   .choices { justify-content: center }
   .choices a { width: min(48%,180px); min-height: 49px; font-size: 15px; border-radius: 13px; padding: 6px }
