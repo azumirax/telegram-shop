@@ -66,6 +66,16 @@ def is_form(d: Dialog) -> bool:
     return d.page in _FORMS
 
 
+def can_close(r: Deposit) -> bool:
+    return (
+        r.method == Method.CARD
+        and r.state == State.OPEN
+        and not r.has_image
+        and not r.issue
+        and r.receipt_message is None
+    )
+
+
 def step(d: Dialog, command: str, app: Appearance) -> None:
     """Only invoked after matching the issued callback, message and nonce."""
     d.hint = ""
@@ -99,9 +109,12 @@ def step(d: Dialog, command: str, app: Appearance) -> None:
         d.history_page += 1 if command == "f_next" else -1
     elif command in {"f_claim", "f_follow"}:
         return
-    elif command == "track":
+    elif command in {"track", "resume_card"}:
         d.goto("payment")
-    elif command in {"cancel_invoice", "cancel"}:
+    elif command == "unpaid":
+        d.goto("payment")
+        d.goto("unpaid")
+    elif command in {"cancel_invoice", "replace_card", "cancel"}:
         d.back()
     else:
         d.act(command, app)
@@ -279,8 +292,10 @@ class Screen:
 
     def payment(self, r: Deposit, card: Card, s: Statement) -> View:
         d, app = self.dialog, self.app
-        if d.page == "unpaid" and r.state == State.OPEN:
+        if d.page == "unpaid" and can_close(r):
             v = heading(app, "pay_unpaid", "pay_cancel")
+            table(v, app, ("pay_request", money(r.amount, app)))
+            self.add(v, "replace_card")
             self.add(v, "cancel_invoice")
             return self.back(v)
         details = [("pay_request", money(r.amount, app)), ("pay_trace", str(r.id))]
@@ -322,7 +337,8 @@ class Screen:
                 line(v, app, "pay_send")
             else:
                 line(v, app, "pay_disabled")
-            self.add(v, "unpaid")
+            if can_close(r):
+                self.add(v, "unpaid")
         elif r.issue:
             v = heading(app, "pay_issue")
             table(v, app, *details, ("pay_status", phrase(app, "pay_" + r.state).plain))
@@ -683,8 +699,12 @@ class CustomerFlow:
             if not d.deposit:
                 raise ConflictError
             record = await wallet.get_deposit(a, d.deposit)
-            if cmd == "cancel_invoice" and record.state == State.OPEN:
-                await wallet.cancel_invoice(a, d.deposit)
+            if cmd in {"cancel_invoice", "replace_card"} and can_close(record):
+                result = await wallet.cancel_invoice(a, d.deposit)
+                if cmd == "replace_card" and result == State.REJECTED:
+                    d.start("topup")
+                    d.goto("amount")
+                    return await self._page(a, screen, snap, name, "", None, False)
                 record = await wallet.get_deposit(a, d.deposit)
             elif cmd == "f_claim":
                 await wallet.follow_up(a, d.deposit)
@@ -720,8 +740,17 @@ class CustomerFlow:
                 d.page = "payment"
                 return screen.payment(pending, self.card, s)
             v = heading(app, "pay_pending")
-            table(v, app, ("pay_trace", str(pending.id)))
-            screen.add(v, "track")
+            table(
+                v,
+                app,
+                ("pay_request", money(pending.amount, app)),
+                ("pay_trace", str(pending.id)),
+            )
+            if can_close(pending):
+                screen.add(v, "resume_card")
+                screen.add(v, "unpaid")
+            else:
+                screen.add(v, "track")
             return screen.back(v)
         limit = rules.full_limit if a.profile.full_at else rules.phone_limit
         if (

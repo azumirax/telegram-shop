@@ -918,6 +918,55 @@ def test_disabled_and_changed_charge_configuration() -> None:
     asyncio.run(scenario())
 
 
+def test_replace_unpaid_card(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def scenario() -> None:
+        c = ChatApp(CUSTOMER_ID)
+        enable_charges(c)
+        c.store.verified = True
+        key = uuid4()
+        record = wallet.Deposit(
+            key,
+            CUSTOMER_ID,
+            Method.CARD,
+            200000,
+            wallet.State.OPEN,
+            datetime.now(UTC),
+            None,
+            c.worker.customer.card.fingerprint,
+        )
+        c.store.pending = [record]
+        held = wallet.Statement(0, 0, 0, 200000, 50000)
+        statement = AsyncMock(return_value=held)
+        cancel = AsyncMock(return_value=wallet.State.REJECTED)
+        lookup = AsyncMock(return_value=record)
+        monkeypatch.setattr(wallet, "statement", statement)
+        monkeypatch.setattr(wallet, "get_deposit", lookup)
+        monkeypatch.setattr(wallet, "cancel_invoice", cancel)
+        await c.say(BUTTONS["topup"].label)
+        assert "resume_card" in c.actions()
+        await c.clicks("unpaid", "back")
+        assert c.dialog.page == "payment"
+        cancel.assert_not_awaited()
+        await c.clicks("unpaid")
+        assert "cancel_invoice" in c.actions()
+        statement.return_value = wallet.Statement(0, 0, 0, 0, 250000)
+        await c.clicks("replace_card")
+        cancel.assert_awaited_once()
+        assert cancel.await_args_list[0].args[1] == key
+        assert c.dialog.page == "amount" and c.dialog.deposit is None
+        await c.say("220000")
+        assert c.dialog.page == "quote" and c.dialog.deposit not in (None, key)
+        statement.return_value = held
+        await c.say(BUTTONS["topup"].label)
+        await c.clicks("unpaid")
+        lookup.return_value = replace(record, state=wallet.State.REVIEW, has_image=True)
+        await c.clicks("replace_card")
+        cancel.assert_awaited_once()
+        assert "track" in c.actions() and "unpaid" not in c.actions()
+
+    asyncio.run(scenario())
+
+
 def test_invoice_replay_receipt_and_tracking(monkeypatch: pytest.MonkeyPatch) -> None:
     async def scenario() -> None:
         c = ChatApp(CUSTOMER_ID)

@@ -42,7 +42,16 @@ const validation = computed(() => {
 })
 const ready = computed(() => validReason(reason.value) && !pending.value && !loading.value &&
   !stale.value && !validation.value && saved.value)
-const canTest = computed(() => !!sms.value && !!saved.value?.configured && !dirty.value && !pending.value && !stale.value)
+const canTest = computed(() => !!saved.value?.configured && gateway.value?.environment !== 'live' && !dirty.value && !pending.value && !stale.value)
+const testHint = computed(() => {
+  if (stale.value) return 'آخرین نسخه تنظیمات را دریافت کنید.'
+  if (dirty.value) return 'ابتدا تغییرات را ذخیره کنید یا انصراف بزنید.'
+  if (!saved.value?.configured) return 'ابتدا کلید را وارد و ذخیره کنید.'
+  if (gateway.value?.environment === 'live') return 'بررسی حساب فقط در محیط آزمایشی در دسترس است.'
+  if (!saved.value.available) return 'کلیدهای داخلی سرور آماده نیستند.'
+  if (reason.value.trim() && !validReason(reason.value)) return 'دلیل را کامل کنید یا خالی بگذارید.'
+  return ''
+})
 function forget() {
   if (secret.value) secret.value.value = ''
   keyChanged.value = invalidKey.value = privateReason.value = false
@@ -91,6 +100,7 @@ function choose(t: Template) {
   if (templateChanged.value) enabled.value = false
 }
 function review(test: boolean) {
+  if (test && !reason.value.trim()) reason.value = sms.value ? 'بررسی اتصال پیامک' : 'بررسی حساب آزمایشی درگاه'
   checkPrivateReason()
   if (!ready.value || (test ? !canTest.value : !dirty.value)) return
   testing.value = test
@@ -111,8 +121,10 @@ async function save() {
     const next = await result
     reset(next)
     if (!testing.value) success.value = 'تنظیمات سرویس ذخیره شد.'
-    else if (next.last_test_result === 'ok') success.value = 'آزمون اتصال موفق بود. پیامکی ارسال نشد.'
-    else failure.value = resultLabel(next.last_test_result)
+    else if (next.last_test_result === 'ok') success.value = sms.value
+      ? 'آزمون اتصال موفق بود. پیامکی ارسال نشد.' : 'اتصال به حساب آزمایشی موفق بود. پرداختی ساخته نشد.'
+    else failure.value = gateway.value && next.last_test_result === 'validation_error'
+      ? 'کلید مخفی آزمایشی و شناسه حساب را بررسی کنید.' : resultLabel(next.last_test_result)
   } catch (error) {
     forget()
     stale.value = uncertain(error) || error instanceof ApiError && error.status === 409
@@ -148,8 +160,12 @@ async function save() {
             :placeholder="saved.configured ? 'خالی بگذارید تا کلید قبلی حفظ شود' : ''" @input="changeKey" />
         </label>
         <label class="flex gap-2 items-center"><input v-model="enabled" type="checkbox"
+          @change="!reason.trim() && (reason = ($event.target as HTMLInputElement).checked ? 'فعال کردن پیامک' : 'خاموش کردن پیامک')"
           :disabled="!enabled && !canEnable" />فعال باشد</label>
         <template v-if="sms">
+          <p v-if="!enabled && !canEnable" class="hint">{{ testHint || (proposed?.template_id
+            ? 'برای فعال کردن پیامک، بررسی اتصال باید موفق باشد.'
+            : 'بررسی اتصال را بزنید، قالب تاییدشده را انتخاب و ذخیره کنید و دوباره اتصال را بررسی کنید.') }}</p>
           <h3 class="pt-4 border-t border-line">قالب و محدودیت پیامک</h3>
           <div v-if="saved.suggestion && !templateChanged && (saved.suggestion.id !== proposed?.template_id || saved.suggestion.parameters[0] !== proposed?.parameter)"
             class="p-4 bg-pale rounded-xl">
@@ -185,7 +201,7 @@ async function save() {
           <h3>نشانی‌های بازگشت</h3>
           <label>نشانی اعلام نتیجه پرداخت<input v-model.trim="gateway.callback_url" type="url" maxlength="2048" dir="ltr" class="field" /></label>
           <label>نشانی بازگشت کاربر<input v-model.trim="gateway.return_url" type="url" maxlength="2048" dir="ltr" class="field" /></label>
-          <p class="warning">میزبان درگاه تایید نشده است. فعال‌سازی و آزمون زنده تا تایید اتصال مسدود است.</p>
+          <p class="warning">شناسه پذیرنده اختیاری است و باید با شناسه حساب درگاه مطابقت داشته باشد. بررسی حساب آزمایشی پرداختی ایجاد نمی‌کند. فعال‌سازی تا تکمیل تسویه در دسترس نیست.</p>
         </template>
         <label>دلیل تغییر یا آزمون<input v-model="reason" @input="checkPrivateReason" class="field" maxlength="160" required autocomplete="off" /></label>
         <p v-if="validation" role="alert" class="invalid">{{ validation }}</p>
@@ -210,9 +226,8 @@ async function save() {
       <div class="detail"><span>عملیات واقعی</span><b>{{ resultLabel(saved.last_operation_result) }}</b></div>
       <div v-if="saved.last_operation_at" class="detail"><span>زمان عملیات</span><b>{{ stamp(saved.last_operation_at) }}</b></div>
       <p v-if="saved.last_error && saved.last_error !== saved.last_test_result" class="warning">{{ resultLabel(saved.last_error) }}</p>
-      <button v-if="sms" class="btn white mt-4" :disabled="!canTest || !ready" @click="review(true)"><RefreshCw />بررسی اتصال</button>
-      <button v-else class="btn mt-4" disabled>آزمون زنده مسدود است</button>
-      <p v-if="sms" class="hint mt-2">برای آزمون آخرین نسخه ذخیره شده، دلیل را بنویسید. پیامکی ارسال نمی‌شود.</p>
+      <button class="btn white mt-4" :disabled="!canTest || loading || !!validation || !!testHint" @click="review(true)"><RefreshCw />بررسی اتصال</button>
+      <p class="hint mt-2">{{ testHint || (sms ? 'آخرین تنظیمات ذخیره شده بررسی می‌شود. پیامکی ارسال نمی‌شود.' : 'فقط وضعیت حساب آزمایشی بررسی می‌شود.') }}</p>
       <details class="mt-5 pt-4 border-t border-line">
         <summary class="cursor-pointer font-semibold">تاریخچه تغییرات</summary>
         <p v-if="!saved.history.length" class="hint mt-3">تغییری ثبت نشده است.</p>
@@ -228,7 +243,7 @@ async function save() {
       :action="testing ? 'تایید آزمون' : 'تایید و ذخیره'" :pending="pending" :reason="reason" @confirm="save">
       <div class="detail"><span>سرویس</span><bdi>{{ service }}</bdi></div>
       <div class="detail"><span>نسخه ذخیره شده</span><b>{{ digits(saved.revision) }}</b></div>
-      <p v-if="testing" class="py-3">اتصال و وضعیت قالب بررسی می‌شود. پیامکی ارسال نمی‌شود.</p>
+      <p v-if="testing" class="py-3">{{ sms ? 'اتصال و وضعیت قالب بررسی می‌شود. پیامکی ارسال نمی‌شود.' : 'فقط حساب آزمایشی بررسی می‌شود. پرداختی ساخته نمی‌شود.' }}</p>
       <template v-else>
         <div class="detail"><span>کلید</span><b>{{ keyChanged ? 'کلید جدید' : 'بدون تغییر' }}</b></div>
         <div v-if="gateway" class="detail"><span>محیط</span><b>{{ gateway.environment === 'live' ? 'عملیاتی' : 'آزمایشی' }}</b></div>

@@ -29,7 +29,7 @@ _OWNER, _MANAGER, _USER = 23001, 23002, 96001
 _DATA = SecretStr("cd" * 32)
 _ORIGIN = "https://shop.invalid"
 _GATE = GatewayConfig(
-    merchant="demo",
+    merchant="acct_demo",
     callback_url=_ORIGIN + "/payment/callback",
     return_url=_ORIGIN + "/payment/return",
 )
@@ -51,12 +51,27 @@ async def exercise(engine: AsyncEngine) -> None:
     initial = await service.state(_OWNER, "sms")
     assert initial["revision"] == 0 and not initial["configured"]
     assert not (await service.state(_OWNER, "gateway"))["available"]
-    gateway_secret = "synthetic-gateway"
+    gateway_secret = "sk_test_synthetic_gateway"
     sms_secret = "synthetic-sms"
     codes: list[str] = []
     calls: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "a.bezanbecard.com":
+            assert request.method == "GET" and request.url.path == "/v1/account"
+            assert request.headers["Authorization"] == f"Bearer {gateway_secret}"
+            assert request.headers["Bezanbecard-Version"] == "2026-10-01"
+            calls.append("account")
+            return httpx.Response(
+                200,
+                json={
+                    "object": "account",
+                    "id": "acct_demo",
+                    "status": "active",
+                    "livemode": False,
+                    "capabilities": {"api": True},
+                },
+            )
         assert request.headers["X-API-KEY"] == sms_secret
         assert request.url.host == "api.sms.ir"
         calls.append(request.method)
@@ -228,8 +243,8 @@ async def exercise(engine: AsyncEngine) -> None:
         )
         assert saved["configured"] and not saved["can_enable"]
         check = await service.check(_OWNER, "gateway", 2, "test", client)
-        assert check["last_test_result"] == "contract_pending"
-        assert calls == ["GET", "GET", "POST"]
+        assert check["last_test_result"] == "ok" and not check["can_enable"]
+        assert calls == ["GET", "GET", "POST", "account"]
         with _fails(ValueError):
             await service.save(
                 _OWNER,
