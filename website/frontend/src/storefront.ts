@@ -21,7 +21,16 @@ export const accountPages = {
   payment: 'پرداخت آزمایشی', orders: 'سفارش‌های من', order: 'پیگیری سفارش', account: 'حساب کاربری',
 }
 export const path = (slug: string) => '#/' + slug
-export const readPath = () => location.hash.replace(/^#\/?/, '')
+export function readPath() {
+  const page = location.hash.replace(/^#\/?/, '')
+  // Check history navigation before mounting a protected view, even on a fast Back after logout.
+  if (!session.loggedIn && ['account', 'orders', 'order', 'summary', 'payment'].includes(page)) {
+    session.next = page
+    history.replaceState(null, '', path('login'))
+    return 'login'
+  }
+  return page
+}
 export const phone = () => undefined
 export const loggedIn = () => session.loggedIn
 export const tracking = 'orders'

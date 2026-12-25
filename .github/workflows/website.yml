@@ -38,9 +38,9 @@ jobs:
         run: |
           pipx install uv==0.13.9
           uv sync --locked --python 3.12
-          .venv/bin/ruff check --config pyproject.toml starino tests ../scripts/lab.py
-          .venv/bin/ruff format --check --config pyproject.toml starino tests ../scripts/lab.py
-          .venv/bin/mypy starino tests ../scripts/lab.py
+          .venv/bin/ruff check --config pyproject.toml starino tests ../scripts/lab.py ../scripts/package.py ../deploy/state.py
+          .venv/bin/ruff format --check --config pyproject.toml starino tests ../scripts/lab.py ../scripts/package.py ../deploy/state.py
+          .venv/bin/mypy starino tests ../scripts/lab.py ../scripts/package.py ../deploy/state.py
           .venv/bin/python -m pytest -q
       - name: آزمون فروشگاه در مرورگر و اتصال به سرویس محلی
         working-directory: website/frontend
@@ -53,3 +53,35 @@ jobs:
         run: |
           node ../tests/live.mjs
           node ../console/test.mjs
+      - name: ساخت بستهٔ انتشار و کنترل دارایی‌ها
+        working-directory: website/frontend
+        run: |
+          node ../scripts/brand.mjs "$RUNNER_TEMP/brand"
+          node ../scripts/render-brand.mjs "$RUNNER_TEMP/brand"
+          git diff --exit-code -- src/assets
+          python3 ../scripts/package.py "$RUNNER_TEMP/site.tar.gz" "$RUNNER_TEMP/brand"
+
+  public:
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[verify-public]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: بررسی دامنهٔ عمومی در دو اندازه بدون ارسال شماره یا سفارش
+        working-directory: website/frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium
+          node ../tests/public-smoke.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: starino-public
+          path: /tmp/starino-proof/*.png
+          retention-days: 7
+          if-no-files-found: error

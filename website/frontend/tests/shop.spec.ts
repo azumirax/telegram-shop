@@ -162,8 +162,11 @@ test('فروشگاه، مقصد و قیمت، ورود، رسید، پیگیری
   await page.locator('.login').click()
   await button('خروج').click()
   await current('')
+  await expect(page.locator('.hero')).toBeVisible()
   await page.goBack()
   await current('login')
+  await expect(page.locator('#mobile')).toBeVisible()
+  await expect(button('خروج')).toHaveCount(0)
 })
 test('مسیر مستقیم، صفحه‌های عمومی، پیوندها و وضعیت‌های ویژه', async ({page},info) => {
   for (const key of ['prices','services',...Object.keys(infoTitles),'maintenance','error','gift','boost','reaction','constructor']) {
