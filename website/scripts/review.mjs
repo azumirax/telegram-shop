@@ -15,33 +15,52 @@ const header = `<!DOCTYPE html><html dir="rtl" lang="fa"><head><meta charset="UT
 <!--${fonts}--><style>@font-face{font-family:V;src:url(data:font/woff2;base64,${font});font-weight:100 900}
 *{box-sizing:border-box}body{font-family:V,Arial,sans-serif;color:#1b1b38;background:#f3f4fb;margin:0}a{color:#5835ce;text-decoration:none}</style>`
 writeFileSync(join(out,'Starino.html'),html)
-// A separate frame keeps the controls outside the shop. Resize without resetting the order.
-writeFileSync(join(out,'Preview.html'),header+`<title>بازبینی استارینو</title>
-<style>body{display:flex;flex-direction:column;height:100vh;height:100dvh;overflow:hidden}
-nav{padding:8px 14px;display:flex;justify-content:center;align-items:center;gap:6px;flex-wrap:wrap;border-bottom:1px solid #ddddec;background:#fff}
-b{margin-left:18px}button{border:0;border-radius:9px;padding:9px 16px;font:600 14px V,sans-serif;color:#4e4a6e;background:#f4f3fb;cursor:pointer}
-button[aria-pressed=true]{background:#6445e9;color:#fff}div{min-height:0;flex:1;position:relative;overflow:hidden}
-iframe{position:absolute;top:0;left:50%;transform-origin:top left;background:white;border:none;box-shadow:0 2px 18px #14144a0f}
-@media(max-width:580px){b{display:none}nav{gap:4px;padding-inline:4px}button{font-size:13px;padding:8px 12px}}</style></head>
-<body><nav aria-label="اندازه پیش‌نمایش"><b>بازبینی استارینو</b>
-<button data-w="0">خودکار</button><button data-w="390">موبایل</button><button data-w="1440">دسکتاپ</button>
-</nav><div><iframe title="فروشگاه تعاملی استارینو"></iframe></div>
-<script>
-const site=document.querySelector('iframe'),box=site.parentElement,buttons=[...document.querySelectorAll('button')]
-let preset=0
-function fit(){
- const width=preset||box.clientWidth, scale=Math.min(1,box.clientWidth/width)
- site.style.width=width+'px'
- site.style.height=Math.floor(box.clientHeight/scale)+'px'
- site.style.transform='scale('+scale+')'
- site.style.marginLeft=-width*scale/2+'px'
- buttons.forEach(b=>b.setAttribute('aria-pressed',String(Number(b.dataset.w)===preset)))
+// Resize the shop in this document. Some file viewers disallow all nested documents.
+const previewTools = `
+<style id="preview-css">
+#preview-tools{display:none;position:sticky;top:0;z-index:10;padding:8px 10px;justify-content:center;align-items:center;gap:6px;flex-wrap:wrap;border-bottom:1px solid #ddddec;background:white}
+#preview-tools b{margin-left:18px}
+#preview-tools button{border-radius:9px;padding:9px 16px;font-size:14px;line-height:1.55;font-weight:600;color:#4e4a6e;background:#f4f3fb}
+#preview-tools button[aria-pressed=true]{background:#6445e9;color:#fff}
+#app{margin-inline:auto}
+@supports (container-type:inline-size) and (zoom:1) {
+  #app{container:shop / inline-size}
+  #preview-tools[data-ready]{display:flex}
 }
-buttons.forEach(b=>b.onclick=()=>{preset=Number(b.dataset.w);fit()})
-window.addEventListener('resize',fit)
-fit()
-site.src=URL.createObjectURL(new Blob([${JSON.stringify(html).replaceAll('<','\\u003c')}],{type:'text/html;charset=utf-8'}))
-</script></body></html>`)
+@media(max-width:580px){#preview-tools b{display:none}#preview-tools button{font-size:13px;padding:8px 12px}}
+</style>
+<nav id="preview-tools" aria-label="اندازه پیش‌نمایش"><b>بازبینی استارینو</b>
+<button data-w="0">خودکار</button><button data-w="390">موبایل</button><button data-w="1440">دسکتاپ</button>
+</nav>
+`
+
+// Only change width queries in the shop stylesheet. Keep the toolbar and
+// motion preferences responsive to the browser. Older browsers get auto size.
+function enableSizeControls() {
+  if (!window.CSS?.supports('container-type:inline-size') || !CSS.supports('zoom:1')) return
+  const site = document.getElementById('app')
+  const shop = document.querySelector('head style:not(#preview-css)')
+  const controls = document.getElementById('preview-tools')
+  const buttons = controls.querySelectorAll('button')
+  shop.textContent = shop.textContent
+    .replace(/@media\s*(?=\((?:min|max)-width:)/g, '@container shop ')
+    .replace(/(\d)vw(?=[,;)}\s])/g, '$1cqw')
+  let preset = 0
+  function fit() {
+    const available = document.documentElement.clientWidth
+    site.style.width = preset ? preset + 'px' : '100%'
+    site.style.zoom = preset ? Math.min(1, available / preset) : 1
+    buttons.forEach(b => b.setAttribute('aria-pressed', String(Number(b.dataset.w) === preset)))
+  }
+  buttons.forEach(b => b.onclick = () => { preset = Number(b.dataset.w); fit() })
+  controls.dataset.ready = ''
+  window.addEventListener('resize', fit)
+  fit()
+}
+const preview = html
+  .replace('<body>', () => '<body>' + previewTools)
+  .replace('</body>', () => '<script>(' + enableSizeControls.toString() + ')()</script></body>')
+writeFileSync(join(out,'Preview.html'),preview)
 
 const copy = {
   home:{title:'صفحه اصلی و محصولات',intro:'خرید استارز و پرمیوم تلگرام با استارینو',sections:[
