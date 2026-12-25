@@ -9,6 +9,7 @@ export const stateNames = {
 }
 export type DepositState = keyof typeof stateNames
 export interface Customer {
+  trial: boolean
   user_id: number
   created_at: string
   verified_at: string | null
@@ -170,7 +171,7 @@ type Audited = Omit<Rules, 'channels' | 'support'> & {
 }
 export const money = (value: number | null) => value === null ? 'تعیین نشده' : value.toLocaleString('fa-IR') + ' تومان'
 export const stamp = (value: string) => date(new Date(value)) + '، ' + time(new Date(value))
-export const level = (user: Customer) => user.full_at ? 'احراز کامل' : user.verified_at ? 'تایید شماره' : 'تایید نشده'
+export const level = (user: Customer) => user.trial ? 'سطح اول آزمایشی' : user.full_at ? 'احراز کامل' : user.verified_at ? 'تایید شماره' : 'تایید نشده'
 export const latin = (v: string) => v.trim().replace(/[۰-۹]/g, c => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(c)))
   .replace(/[٠-٩]/g, c => String('٠١٢٣٤٥٦٧٨٩'.indexOf(c)))
 export const validTransfer = (v: string) => /^[A-Za-z0-9]{6,96}$/.test(latin(v))
@@ -196,6 +197,10 @@ export function operationError(error: unknown) {
 export const startTime = (minutes: number) => [Math.floor(minutes / 60), minutes % 60]
   .map(part => String(part).padStart(2, '0')).join(':')
 const telegram = /^https:\/\/t\.me\/(?:[A-Za-z][A-Za-z0-9_]{4,31}|\+[A-Za-z0-9_-]{8,100})$/
+export function sensitiveRules(old: Rules, next: Rules) {
+  const compare = (r: Rules) => ({ ...r, methods: [...r.methods].sort(), support: null, notify_reviewers: false })
+  return JSON.stringify(compare(old)) !== JSON.stringify(compare(next))
+}
 export function rulesIssue(r: Rules): string {
   if (r.kyc) {
     const issue = kycIssue(r.kyc)

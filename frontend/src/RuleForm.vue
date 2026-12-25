@@ -4,7 +4,7 @@ import { ArrowDown, ArrowUp, Check, CircleCheck, Clock3, Plus, RefreshCw, Send, 
 import Confirmation from './Confirmation.vue'
 import ReasonField from './ReasonField.vue'
 import { ApiError, errorMessage, request } from './api'
-import { amount, diff, methodNames, money, operationError, periods, rulesIssue, startTime, uncertain,
+import { amount, diff, methodNames, money, operationError, periods, rulesIssue, sensitiveRules, startTime, uncertain,
   type Policy, type Rules } from './business'
 import { digits, validReason } from './model'
 
@@ -18,7 +18,7 @@ const loading = ref(false), stale = ref(false), saved = ref(false)
 const reason = ref(''), failure = ref(''), start = ref('')
 const values = ref({ phone_limit: '', full_limit: '', minimum: '', maximum: '' })
 const active = computed(() => form.value?.channels.filter(c => c.active) ?? [])
-const manualMethods = { card: methodNames.card, manual: methodNames.manual }
+const manualMethods = { manual: methodNames.manual }
 const signals = new AbortController()
 onUnmounted(() => signals.abort())
 function reset(policy: Policy) {
@@ -56,7 +56,9 @@ const proposed = computed<Rules | undefined>(() => {
 const issue = computed(() => proposed.value ? rulesIssue(proposed.value) : '')
 const dirty = computed(() => JSON.stringify(previous.value?.rules) !== JSON.stringify(proposed.value))
 const changes = computed(() => previous.value && proposed.value ? diff(previous.value.rules, proposed.value) : [])
-const ready = computed(() => dirty.value && !issue.value && !stale.value && validReason(reason.value) && !pending.value)
+const sensitive = computed(() => previous.value && proposed.value && sensitiveRules(previous.value.rules, proposed.value))
+const ready = computed(() => dirty.value && !issue.value && !stale.value &&
+  (!sensitive.value || validReason(reason.value)) && !pending.value)
 function move(index: number, step: number) {
   const list = form.value!.channels
   list.splice(index + step, 0, ...list.splice(index, 1))
@@ -68,7 +70,7 @@ async function save() {
   let denied = false
   try {
     const policy = await request<Policy>('rules', {
-      rules: proposed.value, revision: previous.value.revision, reason: reason.value.trim(), confirmed: true,
+      rules: proposed.value, revision: previous.value.revision, reason: sensitive.value ? reason.value.trim() : '', confirmed: true,
     }, props.csrf)
     reset(policy)
     saved.value = true
@@ -122,7 +124,7 @@ async function save() {
           <fieldset :disabled="pending || stale" class="panel">
             <div class="split border-b border-line pb-4 mb-4"><h2>ثبت تغییرات</h2><ShieldCheck /></div>
             <p>مهلت و شرایط پرونده‌های قبلی حفظ می‌شوند.</p>
-            <ReasonField v-model="reason" />
+            <ReasonField v-if="sensitive" v-model="reason" />
             <p v-if="issue" class="invalid mt-4" role="alert">{{ issue }}</p>
             <div class="actions">
               <button type="submit" class="btn" :disabled="!ready"><Check />مرور و ذخیره</button>
@@ -170,6 +172,7 @@ async function save() {
             <input v-model="form.methods" :value="key" type="checkbox" />{{ title }}
           </label>
           <h3 class="pt-4 border-t border-line">محدوده شارژ به تومان</h3>
+          <p class="hint">این بازه بین کارت‌به‌کارت، شارژ دستی و درگاه مشترک است.</p>
           <div class="pair">
             <label>حداقل مبلغ<input v-model="values.minimum" inputmode="numeric" class="field" /></label>
             <label>حداکثر مبلغ<input v-model="values.maximum" inputmode="numeric" class="field" /></label>
@@ -178,7 +181,7 @@ async function save() {
         </template>
         <p v-if="issue" class="invalid" role="alert">{{ issue }}</p>
         <div class="border-t border-line">
-          <ReasonField v-model="reason" />
+          <ReasonField v-if="sensitive" v-model="reason" />
           <div class="actions">
             <button type="submit" class="btn" :disabled="!ready"><Check />ذخیره تغییرات</button>
             <button type="button" class="btn white" @click="reset(previous)">انصراف</button>
@@ -208,11 +211,11 @@ async function save() {
           <h2>بررسی واریز</h2>
           <div class="detail"><span>بررسی رسید</span><b>مالک و مدیر مجاز</b></div>
           <div class="detail"><span>درگاه</span><b>استعلام از سرور</b></div>
-          <p class="mt-4 text-sm">درگاه را از بخش سرویس پرداخت فعال یا خاموش کنید.</p>
+          <p class="mt-4 text-sm">کارت‌به‌کارت و درگاه را از بخش‌های «کارت‌به‌کارت» و «سرویس پرداخت» تنظیم کنید.</p>
           <p class="mt-4 text-sm">رسیدها حتی اگر اعلان ارسال نشود، در بخش واریزها در دسترس هستند.</p>
         </template>
       </section>
-      <Confirmation ref="modal" title="تغییرات ذخیره شوند؟" action="تایید و ذخیره" :pending="pending" :reason="reason" @confirm="save">
+      <Confirmation ref="modal" title="تغییرات ذخیره شوند؟" action="تایید و ذخیره" :pending="pending" :reason="sensitive ? reason : ''" @confirm="save">
         <div v-for="change in changes" :key="change.name" class="detail flex-wrap">
           <span>{{ change.name }}</span><div>{{ change.before }} ← <b>{{ change.after }}</b></div>
         </div>

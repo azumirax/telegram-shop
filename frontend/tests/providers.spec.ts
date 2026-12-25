@@ -6,6 +6,8 @@ const button = (page: Page, title: string) => page.getByRole('button', { name: t
 async function panel(page: Page, name: ProviderName) {
   const session = owner()
   const stored: ProviderState = {
+    selected_environment: name === 'gateway' ? 'sandbox' : null, config_revision: 4,
+    limits_ready: true, encryption_ready: true, production_allowed: false,
     name, revision: 5, enabled: false, configured: false, available: name === 'sms', healthy: false, can_enable: false,
     connected: false, template_count: null, return_configured: false, webhook_configured: false,
     sms: name === 'sms' ? { template_id: null, parameter: 'CODE', ttl_seconds: 120, resend_seconds: 60,
@@ -30,6 +32,7 @@ async function panel(page: Page, name: ProviderName) {
       stored.revision++
       if (path.endsWith('/test')) {
         mock.calls.push('test')
+        expect(payload.reason).toBe('')
         expect(Object.keys(payload).sort()).toEqual(['confirmed', 'reason', 'revision'])
         stored.last_test_at = '2026-12-25T09:30:00Z'
         stored.last_test_result = mock.result || (stored.gateway || stored.sms?.template_id ? 'ok' : 'template_missing')
@@ -72,7 +75,7 @@ async function panel(page: Page, name: ProviderName) {
         stored.suggestion = null
         stored.templates = []
       }
-      stored.history.unshift({ revision: stored.revision, reason: payload.reason, enabled: stored.enabled,
+      stored.history.unshift({ environment: stored.selected_environment, revision: stored.revision, reason: payload.reason, enabled: stored.enabled,
         key_changed: !!payload.api_key, at: '2026-12-25T09:30:00Z', test_result: stored.last_test_result })
     }
     return route.fulfill({ json: stored })
@@ -83,7 +86,7 @@ async function panel(page: Page, name: ProviderName) {
   return mock
 }
 
-const why = (page: Page) => page.getByLabel('دلیل تغییر یا آزمون')
+const why = (page: Page) => page.getByLabel('دلیل تغییر')
 async function save(page: Page) {
   await why(page).fill('تنظیم سرویس آزمایشی')
   await button(page, 'مرور و ذخیره').click()
@@ -91,9 +94,9 @@ async function save(page: Page) {
   await expect(page.getByRole('status')).toContainText('ذخیره شد')
 }
 async function check(page: Page) {
-  await expect(why(page)).toHaveValue('')
+  await expect(why(page)).toHaveCount(0)
   await button(page, 'بررسی اتصال').click()
-  await expect(page.getByRole('dialog')).toContainText('بررسی اتصال پیامک')
+  await expect(page.getByRole('dialog')).not.toContainText('دلیل تغییر')
   await expect(page.getByRole('dialog')).toContainText('پیامکی ارسال نمی‌شود')
   await button(page, 'تایید آزمون').dblclick()
 }
@@ -124,7 +127,7 @@ test('SMS key is write-only, activation requires template selection and a second
   await check(page)
   await expect(page.getByRole('status')).toContainText('موفق بود')
   await page.getByRole('checkbox').check()
-  await expect(why(page)).toHaveValue('فعال کردن پیامک')
+  await expect(why(page)).toHaveValue('')
   await save(page)
   await page.locator('summary').click()
   await expect(page.locator('details')).not.toContainText('FAKE__TEST')
@@ -153,7 +156,7 @@ test('gateway enables only after testing the saved sandbox credentials and prese
   await expect(button(page, 'بررسی اتصال')).toBeDisabled()
   await expect(enabled).toBeDisabled()
   await expect(merchant).not.toBeEditable()
-  await expect(page.getByLabel('محیط')).toBeDisabled()
+  await expect(page.getByLabel('محیط')).toBeEnabled()
   await expect(page.locator('input[type=url]')).toHaveCount(0)
   await expect(page.locator('code')).toHaveText(['return', 'webhook'].map(s =>
     new URL(page.url()).origin + '/payments/bezanbecard/' + s))
@@ -187,7 +190,7 @@ test('gateway enables only after testing the saved sandbox credentials and prese
   await checkAccount()
   await expect(enabled).toBeEnabled()
   await enabled.check()
-  await expect(why(page)).toHaveValue('فعال کردن درگاه آزمایشی')
+  await expect(why(page)).toHaveValue('')
   await save(page)
   await expect(enabled).toBeChecked()
   await webhook.fill('whsec_replacement')
@@ -244,4 +247,88 @@ test('service revision conflict clears any entered key and prevents blind retrie
   await button(page, 'دریافت آخرین نسخه').click()
   await expect(key).toHaveValue('')
   expect(mock.calls).toHaveLength(0)
+})
+
+test('gateway mode is a draft until explicit save, keeps secrets separate and blocks real activation', async ({ page }) => {
+  const mock = await panel(page, 'gateway')
+  const mode = page.getByRole('combobox', { name: 'محیط' }), key = page.locator('#api_key')
+  await expect(mode).toHaveValue('sandbox')
+  const production: ProviderState = { ...structuredClone(mock.stored), configured: true, available: true,
+    gateway: { ...mock.stored.gateway!, environment: 'production', merchant: 'acct_example' },
+    return_configured: true, webhook_configured: true, connected: true, healthy: true, can_enable: false }
+  let writes = 0
+  await page.route('**/api/providers/gateway*', async route => {
+    const req = route.request()
+    if (req.method() === 'POST') {
+      expect(req.postDataJSON()).toEqual({
+        revision: 5, confirmed: true, reason: 'تنظیم سرویس آزمایشی', enabled: false, sms: null,
+        gateway: { merchant: 'acct_example', environment: 'production' }, api_key: '', webhook_secret: '', return_secret: '',
+      })
+      writes++
+      production.revision++
+      production.selected_environment = 'production'
+    } else if (new URL(req.url()).search !== '?environment=production') return route.fallback()
+    return route.fulfill({ json: production })
+  })
+  await key.fill('sk_test_example')
+  await expect(mode).toBeDisabled()
+  await button(page, 'انصراف').click()
+  await mode.selectOption('production')
+  await expect(page.locator('#mode-hint')).toContainText('درگاه خاموش می‌ماند')
+  await expect(key).toHaveValue('')
+  await expect(button(page, 'بررسی اتصال')).toBeDisabled()
+  await key.fill('sk_test_example')
+  await expect(page.getByRole('alert')).toContainText('کلید مخفی محیط عملیاتی')
+  await expect(button(page, 'مرور و ذخیره')).toBeDisabled()
+  await button(page, 'انصراف').click()
+  await expect(mode).toHaveValue('sandbox')
+  await expect(key).toHaveValue('')
+  expect(writes).toBe(0)
+  await mode.selectOption('production')
+  await save(page)
+  await expect(mode).toHaveValue('production')
+  await expect(button(page, 'بررسی اتصال')).toBeEnabled()
+  await expect(page.getByRole('checkbox')).toBeDisabled()
+  await expect(page.locator('#enable-hint')).toContainText('بسته است')
+  expect(writes).toBe(1)
+  expect(mock.calls).toEqual([])
+})
+
+test('disabled action explains prerequisites by keyboard and tap, toast fades without losing hint', async ({ page }) => {
+  const mock = await panel(page, 'sms')
+  await page.setViewportSize({ width: 360, height: 800 })
+  const hint = page.locator('#test-hint'), whyDisabled = page.locator('.why[aria-describedby=test-hint]')
+  await expect(button(page, 'بررسی اتصال')).toBeDisabled()
+  await expect(hint).toContainText('ابتدا کلید را وارد')
+  await whyDisabled.focus()
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('status')).toHaveText(await hint.innerText())
+  await whyDisabled.click()
+  await expect(page.getByRole('status')).toHaveCount(0, { timeout: 6500 })
+  await expect(hint).toBeVisible()
+  expect(mock.calls).toEqual([])
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+})
+
+test('rejected key rotation never becomes a disable-only write and clears the reason', async ({ page }) => {
+  const mock = await panel(page, 'sms')
+  const key = page.locator('#api_key')
+  await expect(key).toBeVisible()
+  Object.assign(mock.stored, { enabled: true, configured: true, connected: true, can_enable: true, healthy: true, last_test_result: 'ok' })
+  mock.stored.sms!.template_id = 123
+  await button(page, 'نام فروشگاه').click()
+  await button(page, 'سرویس پیامک').click()
+  await expect(page.getByRole('checkbox')).toBeChecked()
+  await key.fill('DEMO__TEST')
+  await why(page).fill('تعویض محرمانه')
+  await expect(page.getByRole('checkbox')).not.toBeChecked()
+  mock.status = 422
+  await button(page, 'مرور و ذخیره').click()
+  await button(page, 'تایید و ذخیره').click()
+  await expect(page.getByRole('alert')).toBeVisible()
+  await expect(key).toHaveValue('')
+  await expect(why(page)).toHaveCount(0)
+  await expect(page.getByRole('checkbox')).toBeChecked()
+  await expect(button(page, 'مرور و ذخیره')).toBeDisabled()
+  await expect(button(page, 'بررسی اتصال')).toBeEnabled()
 })

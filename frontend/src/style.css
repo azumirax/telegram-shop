@@ -141,3 +141,4 @@ dialog::backdrop { background: #0b2e2b70; }
   .stats strong { font-size: 17px; }
   .stats small { font-size: 11px; }
 }
+.why { color: var(--color-brand); font-size: 13px; min-height: 40px; text-decoration: underline; text-underline-offset: 4px; }

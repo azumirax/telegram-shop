@@ -150,8 +150,9 @@ async function submit() {
     <section class="panel">
       <div class="split mb-3 flex-wrap"><h2>{{ methodNames[record.method] }}</h2>
         <span class="pill">{{ stateNames[record.state] }}</span></div>
+      <p v-if="record.sandbox" class="warning">این واریز آزمایشی است و موجودی واقعی را تغییر نمی‌دهد.</p>
       <div class="detail"><span>شناسه کاربر</span><bdi class="select-all">{{ record.user_id }}</bdi></div>
-      <div class="detail"><span>سطح احراز</span><b>{{ ['تایید نشده', 'تایید شماره', 'احراز کامل'][record.level] }}</b></div>
+      <div class="detail"><span>سطح احراز</span><b>{{ record.sandbox && record.level === 1 ? 'سطح اول آزمایشی' : ['تایید نشده', 'تایید شماره', 'احراز کامل'][record.level] }}</b></div>
       <div class="detail"><span>مبلغ درخواست</span><strong>{{ money(record.amount) }}</strong></div>
       <div class="detail flex-wrap"><span>شناسه واریز</span><bdi class="select-all">{{ record.id }}</bdi></div>
       <div class="detail"><span>زمان ثبت</span><b>{{ stamp(record.created_at) }}</b></div>
@@ -229,6 +230,7 @@ async function submit() {
   </div>
   <Confirmation ref="modal" title="ثبت نتیجه بررسی" action="تایید و ثبت"
     :reason="description" :pending="pending" @confirm="submit">
+    <span v-if="record.sandbox" class="pill neutral">آزمایشی</span>
     <div class="detail"><span>تصمیم</span><b>{{ decisions[choice] }}</b></div>
     <div class="detail"><span>شناسه کاربر</span><bdi>{{ record.user_id }}</bdi></div>
     <div class="detail flex-wrap"><span>شناسه واریز</span><bdi>{{ record.id }}</bdi></div>

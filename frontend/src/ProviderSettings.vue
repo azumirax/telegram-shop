@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, shallowRef } from 'vue'
-import { Check, CircleCheck, Link2, LockKeyhole, RefreshCw } from '@lucide/vue'
+import { Check, Link2, LockKeyhole, RefreshCw } from '@lucide/vue'
 import Confirmation from './Confirmation.vue'
+import ReasonField from './ReasonField.vue'
+import StatusToast from './StatusToast.vue'
 import { ApiError, errorMessage, request } from './api'
 import { operationError, stamp, uncertain, type Rules } from './business'
 import { digits, validReason } from './model'
-import { credentialError, gatewayEndpoints, resultLabel, type Credential, type ProviderName,
+import { activationHint, credentialError, environmentName, gatewayEndpoints, resultLabel, type Credential, type Environment, type ProviderName,
   type ProviderState, type Template } from './providers'
 
 const props = defineProps<{ name: ProviderName; csrf: string }>()
@@ -14,11 +16,16 @@ const emit = defineEmits<{ unauthorized: [] }>()
 const sms = ref<Rules['sms'] | null>(null)
 const saved = shallowRef<ProviderState>()
 const gateway = computed(() => saved.value?.gateway)
+const mode = computed(() => gateway.value?.environment ?? 'sandbox')
+const modeName = computed(() => environmentName(mode.value))
+const switching = computed(() => !!gateway.value && mode.value !== saved.value?.selected_environment)
+const productionLocked = computed(() => mode.value === 'production' && !saved.value?.production_allowed)
 const form = ref<HTMLFormElement>()
+const toast = ref<InstanceType<typeof StatusToast>>()
 const invalidKey = ref(''), privateReason = ref(false)
 const changed = ref<Record<Credential, boolean>>({ api_key: false, return_secret: false, webhook_secret: false })
 const enabled = ref(false), testing = ref(false), loading = ref(false), stale = ref(false)
-const failure = ref(''), success = ref(''), reason = ref('')
+const failure = ref(''), reason = ref('')
 const modal = ref<InstanceType<typeof Confirmation>>()
 const service = props.name === 'sms' ? 'SMS.ir' : 'بزن به کارت'
 const path = 'providers/' + props.name
@@ -26,7 +33,7 @@ const controller = new AbortController()
 const endpoints = gatewayEndpoints(window.location.origin)
 const copied = ref(''), selected = ref('')
 const credentials = computed(() => gateway.value ? [
-  { id: 'api_key', label: 'کلید مخفی آزمایشی', prefix: 'sk_test_…', configured: saved.value?.configured },
+  { id: 'api_key', label: 'کلید مخفی ' + modeName.value, prefix: mode.value === 'sandbox' ? 'sk_test_…' : 'ثبت محرمانه', configured: saved.value?.configured },
   { id: 'return_secret', label: 'راز بازگشت مشتری', prefix: 'rds_…', configured: saved.value?.return_configured },
   { id: 'webhook_secret', label: 'راز وب‌هوک', prefix: 'whsec_…', configured: saved.value?.webhook_configured },
 ] as const : [
@@ -37,37 +44,37 @@ const proposed = computed(() => sms.value && { ...sms.value, template_id: sms.va
 const templateChanged = computed(() => proposed.value?.template_id !== saved.value?.sms?.template_id ||
   sms.value?.parameter !== saved.value?.sms?.parameter)
 const credentialsChanged = computed(() => Object.values(changed.value).some(Boolean) || templateChanged.value)
-const dirty = computed(() => saved.value && (credentialsChanged.value || enabled.value !== saved.value.enabled ||
+const dirty = computed(() => saved.value && (switching.value || credentialsChanged.value || enabled.value !== saved.value.enabled ||
   JSON.stringify(proposed.value) !== JSON.stringify(saved.value.sms)))
 const configured = computed(() => credentials.value.every(field => field.configured))
 const canEnable = computed(() => saved.value?.can_enable && configured.value && !credentialsChanged.value &&
-  (sms.value ? !!proposed.value?.template_id : gateway.value?.environment === 'sandbox' && !!gateway.value.merchant))
+  !switching.value && !productionLocked.value &&
+  (sms.value ? !!proposed.value?.template_id : saved.value.limits_ready && !!gateway.value?.merchant))
 const availableTemplates = computed(() => saved.value?.templates.filter(t => t.parameters.length === 1) ?? [])
 const validation = computed(() => {
+  if (credentialsChanged.value && !saved.value?.encryption_ready) return 'کلیدهای داخلی سرور آماده نیستند.'
   if (invalidKey.value) return invalidKey.value
   if (privateReason.value)
     return 'اطلاعات خصوصی را در دلیل تغییر ننویسید.'
   if (dirty.value && enabled.value && !canEnable.value) return 'ابتدا سرویس را خاموش ذخیره کنید و اتصال را دوباره بررسی کنید.'
   return ''
 })
-const ready = computed(() => validReason(reason.value) && !pending.value && !loading.value &&
-  !stale.value && !validation.value && saved.value)
-const canTest = computed(() => !testHint.value && !pending.value && !loading.value && !validation.value)
+const ready = computed(() => !pending.value && !loading.value && !stale.value && !validation.value && saved.value)
+const canSave = computed(() => ready.value && dirty.value && validReason(reason.value))
+const canTest = computed(() => ready.value && !testHint.value)
 const testHint = computed(() => {
   if (stale.value) return 'آخرین نسخه تنظیمات را دریافت کنید.'
   if (dirty.value) return 'ابتدا تغییرات را ذخیره کنید یا انصراف بزنید.'
   if (!saved.value?.configured) return 'ابتدا کلید را وارد و ذخیره کنید.'
-  if (gateway.value && gateway.value.environment !== 'sandbox') return 'بررسی حساب فقط در محیط آزمایشی در دسترس است.'
   if (!saved.value.available) return 'کلیدهای داخلی سرور آماده نیستند.'
-  if (reason.value.trim() && !validReason(reason.value)) return 'دلیل را کامل کنید یا خالی بگذارید.'
   return ''
 })
-const gatewayHint = computed(() => {
-  if (credentialsChanged.value) return 'اطلاعات جدید را با درگاه خاموش ذخیره کنید و دوباره اتصال را بررسی کنید.'
-  if (!configured.value) return 'برای فعال‌سازی، کلید و هر دو راز را ثبت و اتصال را بررسی کنید.'
-  if (saved.value?.connected && !saved.value.can_enable)
-    return 'محدوده شارژ را در روش‌های شارژ بررسی کنید. درگاه از ۱٬۰۰۰ تا ۲۰۰٬۰۰۰٬۰۰۰ تومان می‌پذیرد.'
-  return 'پس از بررسی موفق حساب می‌توانید درگاه آزمایشی را فعال کنید.'
+const enableHint = computed(() => {
+  if (!saved.value || enabled.value || canEnable.value) return ''
+  if (productionLocked.value) return 'پرداخت عملیاتی در این استقرار بسته است.'
+  if (switching.value) return 'ابتدا تغییر محیط را ذخیره کنید.'
+  if (credentialsChanged.value) return 'اطلاعات جدید را با سرویس خاموش ذخیره کنید و دوباره اتصال را بررسی کنید.'
+  return activationHint(saved.value)
 })
 // Read credentials only from the password fields. Only presence flags enter Vue state.
 function credentialInput(id: Credential) {
@@ -83,7 +90,7 @@ function forget() {
   privateReason.value = false
 }
 function checkPrivateReason() {
-  privateReason.value = /(?:rds_|whsec_|[sr]k_(?:live|test)_)/.test(reason.value) ||
+  privateReason.value = /(?:rds_|whsec_|[sr]k_)/.test(reason.value) ||
     credentials.value.some(({ id }) => {
       const value = credentialInput(id)?.value
       return !!value && reason.value.includes(value)
@@ -94,10 +101,11 @@ function changeKey() {
   for (const { id } of credentials.value) {
     const value = credentialInput(id)?.value ?? ''
     changed.value[id] = !!value
-    invalidKey.value ||= credentialError(props.name, id, value)
+    invalidKey.value ||= credentialError(props.name, id, value, mode.value)
   }
-  checkPrivateReason()
   if (credentialsChanged.value) enabled.value = false
+  if (!dirty.value) reason.value = ''
+  checkPrivateReason()
 }
 async function copyAddress(url: string) {
   copied.value = selected.value = ''
@@ -111,32 +119,42 @@ async function copyAddress(url: string) {
     selected.value = url
   }
 }
-function toggle() {
-  if (reason.value.trim()) return
-  const action = enabled.value ? 'فعال کردن ' : 'خاموش کردن '
-  reason.value = action + (sms.value ? 'پیامک' : 'درگاه آزمایشی')
-}
 function reset(next: ProviderState) {
   if (next.name !== props.name) throw new Error('Unexpected service')
   forget()
   saved.value = next
   enabled.value = next.enabled
   sms.value = structuredClone(next.sms)
-  failure.value = success.value = reason.value = ''
+  failure.value = reason.value = ''
+  toast.value?.show('')
   stale.value = false
 }
-async function load() {
+async function load(environment?: Environment) {
+  if (pending.value || loading.value) return
   loading.value = true
   failure.value = ''
   try {
-    reset(await request<ProviderState>(path, undefined, undefined, controller.signal))
+    const uri = environment ? path + '?environment=' + environment : path
+    const next = await request<ProviderState>(uri, undefined, undefined, controller.signal)
+    if (environment && (next.gateway?.environment !== environment || next.revision !== saved.value?.revision)) {
+      stale.value = true
+      failure.value = 'نسخه تنظیمات تغییر کرده است. وضعیت را دوباره بگیرید.'
+      return
+    }
+    reset(next)
   } catch (error) {
     if (controller.signal.aborted) return
     failure.value = errorMessage(error)
     if (error instanceof ApiError && [401, 403].includes(error.status)) emit('unauthorized')
   } finally { loading.value = false }
 }
-onMounted(load)
+function selectMode(event: Event) {
+  const value = (event.target as HTMLSelectElement).value
+  if (value !== 'sandbox' && value !== 'production') return
+  forget()
+  void load(value)
+}
+onMounted(() => load())
 onUnmounted(() => {
   controller.abort()
   forget()
@@ -148,36 +166,36 @@ function choose(t: Template) {
   if (templateChanged.value) enabled.value = false
 }
 function review(test: boolean) {
-  if (test && !reason.value.trim()) reason.value = sms.value ? 'بررسی اتصال پیامک' : 'بررسی حساب آزمایشی درگاه'
   changeKey()
-  if (!ready.value || (test ? !canTest.value : !dirty.value)) return
+  if (test ? !canTest.value : !canSave.value) return
   testing.value = test
   modal.value?.show()
 }
 async function save() {
-  if (!ready.value || !saved.value || (testing.value ? !canTest.value : !dirty.value)) return
-  const input = { confirmed: true, revision: saved.value.revision, reason: reason.value.trim() }
+  if (!saved.value || (testing.value ? !canTest.value : !canSave.value)) return
+  const input = { confirmed: true, revision: saved.value.revision, reason: testing.value ? '' : reason.value.trim() }
   pending.value = true
-  failure.value = success.value = ''
+  failure.value = ''
   let denied = false
   try {
     const result = testing.value
       ? request<ProviderState>(path + '/test', input, props.csrf)
       : request<ProviderState>(path, { ...input, enabled: enabled.value, sms: proposed.value,
-        gateway: gateway.value ? { merchant: gateway.value.merchant, environment: 'sandbox' } : null,
+        gateway: gateway.value ? { merchant: gateway.value.merchant, environment: mode.value } : null,
         ...Object.fromEntries(credentials.value.map(({ id }) => [id, credentialInput(id)?.value ?? ''])),
       }, props.csrf)
     forget()
     const next = await result
     reset(next)
-    if (!testing.value) success.value = 'تنظیمات سرویس ذخیره شد.'
-    else if (next.last_test_result === 'ok') success.value = sms.value
-      ? 'آزمون اتصال موفق بود. پیامکی ارسال نشد.' : 'اتصال به حساب آزمایشی موفق بود. پرداختی ساخته نشد.'
-    else if (sms.value && next.connected) success.value = 'اتصال برقرار است. پیامکی ارسال نشد.'
+    if (!testing.value) toast.value?.show('تنظیمات سرویس ذخیره شد.')
+    else if (next.last_test_result === 'ok') toast.value?.show(sms.value
+      ? 'آزمون اتصال موفق بود. پیامکی ارسال نشد.' : 'اتصال به حساب ' + modeName.value + ' موفق بود. پرداختی ساخته نشد.')
+    else if (sms.value && next.connected) toast.value?.show('اتصال برقرار است. پیامکی ارسال نشد.')
     else failure.value = gateway.value && next.last_test_result === 'validation_error'
-      ? 'کلید مخفی آزمایشی و شناسه حساب را بررسی کنید.' : resultLabel(next.last_test_result)
+      ? 'کلید مخفی و شناسه حساب را بررسی کنید.' : resultLabel(next.last_test_result)
   } catch (error) {
-    forget()
+    // A failed secret rotation must not turn into a subsequent disable-only write.
+    reset(saved.value)
     stale.value = uncertain(error) || error instanceof ApiError && error.status === 409
     denied = error instanceof ApiError && [401, 403].includes(error.status)
     failure.value = error instanceof ApiError && error.status === 409
@@ -191,21 +209,28 @@ async function save() {
 <template>
   <div v-if="failure" class="warning split flex-wrap mb-4" role="alert">
     {{ failure }}
-    <button v-if="stale || !saved" class="btn white" :disabled="loading" @click="load"><RefreshCw />دریافت آخرین نسخه</button>
+    <button v-if="stale || !saved" class="btn white" :disabled="loading" @click="load()"><RefreshCw />دریافت آخرین نسخه</button>
   </div>
-  <div v-if="success && !dirty" class="success mb-4" role="status"><CircleCheck />{{ success }}</div>
+  <StatusToast ref="toast" />
   <p v-if="loading" role="status">دریافت تنظیمات سرویس…</p>
   <div v-else-if="saved" class="services">
     <form ref="form" class="panel" autocomplete="off" @submit.prevent="review(false)">
       <div class="split pb-4 border-b border-line mb-4">
         <h2>{{ sms ? 'ارسال کد تایید' : 'درگاه پرداخت' }}</h2>
-        <span class="pill neutral">نسخه {{ digits(saved.revision) }}</span>
+        <span class="pill neutral">{{ dirty ? 'ذخیره نشده' : 'نسخه ' + digits(saved.config_revision) }}</span>
       </div>
       <fieldset :disabled="pending || stale" class="grid gap-4">
         <div :class="{ pair: gateway }">
           <label>سرویس مجاز<select class="field" disabled><option>{{ service }}</option></select></label>
-          <label v-if="gateway">محیط<select class="field" disabled><option>آزمایشی</option></select></label>
+          <label v-if="gateway">محیط<select class="field" :value="mode" @change="selectMode"
+            :disabled="credentialsChanged || enabled !== saved.enabled" :aria-describedby="dirty ? 'mode-hint' : undefined">
+            <option value="sandbox">آزمایشی</option><option value="production">عملیاتی</option>
+          </select></label>
         </div>
+        <p v-if="gateway && dirty" id="mode-hint" :class="switching ? 'warning' : 'hint'">
+          {{ switching ? 'با ذخیره محیط جدید، درگاه خاموش می‌ماند. پرداخت‌های باز با تنظیمات قبلی پیگیری می‌شوند.'
+            : 'برای تغییر محیط، ابتدا تغییرات را ذخیره کنید یا انصراف بزنید.' }}
+        </p>
         <label v-if="gateway">شناسه حساب پذیرنده <small class="hint font-normal">از بررسی حساب</small>
           <input readonly class="field" :value="gateway.merchant" dir="auto" placeholder="پس از بررسی موفق ثبت می‌شود" />
         </label>
@@ -222,13 +247,16 @@ async function save() {
             autocomplete="new-password" class="field" :placeholder="field.prefix" @input="changeKey" />
         </label>
         <small v-if="gateway" class="hint">برای حفظ اطلاعات قبلی، فیلدهای محرمانه را خالی بگذارید.</small>
-        <label class="flex gap-2 items-center"><input v-model="enabled" type="checkbox"
-          @change="toggle" :disabled="!enabled && !canEnable" />{{ sms ? 'فعال باشد' : 'درگاه آزمایشی فعال باشد' }}</label>
-        <p v-if="gateway && !enabled && !canEnable" class="hint">{{ gatewayHint }}</p>
+        <div>
+          <div class="split flex-wrap">
+            <label class="flex gap-2 items-center"><input v-model="enabled" type="checkbox" :disabled="!enabled && !canEnable"
+              :aria-describedby="enableHint ? 'enable-hint' : undefined" />{{ sms ? 'فعال باشد' : 'درگاه ' + modeName + ' فعال باشد' }}</label>
+            <button v-if="enableHint" type="button" class="why" aria-describedby="enable-hint"
+              @click="toast?.show(enableHint)">چرا غیرفعال است؟</button>
+          </div>
+          <p v-if="enableHint" class="hint mt-2" id="enable-hint">{{ enableHint }}</p>
+        </div>
         <template v-if="sms">
-          <p v-if="!enabled && !canEnable" class="hint">{{ testHint || (proposed?.template_id
-            ? 'برای فعال‌سازی سرویس، قالب تاییدشده لازم است.'
-            : 'بررسی اتصال را بزنید، قالب تاییدشده را انتخاب و ذخیره کنید و دوباره اتصال را بررسی کنید.') }}</p>
           <h3 class="pt-4 border-t border-line">قالب و محدودیت پیامک</h3>
           <div v-if="saved.suggestion && !templateChanged && (saved.suggestion.id !== proposed?.template_id || saved.suggestion.parameters[0] !== proposed?.parameter)"
             class="p-4 bg-pale rounded-xl">
@@ -252,15 +280,12 @@ async function save() {
             <label>تعداد تلاش<input v-model.number="sms.max_attempts" type="number" min="1" max="10" required class="field" /></label>
             <label>سقف ارسال در ساعت<input v-model.number="sms.hourly_limit" type="number" min="1" max="10" required class="field" /></label>
           </div>
-          <p v-if="credentialsChanged || !saved.can_enable" class="hint">
-            ابتدا تنظیمات را با سرویس خاموش ذخیره کنید. پس از بررسی موفق اتصال، سرویس را فعال کنید.
-          </p>
         </template>
-        <label>دلیل تغییر یا آزمون<input v-model="reason" @input="checkPrivateReason" class="field" maxlength="160" required autocomplete="off" /></label>
+        <ReasonField v-if="dirty" v-model="reason" @update:model-value="checkPrivateReason" />
         <p v-if="validation" role="alert" class="invalid">{{ validation }}</p>
         <div class="flex flex-wrap gap-2">
-          <button type="submit" class="btn" :disabled="!dirty || !ready"><Check />مرور و ذخیره</button>
-          <button type="button" class="btn white" @click="reset(saved)">انصراف</button>
+          <button type="submit" class="btn" :disabled="!canSave"><Check />مرور و ذخیره</button>
+          <button type="button" class="btn white" @click="switching ? load() : reset(saved)">انصراف</button>
         </div>
       </fieldset>
     </form>
@@ -269,6 +294,8 @@ async function save() {
       <div class="split pb-4 border-b border-line mb-4">
         <h2>وضعیت سرویس</h2><span class="pill" :class="{ neutral: !saved.enabled }">{{ saved.enabled ? 'فعال' : 'خاموش' }}</span>
       </div>
+      <div v-if="gateway" class="detail"><span>محیط</span><b>{{ modeName }}</b></div>
+      <div v-if="switching && saved.selected_environment" class="detail"><span>محیط ذخیره شده</span><b>{{ environmentName(saved.selected_environment) }}</b></div>
       <div class="detail"><span>تنظیمات</span>
         <b>{{ !configured || !saved.available ? 'ناقص' : saved.healthy && saved.can_enable ? 'آماده' : 'نیاز به بررسی' }}</b>
       </div>
@@ -281,11 +308,16 @@ async function save() {
       </div>
       <div class="detail"><span>آخرین آزمون</span><b>{{ saved.last_test_at ? stamp(saved.last_test_at) : 'انجام نشده' }}</b></div>
       <div v-if="saved.last_test_result && !saved.connected" class="detail"><span>نتیجه آزمون</span><b>{{ resultLabel(saved.last_test_result) }}</b></div>
-      <div class="detail"><span>{{ gateway ? 'عملیات آزمایشی' : 'عملیات واقعی' }}</span><b>{{ resultLabel(saved.last_operation_result) }}</b></div>
+      <div class="detail"><span>{{ gateway ? 'عملیات ' + modeName : 'عملیات واقعی' }}</span><b>{{ resultLabel(saved.last_operation_result) }}</b></div>
       <div v-if="saved.last_operation_at" class="detail"><span>زمان عملیات</span><b>{{ stamp(saved.last_operation_at) }}</b></div>
       <p v-if="saved.last_error && saved.last_error !== saved.last_test_result" class="warning">{{ resultLabel(saved.last_error) }}</p>
-      <button class="btn white mt-4" :disabled="!canTest" @click="review(true)"><RefreshCw />بررسی اتصال</button>
-      <p class="hint mt-2">{{ testHint || (sms ? 'آخرین تنظیمات ذخیره شده بررسی می‌شود. پیامکی ارسال نمی‌شود.' : 'فقط وضعیت حساب آزمایشی بررسی می‌شود.') }}</p>
+      <div class="split flex-wrap mt-4">
+        <button class="btn white" :disabled="!canTest" :aria-describedby="testHint ? 'test-hint' : undefined"
+          @click="review(true)"><RefreshCw />بررسی اتصال</button>
+        <button v-if="testHint" class="why" aria-describedby="test-hint"
+          @click="toast?.show(testHint)">چرا غیرفعال است؟</button>
+      </div>
+      <p class="hint mt-2" id="test-hint">{{ testHint || (sms ? 'آخرین تنظیمات ذخیره شده بررسی می‌شود. پیامکی ارسال نمی‌شود.' : 'فقط حساب بررسی می‌شود. پرداختی ساخته نمی‌شود.') }}</p>
     </section>
     <section class="panel">
       <template v-if="gateway">
@@ -305,7 +337,8 @@ async function save() {
         <p v-if="!saved.history.length" class="hint mt-3">تغییری ثبت نشده است.</p>
         <div v-for="entry in saved.history" :key="entry.revision" class="py-3 border-b border-line">
           <b>نسخه {{ digits(entry.revision) }}</b> · {{ stamp(entry.at) }}
-          <p>{{ entry.reason }}</p>
+          <p v-if="entry.reason">{{ entry.reason }}</p>
+          <small v-if="entry.environment">{{ environmentName(entry.environment) }} · </small>
           <small>{{ entry.enabled ? 'فعال' : 'خاموش' }} · {{ entry.key_changed ? 'کلید تغییر کرد' : 'بدون تغییر کلید' }}</small>
           <p v-if="entry.test_result">{{ resultLabel(entry.test_result) }}</p>
         </div>
@@ -313,11 +346,11 @@ async function save() {
     </section>
     </div>
     <Confirmation ref="modal" :title="testing ? 'بررسی اتصال' : 'ثبت تنظیمات سرویس'"
-      :action="testing ? 'تایید آزمون' : 'تایید و ذخیره'" :pending="pending" :reason="privateReason ? '' : reason" @confirm="save">
+      :action="testing ? 'تایید آزمون' : 'تایید و ذخیره'" :pending="pending" :reason="privateReason || testing ? '' : reason" @confirm="save">
       <div class="detail"><span>سرویس</span><bdi>{{ service }}</bdi></div>
-      <div v-if="gateway" class="detail"><span>محیط</span><b>آزمایشی</b></div>
-      <div class="detail"><span>نسخه ذخیره شده</span><b>{{ digits(saved.revision) }}</b></div>
-      <p v-if="testing" class="py-3">{{ sms ? 'اتصال و وضعیت قالب بررسی می‌شود. پیامکی ارسال نمی‌شود.' : 'فقط حساب آزمایشی بررسی می‌شود. پرداختی ساخته نمی‌شود.' }}</p>
+      <div v-if="gateway" class="detail"><span>محیط</span><b>{{ modeName }}</b></div>
+      <div class="detail"><span>نسخه ذخیره شده</span><b>{{ digits(saved.config_revision) }}</b></div>
+      <p v-if="testing" class="py-3">{{ sms ? 'اتصال و وضعیت قالب بررسی می‌شود. پیامکی ارسال نمی‌شود.' : 'فقط حساب بررسی می‌شود. پرداختی ساخته نمی‌شود.' }}</p>
       <template v-else>
         <div v-for="field in credentials" :key="field.id" class="detail">
           <span>{{ field.label }}</span><b>{{ changed[field.id] ? 'جدید' : 'بدون تغییر' }}</b>

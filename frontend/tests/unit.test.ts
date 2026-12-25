@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { cardDigits, cardError } from '../src/card'
 import { validCaseQuery, validDecisionReason } from '../src/identity'
 import { gatewayStatus, kycIssue, amount, rial, validTransfer, validQuery, validUser, latin, operationError } from '../src/business'
 import { credentialError, gatewayEndpoints, resultLabel } from '../src/providers'
@@ -162,5 +163,24 @@ describe('service controls', () => {
     state.permissions = ['receipt.review']
     expect(availableSections(state)).toEqual(['finance'])
     expect(toggleGrant(['receipt.review', 'wallet.credit'], 'receipt.review')).toEqual(['wallet.credit'])
+  })
+})
+
+describe('protected settings', () => {
+  it('normalizes Persian and Arabic card digits but rejects partial changes, unsafe holders and private reasons', () => {
+    const pan = cardDigits('۴۲۴۲-۴۲۴۲ ٤٢٤٢ ٤٢٤٢')
+    const holder = 'دارنده نمونه'
+    expect(cardError('', '', 'ویرایش بازه')).toBe('')
+    expect(cardError(pan, holder, 'ویرایش مقصد')).toBe('')
+    for (const [number, person] of [['', holder], [pan, ''], [pan, '۱۱'], [pan, '!!'], [pan, '<نام>'], ['0'.repeat(16), holder]]) {
+      expect(cardError(number, person, 'ویرایش مقصد')).toBeTruthy()
+    }
+    for (const reason of [holder, 'کارت ۴۲۴۲-۴۲۴۲-۴۲۴۲', pan]) expect(cardError(pan, holder, reason)).toBeTruthy()
+  })
+  it('rejects a key from the wrong payment environment even before saving', () => {
+    expect(credentialError('gateway', 'api_key', 'sk_test_example', 'production')).toBeTruthy()
+    expect(credentialError('gateway', 'api_key', 'sk_example', 'sandbox')).toBeTruthy()
+    expect(credentialError('gateway', 'api_key', 'sk_example', 'production')).toBe('')
+    expect(credentialError('gateway', 'api_key', 'sk_bad example', 'production')).toBeTruthy()
   })
 })
