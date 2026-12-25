@@ -191,6 +191,10 @@ def test_providers_and_review_delivery() -> None:
     before = sql(query.format("shop"))
     options = sql("SELECT value FROM shop.rules")
     with downgraded("0007"):
+        assert (
+            sql("SELECT appearance->'messages' ? 'kyc_consent' FROM shop.settings")
+            == "f"
+        )
         assert sql(query.format("phase3_saved")) == before
         assert sql("SELECT count(*) FROM phase3_saved.provider_keys") != "0"
     assert sql(query.format("shop")) == before

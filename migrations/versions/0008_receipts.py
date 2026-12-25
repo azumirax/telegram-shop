@@ -67,6 +67,33 @@ _LEGACY = (
     "support",
     "invite",
     "guide",
+    "kyc_intro",
+    "kyc_privacy",
+    "kyc_card",
+    "kyc_pledge",
+    "kyc_pledge_text",
+    "kyc_proof",
+    "kyc_video",
+    "kyc_statement",
+    "kyc_pan",
+    "kyc_review",
+    "kyc_received",
+    "kyc_ending",
+    "kyc_edit",
+    "kyc_bad_photo",
+    "kyc_bad_video",
+    "kyc_bad_pan",
+    "kyc_save_error",
+    "kyc_resume",
+    "kyc_discard",
+    "kyc_cancelled",
+    "kyc_expired",
+    "kyc_pending",
+    "kyc_unknown",
+    "kyc_correction",
+    "kyc_rejected",
+    "kyc_approved",
+    "kyc_off",
 )
 _OLD_SUPPORT = "برای پیگیری پرداخت یا تغییر شماره با پشتیبانی در تماس باش."
 _SUPPORT = "برای پیگیری پرداخت یا دریافت راهنمایی با پشتیبانی در تماس باش."
@@ -82,8 +109,8 @@ def _preferences(restoring: bool) -> None:
         # Preserve changes made on a prior release. Never reactivate a revoked grant.
         if data.get("buttons"):
             for group in ("buttons", "messages"):
-                for key, val in saved.appearance[group].items():
-                    if data[group].get(key) == saved.compatible[group].get(key):
+                for key, val in saved.appearance.get(group, {}).items():
+                    if data[group].get(key) == saved.compatible.get(group, {}).get(key):
                         data[group][key] = val
         db.execute(
             text("""UPDATE shop.rules SET value=CAST(:data AS jsonb)
@@ -123,11 +150,7 @@ def _backup_preferences() -> None:
             not in {"editor_tools", "labels", "menus", "finance", "settings"}
             and k not in {"manual_credit", "receipt_queue", "settings", "channel"}
         }
-        data["messages"] = {
-            k: v
-            for k, v in data["messages"].items()
-            if k in _LEGACY or k.startswith("kyc_")
-        }
+        data["messages"] = {k: v for k, v in data["messages"].items() if k in _LEGACY}
         for m in data["messages"].values():
             if m.pop("custom_plain", False):
                 m["plain"] = html.unescape(re.sub("<[^>]*>", "", m["html"]))
