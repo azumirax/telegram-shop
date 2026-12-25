@@ -81,7 +81,7 @@ async def _erase(db: AsyncConnection, key: int, *, cancel: bool = False) -> None
             suffix=CASE WHEN state='approved' THEN suffix END,
             state=CASE WHEN :cancel THEN 'cancelled'
                 WHEN state IN ('pending','draft','correction') THEN 'expired' ELSE state END
-        WHERE id=:key AND purged_at IS NULL RETURNING revision,state,user_id
+        WHERE id=:key AND purged_at IS NULL RETURNING revision,state,user_id,verified_at
     """),
             {"key": key, "cancel": cancel},
         )
@@ -93,7 +93,7 @@ async def _erase(db: AsyncConnection, key: int, *, cancel: bool = False) -> None
         row.revision,
         event,
         row.user_id if cancel else None,
-        notify=event == "expired",
+        notify=event == "expired" and row.verified_at is not None,
     )
 
 
@@ -117,9 +117,10 @@ async def current(action: CustomerAction) -> Case | None:
                 text("""
         SELECT c.*,clock_timestamp()>=expires_at AS due,
             ARRAY(SELECT kind FROM shop.identity_files WHERE case_id=c.id) AS present
-        FROM shop.identity_cases c WHERE user_id=:uid ORDER BY id DESC LIMIT 1 FOR UPDATE
+        FROM shop.identity_cases c WHERE user_id=:uid AND (verified_at IS NULL)=:trial
+        ORDER BY id DESC LIMIT 1 FOR UPDATE
     """),
-                {"uid": action.profile.user_id},
+                {"uid": action.profile.user_id, "trial": action.profile.trial},
             )
         )
         .mappings()
@@ -146,7 +147,7 @@ async def current(action: CustomerAction) -> Case | None:
 
 async def _editable(action: CustomerAction, key: int, revision: int) -> Case:
     case = await current(action)
-    if action.profile.full_at or not action.profile.verified_at:
+    if action.profile.full_at or not action.profile.eligible:
         raise PermissionError
     if (
         not case
@@ -178,7 +179,7 @@ class Identity:
 
     async def begin(self, action: CustomerAction) -> Case:
         uid = action.profile.user_id
-        if not action.profile.verified_at or action.profile.full_at:
+        if not action.profile.eligible or action.profile.full_at:
             raise PermissionError
         case = await current(action)
         if case and case.state in ACTIVE:
@@ -279,6 +280,8 @@ class Identity:
         return await _reload(action)
 
     async def submit(self, action: CustomerAction, case_id: int, revision: int) -> Case:
+        if action.profile.trial:
+            raise PermissionError
         case = await _editable(action, case_id, revision)
         if case.missing or not case.suffix:
             raise ConflictError

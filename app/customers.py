@@ -16,6 +16,8 @@ from app.access import _validate_user_id
 from app.rules import Channel, Policy, load_policy
 from app.shop import ConflictError, Shop
 
+TRIAL_LIMIT = 650_000
+
 
 class MembershipRequired(PermissionError):
     def __init__(self, missing: tuple[Channel, ...], *, unavailable: bool):
@@ -53,9 +55,16 @@ class Profile:
     phone_suffix: str | None
     verified_at: datetime | None
     full_at: datetime | None
+    trial: bool = False
+
+    @property
+    def eligible(self) -> bool:
+        return self.trial or self.verified_at is not None
 
 
-async def locked_profile(db: AsyncConnection, user_id: int) -> Profile:
+async def locked_profile(
+    db: AsyncConnection, user_id: int, *, trial_owner_id: int = 0
+) -> Profile:
     _validate_user_id(user_id)
     profile = (
         (
@@ -72,7 +81,9 @@ async def locked_profile(db: AsyncConnection, user_id: int) -> Profile:
     )
     if not profile:
         raise ValueError("Unknown account")
-    return Profile(**profile)
+    # A trial never impersonates a phone verification or replaces an existing one.
+    trial = user_id == trial_owner_id and profile["verified_at"] is None
+    return Profile(**profile, trial=trial)
 
 
 @dataclass(frozen=True)
@@ -106,4 +117,7 @@ class Customers:
             """),
                 {"id": user_id},
             )
-            yield CustomerAction(db, await locked_profile(db, user_id), policy)
+            profile = await locked_profile(
+                db, user_id, trial_owner_id=self.shop.trial_owner_id
+            )
+            yield CustomerAction(db, profile, policy)

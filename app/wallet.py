@@ -13,7 +13,7 @@ from sqlalchemy import RowMapping, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.access import Permission
-from app.customers import CustomerAction, Profile, locked_profile
+from app.customers import TRIAL_LIMIT, CustomerAction, Profile, locked_profile
 from app.receipts import Photo, attach, record_event
 from app.rules import Method, Rules, load_policy, owner_only
 from app.shop import ConflictError, Shop, _clean
@@ -87,9 +87,11 @@ def start_of_day(now: datetime, minutes: int) -> datetime:
     return start.astimezone(UTC)
 
 
-def transfer_key(method: Method, value: str) -> bytes:
+def transfer_key(method: Method, value: str, *, sandbox: bool = False) -> bytes:
     # A card transfer entered manually must not also settle a receipt.
     prefix = "gateway:" if method == Method.GATEWAY else "bank:"
+    if sandbox and method != Method.GATEWAY:
+        prefix = "test:" + prefix
     value = (
         value.strip()
         .translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"))
@@ -101,7 +103,9 @@ def transfer_key(method: Method, value: str) -> bytes:
 
 
 def _limit(profile: Profile, rules: Rules) -> int:
-    if profile.verified_at is None:
+    if profile.trial:
+        return TRIAL_LIMIT
+    if not profile.eligible:
         return 0
     return (rules.full_limit if profile.full_at else rules.phone_limit) or 0
 
@@ -172,8 +176,14 @@ async def _statement(
     )
 
 
-async def statement(action: CustomerAction, *, sandbox: bool = False) -> Statement:
-    return await _statement(action, await _now(action.db), sandbox)
+async def statement(
+    action: CustomerAction, *, sandbox: bool | None = None
+) -> Statement:
+    return await _statement(
+        action,
+        await _now(action.db),
+        action.profile.trial if sandbox is None else sandbox,
+    )
 
 
 def _deposit(row: RowMapping) -> Deposit:
@@ -270,7 +280,7 @@ def check_request(
     rules: Rules, profile: Profile, method: Method, amount: int, wallet: Statement
 ) -> None:
     if (
-        not profile.verified_at
+        not profile.eligible
         or method not in rules.methods
         or not _limit(profile, rules)
     ):
@@ -304,6 +314,11 @@ async def _reserve(
         or type(method) is not Method
     ):
         raise ValueError("Invalid request")
+    if method is Method.GATEWAY:
+        if profile.trial and not sandbox:
+            raise PermissionError
+    else:
+        sandbox = profile.trial
     now = await _now(db)
     wallet = await _statement(action, now, sandbox)
     old = await find_deposit(db, key, profile.user_id)
@@ -437,7 +452,9 @@ async def _post(
     reason: str,
 ) -> State:
     db = action.db
-    digest = transfer_key(record.method, transfer)
+    if action.profile.trial and not record.sandbox:
+        raise PermissionError
+    digest = transfer_key(record.method, transfer, sandbox=record.sandbox)
     # Serialize different customers using the same transfer. UNIQUE is the final guard.
     await db.execute(
         text("SELECT pg_advisory_xact_lock(:key)"),
@@ -488,7 +505,11 @@ async def _staff_account(
 ) -> CustomerAction:
     (await shop.lock_policy(db)).require(actor, permission)
     policy = await load_policy(db)
-    return CustomerAction(db, await locked_profile(db, user_id), policy)
+    return CustomerAction(
+        db,
+        await locked_profile(db, user_id, trial_owner_id=shop.trial_owner_id),
+        policy,
+    )
 
 
 async def manual_credit(
@@ -557,7 +578,11 @@ async def discrepancy(
             or issue != resolved
         ):
             raise ConflictError
-        reference = transfer_key(Method.CARD, transfer) if transfer else None
+        reference = (
+            transfer_key(Method.CARD, transfer, sandbox=record.sandbox)
+            if transfer
+            else None
+        )
         related = (
             await db.scalar(
                 text("SELECT id FROM shop.deposits WHERE transfer=:ref"),
@@ -630,7 +655,7 @@ async def review(
             await _event(db, key, State.REJECTED, actor, reason)
             await record_event(db, key, actor, "rejected", reason)
             return State.REJECTED
-        reference = transfer_key(Method.CARD, transfer)
+        reference = transfer_key(Method.CARD, transfer, sandbox=record.sandbox)
         if bank_amount == amount:
             try:
                 state = await _post(account, record, transfer, actor, reason)
