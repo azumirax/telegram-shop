@@ -240,10 +240,12 @@ def _buttons() -> dict[str, Button]:
             [("gateway", "بزن به کارت", "🏦")],
             [("get_card", "دریافت شماره کارت", "")],
             [("edit_amount", "ویرایش مبلغ", "")],
-            [("unpaid", "هنوز پرداخت نکردم", "")],
-            [("cancel_invoice", "لغو فاکتور", "")],
+            [("unpaid", "تغییر مبلغ یا لغو", "")],
+            [("cancel_invoice", "لغو درخواست", "")],
             [("pay_gateway", "پرداخت در درگاه", "")],
             [("track", "پیگیری پرداخت", "")],
+            [("resume_card", "ادامه و ارسال رسید", "")],
+            [("replace_card", "واریز نکردم، تغییر مبلغ", "")],
         ],
         "kyc": [
             [("kyc_start", "شروع احراز", "")],
@@ -625,6 +627,12 @@ class Appearance(Model):
     @classmethod
     def extend_legacy_buttons(cls, value: dict[str, Button]) -> dict[str, Button]:
         # تنظیمات ذخیره شده و پیش‌نویس باز فاز دوم گروه‌های تازه را ندارند.
+        legacy = {"unpaid": "هنوز پرداخت نکردم", "cancel_invoice": "لغو فاکتور"}
+        for name, old in legacy.items():
+            if name in value and value[name].title == old:
+                value[name] = value[name].model_copy(
+                    update={"title": BUTTONS[name].title}
+                )
         occupied = {(b.group, b.row, b.position) for b in value.values()}
         for key, default in BUTTONS.items():
             if key in value or not (
