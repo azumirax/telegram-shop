@@ -6,7 +6,7 @@ from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
 
-from . import auth, orders, pricing
+from . import auth, controls, orders, pricing
 from .errors import Problem
 
 SCHEMA = """
@@ -53,10 +53,15 @@ def initialize(path: Path, key: bytes, now: int) -> None:
     path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
     path.touch(mode=0o600, exist_ok=True)
     with closing(sqlite3.connect(path, isolation_level=None)) as db:
-        if db.execute("PRAGMA user_version").fetchone()[0] not in (0, 1):
+        if db.execute("PRAGMA user_version").fetchone()[0] not in (0, 1, 2):
             raise RuntimeError("نسخهٔ پایگاه ناسازگار است.")
         db.executescript(
-            "BEGIN IMMEDIATE;" + auth.SCHEMA + pricing.SCHEMA + orders.SCHEMA + SCHEMA
+            "BEGIN IMMEDIATE;"
+            + auth.SCHEMA
+            + pricing.SCHEMA
+            + orders.SCHEMA
+            + SCHEMA
+            + controls.SCHEMA
         )
         tag = hmac.digest(key, b"starino/storage/v1", "sha256")
         db.execute("INSERT OR IGNORE INTO identity_key VALUES(1,?)", (tag,))
@@ -65,5 +70,6 @@ def initialize(path: Path, key: bytes, now: int) -> None:
         ):
             raise RuntimeError("کلید با پایگاه داده مطابقت ندارد.")
         pricing.seed(db, now)
-        db.execute("PRAGMA user_version=1")
+        orders.purge_expired(db, now)
+        db.execute("PRAGMA user_version=2")
         db.commit()

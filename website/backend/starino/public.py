@@ -1,0 +1,118 @@
+"""رندر محتوای عمومی برای بازبینی، با منع نمایه‌سازی در نسخهٔ خصوصی."""
+
+import json
+import re
+from html import escape
+from pathlib import Path
+from typing import Any
+
+from fastapi import APIRouter, Response
+from fastapi.responses import HTMLResponse, PlainTextResponse
+
+from .errors import Problem
+from .management import content
+from .storage import transaction
+
+BASE = "https://starino.top/"
+ROUTES = {
+    "",
+    "services",
+    "prices",
+    "stars",
+    "premium",
+    "about",
+    "contact",
+    "faq",
+    "guide",
+    "delivery",
+    "refunds",
+    "terms",
+    "privacy",
+}
+
+
+def render(template: str, slug: str, page: dict[str, Any]) -> str:
+    title = page["title"] + " | استارینو"
+    intro = page["intro"]
+    url = BASE + slug
+    data = {
+        "@context": "https://schema.org",
+        "@type": "WebPage",
+        "name": title,
+        "description": intro,
+        "url": url,
+        "inLanguage": "fa-IR",
+        "isPartOf": {"@type": "WebSite", "name": "استارینو", "url": BASE},
+    }
+    schema = json.dumps(data, ensure_ascii=False).replace("<", r"\u003c")
+    # Keep copy editable as text, even in the document head and with JS disabled.
+    head = f"""<meta name="starino-private" content="local">
+<title>{escape(title)}</title>
+<meta name="description" content="{escape(intro)}">
+<link rel="canonical" href="{url}">
+<meta property="og:url" content="{url}">
+<meta property="og:type" content="website">
+<meta property="og:locale" content="fa_IR">
+<meta property="og:title" content="{escape(title)}">
+<meta property="og:description" content="{escape(intro)}">
+<script type="application/ld+json">{schema}</script>"""
+    links = "".join(
+        f'<a href="/{route}">{label}</a> '
+        for route, label in (
+            ("", "خانه"),
+            ("services", "خدمات"),
+            ("stars", "استارز"),
+            ("premium", "پرمیوم"),
+            ("guide", "راهنمای خرید"),
+            ("contact", "تماس"),
+        )
+    )
+    article = "".join(
+        f"<h2>{escape(h)}</h2><p>{escape(p)}</p>" for h, p in page.get("sections", [])
+    )
+    fallback = f"""<noscript><main class="wrap"><nav>{links}</nav><h1>{escape(title)}</h1>
+    <p>{escape(intro)}</p><p>پیش‌نمایش خصوصی است. سفارش و پرداخت واقعی غیرفعال است.</p>
+    {article}</main></noscript>"""
+    doc = re.sub(
+        r'<title>[^<]*</title>|<meta name="description" [^>]+>', "", template, count=2
+    )
+    doc = re.sub(r"<noscript>.*?</noscript>", lambda _: fallback, doc, count=1)
+    return doc.replace(
+        '<meta charset="UTF-8">', '<meta charset="UTF-8">' + head, 1
+    ).replace("default-src 'none';", "default-src 'none'; connect-src 'self';", 1)
+
+
+def router(path: Path, html: Path) -> APIRouter:
+    api = APIRouter()
+    pages = json.loads(html.with_name("pages.json").read_text())
+    if set(pages) != ROUTES:
+        raise RuntimeError("مسیرهای عمومی را با خروجی ساخت تطبیق دهید.")
+    template = html.read_text()
+
+    @api.get("/robots.txt")
+    def robots() -> PlainTextResponse:
+        return PlainTextResponse("User-agent: *\nDisallow: /\n")
+
+    @api.get("/sitemap.xml")
+    def sitemap() -> Response:
+        urls = "".join(f"<url><loc>{BASE}{slug}</loc></url>" for slug in sorted(ROUTES))
+        return Response(
+            '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+            + urls
+            + "</urlset>",
+            media_type="application/xml",
+        )
+
+    @api.get("/")
+    def home() -> HTMLResponse:
+        return HTMLResponse(render(template, "", pages[""]))
+
+    @api.get("/{slug}")
+    def direct(slug: str) -> HTMLResponse:
+        if slug not in ROUTES:
+            raise Problem(404, "page", "صفحه پیدا نشد.")
+        with transaction(path, write=False) as db:
+            page = content(db).get(slug, {}).get("article", pages[slug])
+        return HTMLResponse(render(template, slug, page))
+
+    return api

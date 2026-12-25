@@ -11,6 +11,9 @@ icon.href = mark
 document.head.append(icon)
 async function start() {
   if (connected) {
+    if (location.pathname !== '/') {
+      history.replaceState(null, '', '/'+(location.hash || '#'+location.pathname))
+    }
     try { await Promise.all([loadCatalog(), initializeSession()]) }
     catch {
       document.querySelector('#app')!.textContent = 'دریافت اطلاعات ممکن نشد. صفحه را دوباره بارگذاری کنید.'

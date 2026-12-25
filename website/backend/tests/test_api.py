@@ -265,3 +265,134 @@ def test_attempts_and_content(shop: Shop) -> None:
         c.get("/api/catalog").json()["pages"]["about"]["article"] == article["article"]
     )
     assert owner.get("/api/manage/content").json()["history"][0]["actor"] == "owner"
+
+
+def test_control_toggles_and_audit(shop: Shop) -> None:
+    c, owner, staff = shop.client(), shop.client("owner"), shop.client("reviewer")
+    who = shop.sign_in(c)["customer"]["id"]
+    order = shop.order(c)
+    path = "/api/manage/orders/" + order["id"]
+    assert staff.post(path + "/notes", json={"text": "داخلی"}).status_code == 200
+    assert "داخلی" in owner.get(path).text
+    assert "داخلی" not in c.get("/api/session").text
+    route = "/api/manage/controls/"
+    change = {"version": 0, "enabled": False, "reason": "توقف آزمایشی"}
+    assert staff.put(route + "ordering", json=change).status_code == 403
+    assert owner.put(route + "ordering", json=change).status_code == 200
+    assert c.post("/api/quotes", json=SELECTION).status_code == 403
+    assert owner.put(route + "reviewer", json=change).status_code == 200
+    assert staff.get(path).status_code == 403
+    assert owner.put(route + "reviewer", json=change).status_code == 409
+    people = "/api/manage/customers"
+    assert owner.get(people).json()[0]["orders"] == 1
+    assert owner.put(people + "/" + who, json=change).status_code == 200
+    assert c.get("/api/orders/" + order["id"]).status_code == 401
+    shop.now += 61
+    ch = c.post("/api/start", json={"mobile": "09" + str(1).zfill(9)}).json()[
+        "challenge"
+    ]
+    assert (
+        c.post("/api/verify", json={"challenge": ch, "code": shop.sms[ch]}).status_code
+        == 403
+    )
+    assert owner.put(route + "login", json=change).status_code == 200
+    assert c.post("/api/start", json={}).status_code == 403
+    assert owner.put(route + "real", json=change).status_code == 404
+    assert len(owner.get(route.rstrip("/")).json()["history"]) == 4
+
+
+def test_public_routes_treat_copy_as_text(tmp_path: Path) -> None:
+    from starino.public import ROUTES
+
+    index = tmp_path / "index.html"
+    index.write_text(
+        '<html><head><meta charset="UTF-8"><title>old</title><meta name="description" content="old"></head><body><noscript>old</noscript></body></html>'
+    )
+    index.with_name("pages.json").write_text(
+        json.dumps({slug: {"title": slug, "intro": "متن"} for slug in ROUTES})
+    )
+    secret = secrets.token_urlsafe(32)
+    app = create_app(
+        tmp_path / "web.sqlite",
+        secrets.token_bytes(32),
+        port=4190,
+        credentials={"owner": secret},
+        html=index,
+    )
+    c = TestClient(
+        app, base_url=URL, headers=HEADERS | {"authorization": "Bearer " + secret}
+    )
+    article = {
+        "title": "نمونه",
+        "intro": "</script><img src=x>",
+        "sections": [["الف", "<script>alert(1)</script>"]],
+    }
+    assert (
+        c.put(
+            "/api/manage/content/contact", json={"version": 0, "article": article}
+        ).status_code
+        == 200
+    )
+    text = c.get("/contact").text
+    assert "<img src=x>" not in text and "<script>alert(1)" not in text
+    assert "old" not in text and "&lt;img" in text
+    assert "Disallow: /" in c.get("/robots.txt").text
+    xml = c.get("/sitemap.xml").text
+    assert xml.count("<url>") == len(ROUTES)
+    for slug in ("login", "orders", "payment", "gift", "reaction", "boost", "admin"):
+        assert c.get("/" + slug).status_code == 404 and "/" + slug + "<" not in xml
+    for slug in ROUTES:
+        result = c.get("/" + slug)
+        assert result.status_code == 200 and "noindex" in result.headers["x-robots-tag"]
+        assert result.text.count("<title>") == 1 and 'rel="canonical"' in result.text
+
+
+def test_login_is_closed_by_default(tmp_path: Path) -> None:
+    app = create_app(
+        tmp_path / "closed.sqlite", secrets.token_bytes(32), port=4190, credentials={}
+    )
+    c = TestClient(app, base_url=URL, headers=HEADERS)
+    c.get("/api/session")
+    assert c.post("/api/start", json={}).status_code == 403
+    assert (
+        c.post("/api/verify", json={"challenge": "x", "code": "x"}).status_code == 403
+    )
+
+
+@pytest.mark.parametrize("timeout", [True, False])
+def test_unknown_otp_delivery_no_automatic_retry(tmp_path: Path, timeout: bool) -> None:
+    class Incomplete(dict[str, str]):
+        attempts = 0
+
+        def __setitem__(self, k: str, v: str) -> None:
+            self.attempts += 1
+            if timeout:
+                raise TimeoutError
+
+    sink = Incomplete()
+    path = tmp_path / "unknown.sqlite"
+    app = create_app(
+        path, secrets.token_bytes(32), port=4190, credentials={}, outbox=sink
+    )
+    c = TestClient(app, base_url=URL, headers=HEADERS)
+    c.get("/api/session")
+    assert c.post("/api/start", json={}).status_code == 503
+    assert c.post("/api/start", json={}).status_code == 429
+    assert sink.attempts == 1
+    with transaction(path) as db:
+        assert (
+            db.execute(
+                "SELECT COUNT(*) FROM auth_challenges WHERE code_tag IS NULL AND mobile IS NULL"
+            ).fetchone()[0]
+            == 1
+        )
+
+
+def test_private_simulator_accepts_only_dummy(shop: Shop, tmp_path: Path) -> None:
+    app = create_app(
+        tmp_path / "dummy.sqlite", shop.key, port=4190, credentials={}, sample_only=True
+    )
+    c = TestClient(app, base_url=URL, headers=HEADERS)
+    c.get("/api/session")
+    assert c.post("/api/start", json={"mobile": "09" + "0" * 9}).status_code == 422
+    assert set(c.post("/api/start", json={}).json()) == {"sample", "challenge"}

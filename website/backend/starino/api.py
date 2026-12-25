@@ -11,10 +11,10 @@ from typing import Annotated, Any
 
 from fastapi import Body, Depends, FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import JSONResponse
 from starlette.middleware.base import RequestResponseEndpoint
 
-from . import auth, management, orders, pricing, quotes
+from . import auth, controls, management, orders, pricing, public, quotes
 from .errors import Problem
 from .management import Form
 from .storage import initialize, transaction
@@ -62,9 +62,12 @@ def create_app(
     credentials: dict[str, str],
     clock: Callable[[], int] = seconds,
     outbox: dict[str, str] | None = None,
+    sample_only: bool = False,
     html: Path | None = None,
 ) -> FastAPI:
     """ورودی اختیاری outbox فقط برای آزمون درون فرایند است."""
+    if sample_only and outbox is not None:
+        raise ValueError("دو روش آزمایشی ورود را هم‌زمان فعال نکنید.")
     initialize(path, key, clock())
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     origin = f"http://127.0.0.1:{port}"
@@ -141,7 +144,9 @@ def create_app(
         return req.cookies.get(session_cookie, "")
 
     def customer(req: Request, db: DB) -> dict[str, str]:
-        return auth.user(db, key, token(req), clock())
+        who = auth.user(db, key, token(req), clock())
+        controls.require(db, "customer/" + who["id"])
+        return who
 
     def account(db: DB, req: Request) -> Data:
         raw = browser(req)
@@ -151,19 +156,6 @@ def create_app(
             "draft": quotes.pending(db, scope(raw), who["id"] if who else None),
             "orders": orders.list_orders(db, who["id"]) if who else [],
         }
-
-    @app.get("/")
-    def home() -> HTMLResponse:
-        if not html:
-            raise Problem(404, "build", "خروجی سایت را بسازید.")
-        page = html.read_text().replace(
-            "<head>", '<head><meta name="starino-private" content="local">', 1
-        )
-        return HTMLResponse(
-            page.replace(
-                "default-src 'none';", "default-src 'none'; connect-src 'self';", 1
-            )
-        )
 
     @app.get("/health")
     def health(db: DB) -> Data:
@@ -191,6 +183,7 @@ def create_app(
 
     @app.post("/api/quotes")
     def quote(req: Request, db: DB, form: Selection) -> Data:
+        controls.require(db, "ordering")
         owner = customer(req, db)["id"] if token(req) else None
         return quotes.create(
             db, scope(browser(req)), owner, **form.model_dump(), now=clock()
@@ -206,6 +199,9 @@ def create_app(
 
     @app.post("/api/start")
     def start(req: Request, db: DB, form: Login) -> Data:
+        controls.require(db, "login")
+        if not sample_only and outbox is None:
+            raise Problem(403, "login_off", "ورود در این نسخه غیرفعال است.")
         sample = form.mobile is None
         if not sample and outbox is None:
             raise Problem(
@@ -220,17 +216,40 @@ def create_app(
             clock(),
         )
         if outbox is not None:
-            outbox[challenge] = code
+            try:
+                outbox[challenge] = code
+                delivered = outbox.get(challenge) == code
+            except OSError:
+                delivered = False
+            if not delivered:
+                db.execute(
+                    "UPDATE auth_challenges SET mobile=NULL,code_tag=NULL WHERE id=?",
+                    (challenge,),
+                )
+                raise Problem(
+                    503,
+                    "unknown_delivery",
+                    "وضعیت ارسال مشخص نیست. پس از یک دقیقه دوباره تلاش کنید.",
+                    persist=True,
+                )
             return {"challenge": challenge}
         # Only the fixed dummy account ever reaches this local simulator.
         return {"challenge": challenge, "sample": code}
 
     @app.post("/api/verify")
     def verify(req: Request, res: Response, db: DB, form: Check) -> Data:
+        controls.require(db, "login")
+        if not sample_only and outbox is None:
+            raise Problem(403, "login_off", "ورود در این نسخه غیرفعال است.")
         raw = browser(req)
         now = clock()
         session = auth.verify(db, key, form.challenge, form.code, raw, now)
         who = auth.user(db, key, session, now)
+        if not controls.current(db, "customer/" + who["id"])["enabled"]:
+            auth.logout(db, key, session)
+            raise Problem(
+                403, "access", "برای راهنمایی با پشتیبانی تماس بگیرید.", persist=True
+            )
         if token(req):
             auth.logout(db, key, token(req))
         rotated = secrets.token_urlsafe(32)
@@ -261,6 +280,7 @@ def create_app(
     @app.post("/api/confirm")
     def confirm(req: Request, db: DB, form: Confirm) -> Data:
         who = customer(req, db)
+        controls.require(db, "ordering")
         if not who["first"]:
             raise Problem(403, "profile", "نام و نام خانوادگی را وارد کنید.")
         return quotes.confirm(db, scope(browser(req)), who["id"], form.id, clock())
@@ -297,4 +317,6 @@ def create_app(
         )
 
     app.include_router(management.router(credentials, clock, connection))
+    if html is not None:
+        app.include_router(public.router(path, html))
     return app

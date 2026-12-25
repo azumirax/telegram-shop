@@ -6,10 +6,10 @@ import sqlite3
 from collections.abc import Callable
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Body, Depends, Header, Request, Response
+from fastapi import APIRouter, Body, Depends, Header, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import orders, pricing
+from . import controls, orders, pricing
 from .errors import Problem
 
 Data = dict[str, Any]
@@ -26,6 +26,16 @@ class Edit(Form):
     changes: dict[str, object]
     product: Literal["stars", "premium"] | None = None
     amount: int | None = None
+
+
+class Control(Form):
+    version: int
+    enabled: bool
+    reason: str = Field(max_length=300)
+
+
+class Note(Form):
+    text: str = Field(max_length=300)
 
 
 class Decision(Form):
@@ -71,11 +81,15 @@ def router(
     ):
         raise ValueError("کلیدهای دسترسی مدیریت باید مستقل و بلند باشند.")
 
-    def actor(request: Request, authorization: str = Header(default="")) -> str:
+    DB = Annotated[sqlite3.Connection, Depends(connection, scope="function")]
+
+    def actor(db: DB, authorization: str = Header(default="")) -> str:
         for role, secret in credentials.items():
             if secrets.compare_digest(
                 authorization.encode(), ("Bearer " + secret).encode()
             ):
+                if role == "reviewer":
+                    controls.require(db, "reviewer")
                 return role
         raise Problem(403, "denied", "دسترسی ندارید.")
 
@@ -85,7 +99,6 @@ def router(
         return role
 
     api = APIRouter(prefix="/api/manage", dependencies=[Depends(actor)])
-    DB = Annotated[sqlite3.Connection, Depends(connection, scope="function")]
     Owner = Annotated[str, Depends(owner)]
     Staff = Annotated[str, Depends(actor)]
 
@@ -184,5 +197,38 @@ def router(
         if role != "owner" and form.stage not in {"fix", "rejected", "mismatch"}:
             raise Problem(403, "denied", "تأیید پرداخت و تحویل با مالک است.")
         return orders.review(db, role, identifier, now=clock(), **form.model_dump())
+
+    @api.get("/controls")
+    def services(role: Owner, db: DB) -> Data:
+        return {
+            "services": {
+                service: controls.current(db, service) for service in controls.SERVICES
+            },
+            "history": [
+                dict(r)
+                for r in db.execute(
+                    "SELECT * FROM control_history ORDER BY id DESC LIMIT 100"
+                )
+            ],
+        }
+
+    @api.put("/controls/{target}")
+    def service(target: str, role: Owner, db: DB, form: Control) -> Data:
+        return controls.change(db, target, actor=role, now=clock(), **form.model_dump())
+
+    @api.get("/customers")
+    def people(role: Owner, db: DB, query: str = "") -> list[Data]:
+        return controls.customers(db, query)
+
+    @api.put("/customers/{identifier}")
+    def access(identifier: str, role: Owner, db: DB, form: Control) -> Data:
+        return controls.change(
+            db, "customer/" + identifier, actor=role, now=clock(), **form.model_dump()
+        )
+
+    @api.post("/orders/{identifier}/notes")
+    def note(identifier: str, role: Staff, db: DB, form: Note) -> Data:
+        controls.note(db, identifier, role, form.text, clock())
+        return {"saved": True}
 
     return api

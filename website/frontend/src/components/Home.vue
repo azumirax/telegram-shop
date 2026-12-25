@@ -8,6 +8,7 @@ import hero from '../assets/hero.webp'
 
 defineProps<{ servicesOnly: boolean }>()
 const products = ['stars', 'premium'] as const
+const featured = faq.length >= 8 ? [faq[0],faq[1],faq[3],faq[7]] : faq.slice(0,4)
 const upcoming = [
   ['gift', 'گیفت تلگرام', 'هدیه‌های دیجیتال برای دوستانتان'],
   ['boost', 'بوست تلگرام', 'ارتقای سطح کانال یا گروه'],
@@ -80,7 +81,7 @@ const steps = [
         <a class="text-link" href="#/faq">همه پرسش‌ها <ArrowLeft :size="18" /></a>
       </div>
       <div>
-        <details v-for="[question, answer] in [faq[0],faq[1],faq[3],faq[7]]" :key="question">
+        <details v-for="[question, answer] in featured" :key="question">
           <summary>{{ question }}<ChevronDown :size="18" /></summary>
           <p>{{ answer }}</p>
         </details>
