@@ -125,10 +125,14 @@ describe('service controls', () => {
   it('accepts only distinct sandbox credentials and preserves empty fields', () => {
     for (const field of ['api_key', 'return_secret', 'webhook_secret'] as const) {
       expect(credentialError('gateway', field, '')).toBe('')
-      for (const value of ['sk_live_invalid', 'rk_test_invalid', 'sk_test_', 'rds_', 'whsec_', 'sk_test_ a'])
+      for (const value of ['sk_live_invalid', 'rk_live_example', 'rk_test_', 'pk_test_example', 'rk_test_ bad', 'rk_test_x\n', 'rk_test_' + 'x'.repeat(1017), 'sk_test_', 'rds_', 'whsec_', 'sk_test_ a'])
         expect(credentialError('gateway', field, value)).not.toBe('')
     }
     expect(credentialError('gateway', 'api_key', 'sk_test_demo')).toBe('')
+    expect(credentialError('gateway', 'api_key', 'rk_test_demo')).toBe('')
+    expect(credentialError('gateway', 'api_key', 'rk_test_demo', 'production')).toBeTruthy()
+    expect(credentialError('gateway', 'webhook_secret', 'rk_test_demo')).toBeTruthy()
+    expect(credentialError('gateway', 'return_secret', 'rk_test_demo')).toBeTruthy()
     expect(credentialError('gateway', 'return_secret', 'rds_demo')).toBe('')
     expect(credentialError('gateway', 'webhook_secret', 'whsec_demo')).toBe('')
     expect(credentialError('gateway', 'return_secret', 'whsec_demo')).not.toBe('')

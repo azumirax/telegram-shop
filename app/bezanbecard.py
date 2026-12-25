@@ -64,13 +64,13 @@ class Payment:
 
 
 def key_matches(token: str, environment: Environment) -> bool:
-    # The published reference documents the sk_ family and the sandbox prefix.
-    # For production the account's authenticated livemode is authoritative.
-    if not re.fullmatch(r"sk_[!-~]{1,1021}", token):
-        return False
+    # Restricted sandbox credentials use the same API, never production.
+    # The authenticated account and payment must still match the selected mode.
     if environment == "sandbox":
-        return bool(re.fullmatch(r"sk_test_[!-~]+", token))
-    return environment == "production" and not token.startswith("sk_test_")
+        return bool(re.fullmatch(r"(?:sk|rk)_test_[!-~]{1,1016}", token))
+    return environment == "production" and bool(
+        re.fullmatch(r"sk_(?!test_)[!-~]{1,1021}", token)
+    )
 
 
 def _valid_amount(amount: int) -> bool:

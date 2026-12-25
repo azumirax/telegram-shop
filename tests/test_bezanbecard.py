@@ -138,7 +138,10 @@ def test_status_and_exact_unique_amount_do_not_get_rounded() -> None:
         )
 
 
-def test_payment_wire_and_sandbox_deposits() -> None:
+@pytest.mark.parametrize(
+    "secret", [_KEY, SecretStr("rk_test_synthetic")], ids=["secret", "restricted"]
+)
+def test_payment_wire_and_sandbox_deposits(secret: SecretStr) -> None:
     body = payload(_GATE, _ORIGIN, _OP, 100_000)
     op, exact, partial = uuid4(), uuid4(), uuid4()
     calls = []
@@ -146,11 +149,11 @@ def test_payment_wire_and_sandbox_deposits() -> None:
     def handle(request: httpx.Request) -> httpx.Response:
         calls.append(request.method)
         assert request.url.scheme == "https" and request.url.host == "a.bezanbecard.com"
-        assert request.headers["authorization"] == "Bearer " + _KEY.get_secret_value()
+        assert request.headers["authorization"] == "Bearer " + secret.get_secret_value()
         assert request.headers["bezanbecard-version"] == "2026-10-01"
         assert request.headers["accept"] == "application/json"
         assert not request.url.query and "cookie" not in request.headers
-        assert _KEY.get_secret_value() not in str(request.url)
+        assert secret.get_secret_value() not in str(request.url)
         if request.method == "GET":
             assert request.url.path == "/v1/payments/" + _ID
             assert "idempotency-key" not in request.headers
@@ -183,12 +186,12 @@ def test_payment_wire_and_sandbox_deposits() -> None:
             auth=("ignored", "unused"),
         ) as client:
             gateway = Contract(client)
-            r = await gateway.create(_KEY, op, body)
+            r = await gateway.create(secret, op, body)
             assert r.status == "ok" and parse(r.data, _OP, 100_000)
-            assert (await gateway.create(_KEY, op, body)) == r
-            assert (await gateway.test_deposit(_KEY, _ID, exact)).status == "ok"
+            assert (await gateway.create(secret, op, body)) == r
+            assert (await gateway.test_deposit(secret, _ID, exact)).status == "ok"
             assert (
-                await gateway.test_deposit(_KEY, _ID, partial, 100_005)
+                await gateway.test_deposit(secret, _ID, partial, 100_005)
             ).status == "ok"
             assert _PAYMENT["checkout_url"] not in repr(r)
         assert calls == ["POST", "POST", "GET", "POST", "GET", "POST"]
@@ -206,6 +209,11 @@ def test_bad_credentials_and_payment_id_never_reach_transport() -> None:
             for token in (
                 "",
                 "sk_test_",
+                "rk_test_",
+                "rk_test_" + "a" * 1017,
+                "rk_live_example",
+                "rk_test_space here",
+                "rk_test_x\n",
                 "sk_test_x\r\n",
                 "pk_test_fake",
                 "sk_live_fake",
@@ -439,7 +447,12 @@ def test_production_requires_explicit_mode_and_no_test_helpers() -> None:
     async def run() -> None:
         async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
             c = Contract(client, "production")
-            for wrong in (_KEY, SecretStr("pk_synthetic"), SecretStr("rk_synthetic")):
+            for wrong in (
+                _KEY,
+                SecretStr("rk_test_example"),
+                SecretStr("pk_synthetic"),
+                SecretStr("rk_synthetic"),
+            ):
                 assert (await c.create(wrong, _OP, body)).status == "validation_error"
                 assert (await c.get(wrong, _ID)).status == "validation_error"
             assert (await c.test_deposit(token, _ID, _OP)).status == "validation_error"
@@ -454,3 +467,39 @@ def test_production_requires_explicit_mode_and_no_test_helpers() -> None:
             assert len(requests) == 3
 
     asyncio.run(run())
+
+
+def test_restricted_key_never_escalates_or_retries_a_missing_scope() -> None:
+    restricted = SecretStr("rk_test_limited")
+    paths = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert (
+            request.headers["authorization"]
+            == "Bearer " + restricted.get_secret_value()
+        )
+        paths.append(request.url.path)
+        if request.url.path.endswith(_ID):
+            return httpx.Response(200, json=_PAYMENT)
+        return httpx.Response(
+            403, json={"error": {"message": "private", "code": "insufficient_scope"}}
+        )
+
+    async def scenario() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            gateway = Contract(client)
+            for result in (
+                await gateway.account(restricted),
+                await gateway.create(restricted, _OP, b"{}"),
+                await gateway.test_deposit(restricted, _ID, uuid4()),
+            ):
+                assert result.status == "forbidden" and not result.data
+                assert "private" not in repr(result)
+        assert paths == [
+            "/v1/account",
+            "/v1/payments",
+            "/v1/payments/" + _ID,
+            "/v1/test_helpers/deposits",
+        ]
+
+    asyncio.run(scenario())

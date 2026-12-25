@@ -55,7 +55,7 @@ async def exercise(engine: AsyncEngine) -> None:
     initial = await service.state(_OWNER, "sms")
     assert initial["revision"] == 0 and not initial["configured"]
     assert not (await service.state(_OWNER, "gateway"))["available"]
-    gateway_secret = "sk_test_synthetic_gateway"
+    gateway_secret = "rk_test_synthetic_gateway"
     sms_secret = "synthetic-sms"
     codes: list[str] = []
     calls: list[str] = []
@@ -309,7 +309,12 @@ async def _orders(shop: Shop, service: Providers, old_key: str) -> None:
             webhook_secret=SecretStr(w),
         )
 
-    for wrong in ("sk_live_synthetic", "pk_test_synthetic", "rk_test_invalid"):
+    for wrong in (
+        "sk_live_synthetic",
+        "pk_test_synthetic",
+        "rk_live_invalid",
+        "rk_test_",
+    ):
         with _fails(ValueError):
             await save(3, token=wrong)
     with _fails(ValueError):

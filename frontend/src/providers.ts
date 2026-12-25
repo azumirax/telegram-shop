@@ -68,7 +68,7 @@ export function credentialError(name: ProviderName, field: Credential, value: st
   if (name === 'sms') return ''
   if (field === 'api_key') {
     if (mode === 'production') return /^sk_(?!test_).+$/.test(value) ? '' : 'کلید مخفی محیط عملیاتی را وارد کنید.'
-    if (!/^sk_test_.+$/.test(value)) return 'فقط کلید مخفی آزمایشی درگاه را وارد کنید.'
+    if (mode !== 'sandbox' || !/^(?:sk|rk)_test_.+$/.test(value)) return 'فقط کلید مخفی آزمایشی درگاه را وارد کنید.'
   }
   if (field === 'return_secret' && !/^rds_.{1,1018}$/.test(value)) return 'راز بازگشت مشتری معتبر نیست.'
   if (field === 'webhook_secret' && !/^whsec_.+$/.test(value)) return 'راز وب‌هوک معتبر نیست.'

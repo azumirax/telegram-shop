@@ -227,3 +227,34 @@ def test_production_account_checked_by_mode(livemode: bool | None, status: str) 
             assert result[1] == ("acct_real" if status == "ok" else "")
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("livemode", [False, True, 0, None])
+def test_restricted_key_requires_sandbox_account(livemode: bool | int | None) -> None:
+    from app.providers import check_account
+
+    async def run() -> None:
+        def handle(req: httpx.Request) -> httpx.Response:
+            assert req.method == "GET" and req.url.path == "/v1/account"
+            return httpx.Response(
+                200,
+                json={
+                    "object": "account",
+                    "id": "acct_sandbox",
+                    "status": "active",
+                    "livemode": livemode,
+                    "capabilities": {"api": True},
+                },
+            )
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as c:
+            result = await check_account(
+                c, SecretStr("rk_test_example"), GatewayConfig()
+            )
+            assert result == (
+                ("ok", "acct_sandbox", 0)
+                if livemode is False
+                else ("invalid_response", "", 0)
+            )
+
+    asyncio.run(run())
