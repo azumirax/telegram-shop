@@ -51,6 +51,52 @@ class GatewayConfig(BaseModel):
                 raise ValueError("Invalid payment destination")
 
 
+async def check_account(
+    client: httpx.AsyncClient, key: SecretStr, config: GatewayConfig
+) -> str:
+    token = key.get_secret_value()
+    if config.environment != "sandbox" or not token.startswith("sk_test_"):
+        return "validation_error"
+    try:
+        response = await client.get(
+            "https://a.bezanbecard.com/v1/account",
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Bezanbecard-Version": "2026-10-01",
+            },
+            follow_redirects=False,
+            timeout=8,
+        )
+        if response.status_code != 200:
+            return {
+                401: "unauthenticated",
+                403: "forbidden",
+                429: "rate_limited",
+            }.get(response.status_code, "unavailable")
+        account = response.json()
+    except httpx.HTTPError:
+        return "unavailable"
+    except ValueError:
+        return "invalid_response"
+    if (
+        not isinstance(account, dict)
+        or account.get("object") != "account"
+        or not isinstance(account.get("id"), str)
+        or not account["id"].startswith("acct_")
+        or account.get("livemode") is not False
+        or not isinstance(account.get("capabilities"), dict)
+    ):
+        return "invalid_response"
+    if config.merchant and account["id"] != config.merchant:
+        return "validation_error"
+    if (
+        account.get("status") != "active"
+        or account["capabilities"].get("api") is not True
+    ):
+        return "forbidden"
+    return "ok"
+
+
 _READ = """
     SELECT p.*,k.owner_id,k.encrypted,
         coalesce(p.testing_until>clock_timestamp(),false) AS busy,
@@ -200,7 +246,9 @@ class Providers:
             {"name": name},
         )
         configured = row["key_id"] is not None
-        available = self.cipher is not None and name == "sms" and self.phone_ready
+        available = self.cipher is not None and (
+            self.phone_ready if name == "sms" else configured
+        )
         tested = available and configured and row["last_test_result"] == "ok"
         templates = templates or []
         candidates = [t for t in templates if len(t.parameters) == 1]
@@ -224,7 +272,7 @@ class Providers:
             else None,
             "configured": configured,
             "available": available,
-            "can_enable": tested,
+            "can_enable": tested and name == "sms",
             "healthy": tested and not row["last_error"],
             "history": [dict(r) for r in history.mappings()],
             "templates": templates,
@@ -389,12 +437,13 @@ class Providers:
             )
 
         templates: list[Template] = []
-        if name == "gateway":
-            result = "contract_pending"
-        elif not self.cipher:
+        if not self.cipher:
             result = "unavailable"
         elif not key:
             result = "key_missing"
+        elif name == "gateway":
+            config = GatewayConfig.model_validate(row["gateway"])
+            result = await check_account(client, key, config)
         else:
             result, templates = await SmsClient(key, client).templates(policy.rules.sms)
 
