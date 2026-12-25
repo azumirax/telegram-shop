@@ -53,7 +53,17 @@ def protect(app: FastAPI, origin: str, *, private: bool) -> None:
         route = req.url.path
         method = req.method
         # Reject unavailable operations before parsing payloads, cookies or opening the database.
-        if req.headers.get("host") != origin.split("//", 1)[1]:
+        host = req.headers.get("host", "")
+        authority = origin.split("//", 1)[1]
+        # A verifier may explicitly include the default HTTPS port in Host.
+        public_home = (
+            not private
+            and route == "/"
+            and method in ("GET", "HEAD")
+            and origin == public.BASE.rstrip("/")
+            and host.lower() in (authority, authority + ":443")
+        )
+        if not public_home and host != authority:
             return Response(status_code=400)
         if (
             not private

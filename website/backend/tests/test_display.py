@@ -42,6 +42,7 @@ def test_additive_schema_and_public_controls(tmp_path: Path) -> None:
     site = TestClient(
         live.storefront(db, tmp_path, refresh=False), base_url="https://starino.top"
     )
+    check_homepage_verification(site)
     assert admin.get(url).status_code == 403
     admin.headers["Authorization"] = "Bearer " + credentials["reviewer"]
     assert admin.get(url).status_code == 403
@@ -97,3 +98,22 @@ def test_additive_schema_and_public_controls(tmp_path: Path) -> None:
     assert site.get("/").status_code == 200
     assert admin.get(url).json()["version"] == 3
     assert not site.get("/api/catalog").json()["login_enabled"]
+
+
+def check_homepage_verification(site: TestClient) -> None:
+    tag = '<meta name="enamad" content="56689577" />'
+    assert tag in (Path(__file__).parents[2] / "deploy/redirect.caddy").read_text()
+    home = site.get("/")
+    assert home.status_code == 200 and home.text.count('name="enamad"') == 1
+    assert "<head>\n" + tag + "\n" in home.text[:128]
+    for host in ("starino.top", "STARINO.TOP", "starino.top:443"):
+        headers = {"Host": host}
+        assert site.get("/", headers=headers).content == home.content
+        head = site.head("/", headers=headers)
+        assert head.status_code == 200 and not head.content
+        assert head.headers["content-length"] == str(len(home.content))
+    for host in ("starino.top:80", "starino.top.example", "www.starino.top"):
+        assert site.get("/", headers={"Host": host}).status_code == 400
+    for path in ("/contact", "/login", "/api/catalog"):
+        assert tag not in site.get(path).text
+        assert site.get(path, headers={"Host": "starino.top:443"}).status_code == 400

@@ -102,7 +102,7 @@ def render(
         )
         if slug == "":
             doc = doc.replace(
-                "<head>", '<head>\n<meta name="enamad" content ="56689577"/>\n', 1
+                "<head>", '<head>\n<meta name="enamad" content="56689577" />\n', 1
             )
         if slug == "login":
             head += '<meta name="robots" content="noindex,nofollow">'
