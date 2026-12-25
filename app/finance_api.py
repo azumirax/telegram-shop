@@ -6,11 +6,11 @@ from uuid import UUID
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import Field, StrictBool, model_validator
 
-from app import cards
+from app import cards, channels
 from app.operations import Report, credit_info, current_policy, report
 from app.panel import Body, Current, _shop
 from app.receipts import image
-from app.rules import Amount, Policy, Rules, change_policy
+from app.rules import Amount, Channel, Policy, Rules, change_policy
 from app.wallet import discrepancy, manual_credit, review
 
 router = APIRouter(prefix="/api")
@@ -131,14 +131,22 @@ async def save_rules(
         )
     if section is not None or not isinstance(body, PolicyChange):
         raise ValueError("Wrong settings section")
-    return await change_policy(
-        _shop(request),
-        user.actor_id,
-        body.revision,
-        body.rules,
-        body.reason,
-        from_panel=True,
-    )
+
+    async def check(items: tuple[Channel, ...]) -> None:
+        await channels.request_check(request.app.state.cache, items)
+
+    try:
+        return await change_policy(
+            _shop(request),
+            user.actor_id,
+            body.revision,
+            body.rules,
+            body.reason,
+            from_panel=True,
+            check_channels=check,
+        )
+    except channels.ChannelError as exc:
+        raise HTTPException(422, f"channel_{exc.reason}_{exc.index}") from None
 
 
 @router.post("/credit")

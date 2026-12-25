@@ -9,10 +9,12 @@ from datetime import datetime
 from aiogram import Bot
 from aiogram.exceptions import TelegramAPIError
 from aiogram.types import ChatMemberRestricted
+from pydantic import ValidationError
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.access import _validate_user_id
+from app.channels import is_admin
 from app.rules import Channel, Policy, load_policy
 from app.shop import ConflictError, Shop
 
@@ -31,21 +33,30 @@ async def verify_channels(
 ) -> None:
     _validate_user_id(user_id)
     active = tuple(c for c in channels if c.active)
-    missing = []
-    for channel in active:
+
+    async def check(channel: Channel) -> bool | None:
         try:
+            if not await is_admin(bot, channel.chat_id, bot.id):
+                return None
             member = await bot.get_chat_member(
                 channel.chat_id, user_id, request_timeout=5
             )
-        except (TelegramAPIError, OSError):
-            raise MembershipRequired(active, unavailable=True) from None
+        except (TelegramAPIError, OSError, ValidationError):
+            return None
         eligible = member.status in {"member", "administrator", "creator"} or (
             isinstance(member, ChatMemberRestricted) and member.is_member
         )
-        if member.user.id != user_id or not eligible:
-            missing.append(channel)
-    if missing:
-        raise MembershipRequired(tuple(missing), unavailable=False)
+        return member.user.id == user_id and eligible
+
+    if active:
+        results = await asyncio.gather(*(check(c) for c in active))
+        if None in results:
+            raise MembershipRequired(active, unavailable=True)
+        missing = tuple(
+            c for c, joined in zip(active, results, strict=True) if not joined
+        )
+        if missing:
+            raise MembershipRequired(missing, unavailable=False)
 
 
 @dataclass(frozen=True)

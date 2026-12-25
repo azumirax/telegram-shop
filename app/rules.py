@@ -1,6 +1,7 @@
 """سیاست مشترک پنل، ربات و سرویس مالی، مستقل از نشست و وضعیت گفتگو."""
 
 import json
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Annotated, Self
@@ -141,13 +142,27 @@ async def change_policy(
     reason: str,
     *,
     from_panel: bool = False,
+    check_channels: Callable[[tuple[Channel, ...]], Awaitable[None]] | None = None,
 ) -> Policy:
+    rules = Rules.model_validate(rules.model_dump())
+    active = tuple(c for c in rules.channels if c.active)
+    if active:
+        # Authorize before calling Telegram, release all DB locks during I/O,
+        # and re-check both role and revision below. Removal must work offline.
+        async with shop.engine.begin() as db:
+            await owner_only(shop, db, actor)
+            prior = await load_policy(db)
+            if prior.revision != revision:
+                raise ConflictError
+        if any(c not in prior.rules.channels for c in active):
+            if check_channels is None:
+                raise ValueError("Channel verification required")
+            await check_channels(rules.channels)
     async with shop.engine.begin() as db:
         await owner_only(shop, db, actor)
         current = await load_policy(db, write=True)
         if current.revision != revision:
             raise ConflictError
-        rules = Rules.model_validate(rules.model_dump())
         if from_panel and (
             set(current.rules.methods).symmetric_difference(rules.methods)
             & {Method.GATEWAY, Method.CARD}

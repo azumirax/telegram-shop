@@ -55,7 +55,7 @@ printenv SHOP_BEZANBECARD_API_KEY | env -u SHOP_SMS_API_KEY -u SHOP_BEZANBECARD_
   'cd /path/to/telegram-shop && docker compose exec -T api python -m app.import_provider gateway'
 ```
 
-سرویس پس از ورود اولیه خاموش می‌ماند. کلید واقعی، عمومی یا محدود را برای این مسیر وارد نکنید.
+سرویس پس از ورود اولیه خاموش می‌ماند. کلید عملیاتی یا عمومی در این مسیر مجاز نیست. برای این پذیرنده، ثبت کلید محدود آزمایشی و دو راز مستقل را مالک در پنل انجام می‌دهد. ورود اولیه را هم‌زمان اجرا نکنید.
 
 ## سابقه تحقیق PGClockBot، غیرقابل استفاده مستقیم برای حساب فعلی
 

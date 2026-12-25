@@ -327,7 +327,11 @@ async def exercise(engine: AsyncEngine) -> None:
     pending = await open_invoice(A, 50_000)
     await submit(pending, 104)
     channel = Channel(chat_id=-111, title="test", url="https://t.me/sample_channel")
-    await change_policy(shop, OWNER, 1, Rules(channels=(channel,)), "disable")
+    check = AsyncMock()
+    await change_policy(
+        shop, OWNER, 1, Rules(channels=(channel,)), "disable", check_channels=check
+    )
+    check.assert_awaited_once_with((channel,))
     bot.get_chat_member.side_effect = TimeoutError
     with fails(MembershipRequired):
         await balance(A)

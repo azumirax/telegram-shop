@@ -20,6 +20,7 @@ from app.bot.dialog import CUSTOMER_PAGES, Dialog, can_edit, can_open_web, label
 from app.bot.telegram import display, remove
 from app.bot.views import render, unavailable
 from app.cards import EMPTY, Card
+from app.channels import serve_checks
 from app.gateway import BezanCard
 from app.identity import Identity
 from app.phone import PhoneVerification
@@ -486,6 +487,7 @@ async def run(
     for name in ("aiogram.dispatcher", "aiogram.event"):
         logging.getLogger(name).disabled = True
     async with Bot(token) as bot, asyncio.TaskGroup() as group:
+        channel_checks = group.create_task(serve_checks(cache, bot))
         notifications = group.create_task(deliver(shop, bot, data_key))
         try:
             await dp.start_polling(
@@ -495,4 +497,5 @@ async def run(
                 close_bot_session=False,
             )
         finally:
+            channel_checks.cancel()
             notifications.cancel()

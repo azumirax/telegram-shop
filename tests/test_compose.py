@@ -228,3 +228,7 @@ def test_trial_and_card_recovery() -> None:
 
 def test_receipt_flow() -> None:
     run_probe("receipt_flow")
+
+
+def test_channel_activation() -> None:
+    run_probe("channel")
