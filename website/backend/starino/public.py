@@ -101,7 +101,9 @@ def render(
             '<meta property="og:image" content="https://starino.top/share.png">',
         )
         if slug == "":
-            head += '<meta name="enamad" content="56689577" />'
+            doc = doc.replace(
+                "<head>", '<head>\n<meta name="enamad" content ="56689577"/>\n', 1
+            )
         if slug == "login":
             head += '<meta name="robots" content="noindex,nofollow">'
         return doc.replace('<meta charset="UTF-8">', '<meta charset="UTF-8">' + head, 1)
@@ -141,6 +143,9 @@ def router(path: Path, html: Path, *, live: bool = False) -> APIRouter:
     @api.get("/")
     def home() -> HTMLResponse:
         return direct("")
+
+    if live:
+        api.add_api_route("/", home, methods=["HEAD"], include_in_schema=False)
 
     @api.get("/{slug}")
     def direct(slug: str) -> HTMLResponse:
