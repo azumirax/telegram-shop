@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.cards import Card, CardChange, destination, import_legacy, settings
 from app.customers import Customers
-from app.rules import Method
+from app.rules import Method, change_policy, load_policy
 from app.shop import ConflictError, Shop
 from app.wallet import cancel_invoice, get_deposit, invoice, statement
 
@@ -21,6 +21,15 @@ async def exercise(engine: AsyncEngine) -> None:
     api = Customers(shop, AsyncMock(spec=Bot))
     key = SecretStr("23" * 32)
     old = Card(SecretStr("4242" * 4), SecretStr("کارت قدیم"), SecretStr("test" * 8))
+    async with engine.connect() as db:
+        current = await load_policy(db)
+    legacy = current.rules.model_copy(
+        update={"minimum": 1, "maximum": 500_000, "methods": (Method.CARD,)}
+    )
+    enabled_old = await change_policy(shop, owner, current.revision, legacy, "legacy")
+    incomplete = await settings(shop, owner, key)
+    assert not incomplete["configured"] and not incomplete["enabled"]
+    await change_policy(shop, owner, enabled_old.revision, current.rules, "restore")
     await asyncio.gather(*(import_legacy(shop, owner, key, old) for _ in range(2)))
     try:
         await settings(shop, 99002, key)

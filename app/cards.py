@@ -202,7 +202,7 @@ async def _state(
         "rules_revision": current.revision,
         "minimum": current.rules.minimum,
         "maximum": current.rules.maximum,
-        "enabled": Method.CARD in current.rules.methods,
+        "enabled": card.ready and Method.CARD in current.rules.methods,
         "configured": card.ready,
         "ready": bool(key.get_secret_value()),
         "history": history,

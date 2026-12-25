@@ -84,9 +84,7 @@ async def concurrent_changes(settings: Settings, tag: str) -> Snapshot:
 
         appearance = current.appearance.model_copy(deep=True)
         appearance.buttons["guide"].title = f"راهنما {tag}"
-        return await shop.change_appearance(
-            202, current.revision, appearance, f"telegram-{tag}"
-        )
+        return await shop.change_appearance(202, current.revision, appearance, "")
     finally:
         await engine.dispose()
 
@@ -149,6 +147,8 @@ def exercise(settings: Settings, tag: str) -> None:
     owner.call("rules", policy, 403)
     owner.csrf = initial["csrf"]
     owner.call("rules", {**policy, "confirmed": False}, 422)
+    mixed = {**rules["rules"], "phone_limit": 200_000, "notify_reviewers": False}
+    owner.call("rules", {**policy, "rules": mixed, "reason": ""}, 422)
     owner.call("customers?size=999", expected=422)
     edited = asyncio.run(concurrent_changes(settings, tag))
     state = manager.call("session")
@@ -157,7 +157,7 @@ def exercise(settings: Settings, tag: str) -> None:
     rename = {
         "revision": edited.revision,
         "shop_name": f"فروشگاه {tag}",
-        "reason": f"rename-{tag}",
+        "reason": "",
     }
     renamed = manager.call("settings", rename)
     manager.call("settings", rename, 409)
@@ -169,7 +169,7 @@ def exercise(settings: Settings, tag: str) -> None:
     assert event["actor"] == state["name"] and event["reason"] == rename["reason"]
     assert event["before"] == edited.shop_name and event["after"] == rename["shop_name"]
     assert manager.call(query.replace("web", "telegram"))["total"] == 0
-    assert manager.call(f"history?q=telegram-{tag}&source=telegram")["total"] == 1
+    assert manager.call(f"history?q={tag}&source=telegram")["total"] == 1
 
     revoked = owner.call(
         "grants", {"revision": renamed["revision"], "reason": tag, "grants": []}

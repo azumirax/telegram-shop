@@ -55,6 +55,8 @@ class Snapshot:
 
 def _clean(value: str, low: int, high: int) -> str:
     value = value.strip()
+    if low == 0 and not value:
+        return ""
     if (
         not low <= len(value) <= high
         or _INVALID.search(value)
