@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { request } from './api'
+import TonWallets from './TonWallets.vue'
 import { stamp } from './business'
 import { denied, failureText } from './ton'
 
@@ -24,6 +25,7 @@ interface Health {
   received_at: string | null
   retry_not_before: string | null
 }
+const wallets = ref(false)
 const status = ref<Health>(), error = ref('')
 async function check(live = false) {
   if (pending.value) return
@@ -44,12 +46,14 @@ onMounted(() => check())
 </script>
 
 <template>
-  <section class="panel">
+  <TonWallets v-if="wallets" :csrf="csrf" v-model:pending="pending" @unauthorized="emit('unauthorized')" @close="wallets = false" />
+  <section v-else class="panel">
     <div class="split flex-wrap"><h2>کیف پول اختصاصی V5R1</h2><span class="pill neutral">ارسال خودکار خاموشه</span></div>
     <p class="mt-3">خریدها آزمایشی‌ان. کلید کیف توی ربات نیست. پول نفرستین.</p>
     <p class="warning mt-3">کلید خصوصی یا عبارت بازیابی رو توی پنل یا ربات وارد نکنین.</p>
+    <button class="btn mt-4" :disabled="pending" @click="wallets = true">کیف‌های TON</button>
   </section>
-  <section class="panel mt-4">
+  <section v-if="!wallets" class="panel mt-4">
     <h2>قیمت مرجع تتر از سواپ‌ولت</h2>
     <p>قیمت تتر رو خودکار می‌گیریم. فاصله دریافت رو توی تنظیمات قیمت عوض کنین. قیمت TON رو از اینجا نمی‌گیریم.</p>
     <p v-if="pending" role="status" class="mt-3">داریم بررسی می‌کنیم…</p>

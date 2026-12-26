@@ -1,3 +1,4 @@
+import type { Wallets, Proposal } from '../src/tonWallets'
 import { expect, test, type Page } from '@playwright/test'
 import { owner } from './fixture'
 import type { Snapshot } from '../src/ton'
@@ -327,4 +328,168 @@ test('review records evidence and version, rejects stale changes, never writes c
   expect(mock.writes).toHaveLength(2)
   expect(mock.calls.every(url => url.pathname === '/api/session' || url.pathname.startsWith('/api/ton/'))).toBe(true)
   await fits(page)
+})
+
+const candidate = '0Q' + 'b'.repeat(46)
+const previous = { id: 'first', role: 'receive' as const, address: '0Q' + 'c'.repeat(46), version: '1', checked_at: at,
+  cursor: '9223372036854775807', error: true, open: '1', late: '1' }
+const active = { ...previous, id: 'second', address: '0Q' + 'a'.repeat(46), version: '2', error: false, open: '2' }
+async function wallets(page: Page) {
+  const api = await setup(page)
+  const data: Wallets = { revision: '2', network: 'testnet', blocked: true, reserved: '100000001', unknown: '1',
+    signer_ready: false, receive: active, sale: null, history: [{ role: active.role, previous: previous.address,
+      address: active.address, revision: '2', at, reason: 'جایگزینی کیف' }], previous: [previous] }
+  const proposal: Proposal = { id, revision: '2', role: 'receive', address: candidate, previous: active.address,
+    challenge: 'proof-for-' + id, expires_at: new Date(Date.now() + 300000).toISOString(), verified: false,
+    reason: 'جایگزینی کیف' }
+  await page.route('**/api/ton/wallets**', route => {
+    const request = route.request(), url = new URL(request.url())
+    const path = url.pathname.slice('/api/ton/wallets'.length)
+    if (request.method() === 'POST') {
+      expect(request.headers()['x-csrf-token']).toEqual(api.state.csrf)
+      api.writes.push(request.postDataJSON())
+      if (api.status !== 200) return route.fulfill({ status: api.status, json: {} })
+      if (path === '/prepare') return route.fulfill({ json: proposal })
+      if (path === '/confirm') return route.fulfill({ json: { ...data, revision: '3',
+        receive: { ...active, version: '3', address: candidate } } })
+    }
+    if (!path) return route.fulfill({ json: data })
+    if (path === '/proposal/' + id) return route.fulfill({ json: proposal })
+    if (path === '/first/invoices' && url.searchParams.get('page') === '1') {
+      return route.fulfill({ json: { items: [{ id, expires_at: at, nano: '100000001', state: 'review' }], more: false } })
+    }
+    return route.fulfill({ status: 404 })
+  })
+  await settings(page)
+  await button(page, 'اتصال سرویس‌ها').click()
+  await button(page, 'کیف‌های TON').click()
+  return { api, data, proposal }
+}
+async function propose(page: Page) {
+  await button(page, 'بررسی آدرس تازه').click()
+  await page.getByLabel('آدرس عمومی تازه').fill(candidate)
+  await page.getByLabel('دلیل تغییر').selectOption({ label: 'جایگزینی کیف' })
+  await button(page, 'درخواست بررسی مالکیت').click()
+}
+
+test('wallets separate networks and roles, surface previous invoice and history without writes', async ({ page }) => {
+  const { api, data } = await wallets(page)
+  await expect(page.getByText(active.address)).toBeVisible()
+  await page.setViewportSize({ width: 360, height: 785 })
+  await button(page, 'فروش').click()
+  await expect(button(page, 'بررسی کیف فروش')).toBeDisabled()
+  await expect(page.locator('main')).toContainText('0.100000001 TON')
+  await expect(page.locator('main')).toContainText('دوباره نفرستین')
+  await fits(page)
+  await button(page, 'آدرس‌های قبلی').click()
+  await expect(page.locator('main')).toContainText(previous.cursor)
+  await expect(page.locator('main')).toContainText('وضعیت زنده این آدرس رو نداریم')
+  await button(page, 'دیدن فاکتورها').click()
+  await expect(page.locator('article')).toContainText(id)
+  await expect(page.locator('article')).toContainText('نیاز به بررسی')
+  await page.locator('summary').filter({ hasText: 'کیف دریافت' }).click()
+  await expect(page.locator('details')).toContainText(active.address)
+  await fits(page)
+  data.network = 'production'
+  await button(page, 'دریافت').click()
+  await button(page, 'دریافت آخرین وضعیت').click()
+  await expect(page.locator('main')).toContainText('شبکه اصلی · فقط نمایش')
+  await expect(button(page, 'بررسی آدرس تازه')).toHaveCount(0)
+  await button(page, 'فروش').click()
+  await expect(button(page, 'بررسی کیف فروش')).toHaveCount(0)
+  expect(api.writes).toEqual([])
+})
+
+test('wallet owner must prove control offline before confirming one immutable change', async ({ page }) => {
+  const { api, proposal } = await wallets(page)
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
+  await button(page, 'کپی آدرس عمومی').click()
+  await expect(page.getByText('کپی شد.')).toBeVisible()
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(active.address)
+  await button(page, 'بررسی آدرس تازه').click()
+  await page.getByLabel('آدرس عمومی تازه').fill('EQ' + 'x'.repeat(46))
+  await button(page, 'درخواست بررسی مالکیت').click()
+  await expect(page.getByRole('alert')).toContainText('شبکه آزمایشی')
+  await button(page, 'فعلا منصرف شدم').click()
+  expect(api.writes).toEqual([])
+  await propose(page)
+  const confirm = button(page, 'تایید تغییر برای درخواست‌های تازه')
+  await expect(confirm).toBeDisabled()
+  await expect(page.locator('main input')).toHaveCount(0)
+  await expect(page.locator('main')).toContainText('فاکتورهای باز (2)')
+  await button(page, 'کپی متن بررسی مالکیت').click()
+  await expect(page.getByText('کپی شد.')).toBeVisible()
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(proposal.challenge)
+  await page.setViewportSize({ width: 360, height: 785 })
+  await fits(page)
+  proposal.verified = true
+  await button(page, 'بررسی نتیجه تایید').click()
+  await expect(confirm).toBeEnabled()
+  expect(api.writes).toEqual([{ address: candidate, revision: '2', role: 'receive', reason: 'جایگزینی کیف' }])
+  await confirm.click({ clickCount: 2 })
+  await expect(page.locator('main')).toContainText('کیف ثبت شد')
+  await expect(page.getByText(candidate)).toBeVisible()
+  expect(api.writes.slice(1)).toEqual([{ id, reason: 'جایگزینی کیف', revision: '2', confirmed: true }])
+})
+
+test('wallet proof mismatch, expiry and stale confirmation all require a fresh read', async ({ page }) => {
+  const { api, proposal } = await wallets(page)
+  await propose(page)
+  await expect(button(page, 'بررسی نتیجه تایید')).toBeEnabled()
+  proposal.verified = true
+  proposal.revision = '4'
+  await button(page, 'بررسی نتیجه تایید').click()
+  await expect(page.getByRole('alert')).toContainText('نمی‌خونه')
+  await button(page, 'دریافت آخرین وضعیت').click()
+  proposal.revision = '2'
+  const deadline = proposal.expires_at
+  proposal.expires_at = '2000-01-01T00:00:00Z'
+  await propose(page)
+  await expect(page.locator('main')).toContainText('مهلت این درخواست تموم شد')
+  await button(page, 'دریافت آخرین وضعیت').click()
+  proposal.expires_at = deadline
+  await propose(page)
+  const confirm = button(page, 'تایید تغییر برای درخواست‌های تازه')
+  await expect(confirm).toBeEnabled()
+  api.status = 409
+  await confirm.click()
+  await expect(page.getByRole('alert')).toContainText('آخرین وضعیت')
+  await expect(confirm).toHaveCount(0)
+  await button(page, 'دریافت آخرین وضعیت').click()
+  await expect(page.getByText(active.address)).toBeVisible()
+  expect(api.writes.filter(item => item.confirmed)).toHaveLength(1)
+})
+
+test('sale proof is separate, canceling never confirms, and an uncertain write cannot be retried', async ({ page }) => {
+  const { api, data, proposal } = await wallets(page)
+  data.blocked = false
+  data.reserved = data.unknown = '0'
+  proposal.role = 'sale'
+  proposal.previous = null
+  proposal.reason = 'ثبت اولین کیف'
+  await button(page, 'فروش').click()
+  await button(page, 'دریافت آخرین وضعیت').click()
+  await button(page, 'بررسی کیف فروش').click()
+  const input = page.getByLabel('آدرس عمومی تازه')
+  await input.fill(active.address)
+  await button(page, 'درخواست بررسی مالکیت').click()
+  await expect(page.getByRole('alert')).toContainText('آدرس دو کیف باید جدا باشه')
+  expect(api.writes).toHaveLength(0)
+  await input.fill(candidate)
+  await page.getByLabel('دلیل تغییر').selectOption({ label: proposal.reason })
+  await button(page, 'درخواست بررسی مالکیت').click()
+  const confirm = button(page, 'تایید تغییر برای درخواست‌های تازه')
+  await expect(confirm).toBeDisabled()
+  await expect(page.locator('main')).toContainText('امضاکننده جدا')
+  await button(page, 'فعلا منصرف شدم').click()
+  expect(api.writes).toEqual([{ role: 'sale', address: candidate, revision: '2', reason: proposal.reason }])
+  await button(page, 'دریافت').click()
+  Object.assign(proposal, { role: 'receive', previous: active.address, reason: 'جایگزینی کیف', verified: true })
+  await propose(page)
+  await expect(confirm).toBeEnabled()
+  api.status = 503
+  await confirm.click()
+  await expect(page.getByRole('alert')).toContainText('نتیجه ثبت مشخص نیست')
+  await expect(confirm).toHaveCount(0)
+  expect(api.writes.filter(item => item.confirmed)).toHaveLength(1)
 })

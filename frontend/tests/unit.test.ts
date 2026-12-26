@@ -1,3 +1,4 @@
+import { mayChange, trialAddress, type Wallets } from '../src/tonWallets'
 import { inventory, keys, limits, parseSupply, riskDisplay, riskValue, supplyRows, validReference } from '../src/tonOperations'
 import { coins, draft, exact, validate } from '../src/ton'
 import { describe, expect, it } from 'vitest'
@@ -256,5 +257,27 @@ describe('TON operations', () => {
       .toMatchObject({ value: { usdt_micro: '1', nano: '1', trade_toman: '0' } })
     for (const ref of ['XX', 'SUP 01', 'a'.repeat(65), 'تست', 'http://invalid']) expect(validReference(ref)).toBe(false)
     expect(validReference('SUP-4028_01')).toBe(true)
+  })
+})
+
+describe('TON wallet changes', () => {
+  it('sends only complete public testnet address candidates without trimming or rewriting', () => {
+    const test = '0Q' + 'x'.repeat(46)
+    expect(trialAddress(test)).toBe(true)
+    for (const address of [test + ' ', '\u200f' + test, test + '\n', test.slice(1), 'EQ' + 'x'.repeat(46),
+      'UQ' + 'x'.repeat(46), 'kQ' + 'x'.repeat(46), '0Q' + '+'.repeat(46), 'f'.repeat(64), 'word '.repeat(12)]) expect(trialAddress(address)).toBe(false)
+  })
+  it('fails closed for the wrong network and outstanding obligations', () => {
+    const state: Wallets = { network: 'testnet', revision: '1', receive: null, sale: null,
+      blocked: false, unknown: '0', reserved: '0', previous: [], history: [], signer_ready: false }
+    expect(mayChange(state, 'receive')).toBe(false)
+    state.receive = { role: 'receive', id: 'first', address: '0Q' + 'x'.repeat(46), version: '1',
+      checked_at: null, cursor: '0', open: '0', late: '0', error: false }
+    expect(mayChange(state, 'sale')).toBe(true)
+    expect(mayChange({ ...state, network: 'production' }, 'receive')).toBe(false)
+    for (const change of [{ reserved: '1' }, { unknown: '1' }, { blocked: true }]) {
+      expect(mayChange({ ...state, ...change }, 'sale')).toBe(false)
+      expect(mayChange({ ...state, ...change }, 'receive')).toBe(true)
+    }
   })
 })
