@@ -112,12 +112,19 @@ def parse_events(data: dict[str, Any], receiver: str) -> list[Incoming]:
         or data["receiver_id"] != raw(receiver)
         or data["sender_id"] != raw(data["sender"])
         or data["sender_id"] == data["receiver_id"]
-        or len(data["transfers"]) != 3
+        or not 3 <= len(data["transfers"]) <= 16
     ):
         raise ValueError("Unexpected testnet history")
     cursor = Cursor()
     result = []
-    for index, row in enumerate(data["transfers"]):
+    matched = 0
+    seen: set[bytes] = set()
+    for row in data["transfers"]:
+        slot = row["trial_slot"]
+        if type(slot) is not int or slot not in {0, matched + 1} or slot > 3:
+            raise ValueError("Unexpected transfer slot")
+        if slot:
+            matched += 1
         event = Incoming(
             tx=bytes.fromhex(row["tx"]),
             position=row["position"],
@@ -137,9 +144,11 @@ def parse_events(data: dict[str, Any], receiver: str) -> list[Incoming]:
         if (
             not cursor.follows(event)
             or event.destination != receiver
-            or event.nano != NANO // 10
+            or event.tx in seen
+            or (slot != 0 and event.nano != NANO // 10)
             or event.memo != (row["memo"] or None)
-            or bool(event.memo) != (index == 1)
+            or bool(event.memo) != (slot == 2)
+            or (not slot and bool(event.body))
             or not row["masterchain"]
             or not (event.internal and event.native and event.success and event.final)
             or event.bounced
@@ -147,8 +156,11 @@ def parse_events(data: dict[str, Any], receiver: str) -> list[Incoming]:
             or not 0 < row["net_nano"] <= event.nano
         ):
             raise ValueError("Invalid testnet event")
+        seen.add(event.tx)
         result.append(event)
         cursor = Cursor(event.position, event.tx)
+    if matched != 3:
+        raise ValueError("Missing authorized transfer")
     return result
 
 
@@ -173,7 +185,7 @@ async def main(command: str, data: dict[str, Any]) -> object:
                     {
                         "wallet": runtime.receiver.id,
                         "user": shop.trial_owner_id,
-                        "memo": events[1].memo,
+                        "memo": next(e.memo for e in events if e.memo),
                     },
                 ):
                     raise ValueError("Invoice not linked to the trial")

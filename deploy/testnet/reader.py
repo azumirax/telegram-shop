@@ -47,11 +47,12 @@ def incoming(
     before: dict[str, Any],
     sender_id: str,
     receiver: str,
-    expected: str,
+    expected: str | None,
 ) -> dict[str, Any]:
     wallet.validate_tx(tx, before, 0)
     wallet.require(
-        wallet.digest(tx["hash"]) == expected and tx["lt"] > before["lt"],
+        (expected is None or wallet.digest(tx["hash"]) == expected)
+        and tx["lt"] > before["lt"],
         "unexpected_transaction",
     )
     msg = tx["in_msg"]
@@ -62,9 +63,11 @@ def incoming(
         raw.in_msg.is_internal
         and not info.bounced
         and not info.value.other.dict
-        and info.src.to_str(is_user_friendly=False) == sender_id
+        and (info.src.to_str(is_user_friendly=False) == sender_id)
+        == (expected is not None)
         and info.dest.to_str(is_user_friendly=False) == before["address"]
-        and info.value.grams == wallet.AMOUNT == wallet.natural(msg["value"])
+        and info.value.grams == wallet.natural(msg["value"]) > 0
+        and (expected is None or info.value.grams == wallet.AMOUNT)
         and msg["msg_type"] == "int_msg"
         and msg["bounced"] is False
         and not msg.get("value_extra")
@@ -75,14 +78,17 @@ def incoming(
         "invalid_testnet_transfer",
     )
     body, memo = safe_comment(raw.in_msg.body)
+    # Never attribute an unsolicited transfer to a trial invoice. If it
+    # even resembles a valid memo, stop for inspection instead of discarding it.
+    wallet.require(expected is not None or not memo, "unplanned_invoice_memo")
     delta = wallet.natural(tx["end_balance"]) - before["balance"]
     wallet.require(
-        wallet.AMOUNT - wallet.MAX_FEE <= delta <= wallet.AMOUNT
-        and wallet.AMOUNT - delta == raw.total_fees.grams,
+        0 < delta <= info.value.grams
+        and info.value.grams - delta == raw.total_fees.grams <= wallet.MAX_FEE,
         "receiver_cost_mismatch",
     )
     return {
-        "tx": expected,
+        "tx": wallet.digest(tx["hash"]),
         "position": raw.lt,
         "previous_tx": before["hash"],
         "previous_position": before["lt"],
@@ -125,21 +131,30 @@ def replay(folder: Path) -> dict[str, Any]:
     wallet.require(
         account["status"] == "active" and account["seqno"] == 0, "unexpected_receiver"
     )
-    # Fetch one more than the maximum to detect unsolicited or missing transfers.
+    # Bound the complete history. Other native receipts must also be proven.
     items = api.request(
-        "blockchain/accounts/" + receiver_id + "/transactions?limit=4&sort_order=asc"
+        "blockchain/accounts/" + receiver_id + "/transactions?limit=17&sort_order=asc"
     )["transactions"]
-    wallet.require(len(items) == 3, "unexpected_transfer_count")
+    wallet.require(3 <= len(items) <= 16, "unexpected_transfer_count")
     before = {"address": receiver_id, "hash": "0" * 64, "lt": 0, "balance": 0}
     transfers = []
-    for tx, expected_hash in zip(
-        sorted(items, key=lambda row: wallet.natural(row["lt"])), expected, strict=True
-    ):
+    matched = 0
+    seen: set[str] = set()
+    for tx in sorted(items, key=lambda row: wallet.natural(row["lt"])):
+        digest = wallet.digest(tx["hash"])
+        wallet.require(digest not in seen, "duplicate_transaction")
+        seen.add(digest)
+        authorized = digest in expected
+        if authorized:
+            wallet.require(digest == expected[matched], "unexpected_trial_order")
+            matched += 1
         row = incoming(
-            api, tx, before, sender_id, pair["receiver"], wallet.digest(expected_hash)
+            api, tx, before, sender_id, pair["receiver"], digest if authorized else None
         )
+        row["trial_slot"] = matched if authorized else 0
         transfers.append(row)
         before.update(hash=row["tx"], lt=row["position"], balance=tx["end_balance"])
+    wallet.require(matched == 3, "missing_authorized_transfer")
     wallet.require(
         all(account[key] == before[key] for key in before)
         and account == api.account(receiver_id, initial),

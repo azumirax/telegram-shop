@@ -388,19 +388,20 @@ def test_observer_complete_order_and_tip_or_nothing(
         "status": "active",
     }
     api.account.return_value = tip
-    rows = [{"lt": n, "end_balance": n} for n in (3, 2, 1)]
+    rows = [{"lt": n, "end_balance": n, "hash": hashes[n - 1]} for n in (3, 2, 1)]
     api.request.return_value = {"transactions": rows}
 
     def event(
         _api: Any,
-        tx: dict[str, int],
+        tx: dict[str, Any],
         before: dict[str, Any],
         _sender: str,
         _receiver: str,
-        expected: str,
+        expected: str | None,
     ) -> dict[str, Any]:
         assert before["lt"] == tx["lt"] - 1
-        return {"position": tx["lt"], "tx": expected}
+        assert expected == (tx["hash"] if tx["hash"] in hashes else None)
+        return {"position": tx["lt"], "tx": tx["hash"]}
 
     monkeypatch.setattr(reader, "incoming", event)
     assert [row["tx"] for row in reader.replay(private)["transfers"]] == hashes
@@ -408,6 +409,22 @@ def test_observer_complete_order_and_tip_or_nothing(
     with pytest.raises(trial.Stop, match="account_history_changed"):
         reader.replay(private)
     api.account.side_effect = None
+    tip.update(lt=4, balance=4)
+    rows[0].update(lt=4, end_balance=4)
+    rows.append({"lt": 3, "end_balance": 3, "hash": "f" * 64})
+    assert [row["trial_slot"] for row in reader.replay(private)["transfers"]] == [
+        1,
+        2,
+        0,
+        3,
+    ]
+    rows[0]["hash"] = "a" * 64
+    with pytest.raises(trial.Stop, match="missing_authorized_transfer"):
+        reader.replay(private)
+    rows[0]["hash"] = hashes[1]
+    with pytest.raises(trial.Stop, match="duplicate_transaction"):
+        reader.replay(private)
+    rows.pop()
     rows.pop()
     with pytest.raises(trial.Stop, match="unexpected_transfer_count"):
         reader.replay(private)
@@ -435,3 +452,70 @@ def test_omitted_simulated_output_requires_matching_raw_hash(
     messages.load_dict.return_value = {0: None, 1: None}
     with pytest.raises(trial.Stop, match="unexpected_outgoing_count"):
         trial.trace_source(source, trace)
+
+
+def test_only_the_three_authorized_receipts_can_include_the_invoice() -> None:
+    import base64
+    import binascii
+
+    from app.ton_trial import parse_events
+
+    def pair(n: int) -> tuple[str, str]:
+        raw = bytes([n]) * 32
+        tagged = bytes([0xD1, 0]) + raw
+        return base64.urlsafe_b64encode(
+            tagged + binascii.crc_hqx(tagged, 0).to_bytes(2, "big")
+        ).decode(), "0:" + raw.hex()
+
+    sender, sender_id = pair(1)
+    receiver, receiver_id = pair(2)
+    rows: list[dict[str, Any]] = []
+    for i, slot in enumerate((1, 2, 0, 3), 1):
+        value = 100_000_000 if slot else 10_000_000
+        memo = "A" * 32 if slot == 2 else ""
+        rows.append(
+            {
+                "trial_slot": slot,
+                "tx": f"{i:064x}",
+                "position": i,
+                "previous_position": i - 1,
+                "previous_tx": f"{i - 1:064x}",
+                "destination": receiver,
+                "body": (bytes(4) + memo.encode()).hex() if memo else "",
+                "memo": memo,
+                "utime": 1700000000 + i,
+                "nano": value,
+                "net_nano": value - 50000,
+                "masterchain": i,
+                "testnet": True,
+                "final": True,
+                "native": True,
+                "internal": True,
+                "success": True,
+                "bounced": False,
+            }
+        )
+    data = {
+        "sender": sender,
+        "sender_id": sender_id,
+        "receiver": receiver,
+        "receiver_id": receiver_id,
+        "network": -3,
+        "transfers": rows,
+    }
+    events = parse_events(data, receiver)
+    assert [e.memo for e in events] == [None, "A" * 32, None, None]
+    for patch in [
+        {"trial_slot": 3},
+        {"previous_position": 1},
+        {"tx": rows[0]["tx"]},
+        {"body": rows[1]["body"], "memo": rows[1]["memo"]},
+        {"final": False},
+    ]:
+        with pytest.raises(ValueError):
+            parse_events(
+                {**data, "transfers": [*rows[:2], {**rows[2], **patch}, rows[-1]]},
+                receiver,
+            )
+    with pytest.raises(ValueError, match="Missing"):
+        parse_events({**data, "transfers": rows[:3]}, receiver)
