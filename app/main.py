@@ -50,6 +50,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             app.state.ton_observer = SwapObserver()
             app.state.phone_ready = settings.phone_ready == "true"
             app.state.panel_origin = settings.panel_origin
+            app.state.ton_trial_receiver = settings.ton_trial_receiver
             app.state.data_key = settings.data_key
             app.state.engine = engine
             app.state.cache = cache
@@ -169,7 +170,7 @@ async def live() -> dict[str, str]:
 async def check_database(engine: AsyncEngine) -> bool:
     async with engine.connect() as conn:
         return bool(
-            await conn.scalar(text("SELECT version_num FROM alembic_version")) == "0015"
+            await conn.scalar(text("SELECT version_num FROM alembic_version")) == "0016"
         )
 
 
