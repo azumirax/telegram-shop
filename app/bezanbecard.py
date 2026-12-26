@@ -186,7 +186,9 @@ def _unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
-def _response(response: httpx.Response, environment: Environment) -> Result:
+def _response(
+    response: httpx.Response, environment: Environment, *, creating: bool
+) -> Result:
     try:
         data = response.json(object_pairs_hook=_unique)
     except (ValueError, RecursionError):
@@ -204,6 +206,23 @@ def _response(response: httpx.Response, environment: Environment) -> Result:
             rid = error.get("request_id")
             if isinstance(rid, str) and re.fullmatch(r"req_[A-Za-z0-9_-]{1,124}", rid):
                 request_id = rid
+            # Other conflicts can mean that a payment is still being created.
+            if (
+                creating
+                and environment == "sandbox"
+                and response.status_code == 409
+                and "Idempotent-Replayed" not in response.headers
+                and request_id
+                and response.headers.get("Request-Id", request_id) == request_id
+                and set(data) == {"error"}
+                and error.keys()
+                <= {"type", "code", "message", "request_id", "param", "doc_url"}
+                and error.get("type") == "invalid_request_error"
+                and error.get("code") == "card_none_available"
+                and isinstance(error.get("message"), str)
+                and error["message"].strip()
+            ):
+                status = "card_none_available"
         retry = (
             _retry_after(response.headers.get("Retry-After", ""))
             if status == "rate_limited"
@@ -270,7 +289,11 @@ class Contract:
                 response = await self.client.send(
                     request, auth=None, follow_redirects=False
                 )
-                return _response(response, self.environment)
+                return _response(
+                    response,
+                    self.environment,
+                    creating=body is not None and path == "/payments",
+                )
         except (httpx.HTTPError, httpx.InvalidURL, OSError, ValueError, RecursionError):
             return Result("unknown")
 

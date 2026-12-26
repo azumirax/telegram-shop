@@ -279,6 +279,7 @@ def test_helper_does_not_send_to_unverified_or_final_payment(
         (403, "forbidden"),
         (404, "not_found"),
         (408, "unknown"),
+        (409, "unknown"),
         (429, "rate_limited"),
         (503, "unknown"),
         (302, "unknown"),
@@ -320,6 +321,69 @@ def test_no_error_proves_payment(http_status: int, expected: str) -> None:
 
     asyncio.run(scenario())
     assert called == 1
+
+
+def test_only_original_sandbox_create_can_report_no_destination() -> None:
+    error = {
+        "type": "invalid_request_error",
+        "code": "card_none_available",
+        "message": "private",
+        "request_id": "req_example",
+    }
+    response = {"error": error}
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(409, json=response, headers={"Request-Id": "req_example"})
+
+    async def scenario() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            gateway = Contract(client)
+            result = await gateway.create(_KEY, _OP, b"{}")
+            assert result.status == "card_none_available"
+            assert not result.data and result.request_id == "req_example"
+            assert (await gateway.search(_KEY, _OP)).status == "unknown"
+            assert (await gateway.get(_KEY, _ID)).status == "unknown"
+            live = Contract(client, "production")
+            token = SecretStr("sk_fixture_production")
+            assert (await live.create(token, _OP, b"{}")).status == "unknown"
+
+    asyncio.run(scenario())
+
+
+def test_ambiguous_conflict_keeps_reservation_pending() -> None:
+    error = {
+        "type": "invalid_request_error",
+        "code": "card_none_available",
+        "message": "private",
+        "request_id": "req_test",
+    }
+    body = {"error": error}
+    responses = [
+        httpx.Response(409, json=body, headers={"Idempotent-Replayed": "true"}),
+        httpx.Response(409, json=body, headers={"Request-Id": "req_other"}),
+        httpx.Response(409, json={**body, "id": _ID}),
+        httpx.Response(409, text='{"error":{},' + json.dumps(body)[1:]),
+        httpx.Response(503, json=body),
+        *(
+            httpx.Response(409, json={"error": {**error, **change}})
+            for change in (
+                {"type": "idempotency_error"},
+                {"code": "idempotency_key_in_use"},
+                {"code": "payment_already_changed"},
+                {"request_id": ""},
+                {"message": None},
+            )
+        ),
+    ]
+
+    async def scenario() -> None:
+        transport = httpx.MockTransport(lambda _: responses.pop())
+        async with httpx.AsyncClient(transport=transport) as client:
+            for _ in range(len(responses)):
+                result = await Contract(client).create(_KEY, uuid4(), b"{}")
+                assert result.status == "unknown" and not result.data
+
+    asyncio.run(scenario())
 
 
 def test_unknown_result_or_reused_key_never_retried() -> None:

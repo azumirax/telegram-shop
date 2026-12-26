@@ -396,6 +396,7 @@ async def _orders(shop: Shop, service: Providers, old_key: str) -> None:
         tested = await service.check(_OWNER, "gateway", 4, "test", client)
         assert tested["can_enable"] and tested["connected"]
         assert (await save(5, True))["enabled"]
+        await _conflicts(engine, users)
         gw = BezanCard(engine, _DATA, _ORIGIN, Contract(client), owner_id=_OWNER)
         async with users.action(_USER) as a:
             assert not await gw.enabled(a)
@@ -499,7 +500,8 @@ async def _orders(shop: Shop, service: Providers, old_key: str) -> None:
         async with users.action(_OWNER) as a:
             real, test = await statement(a), await statement(a, sandbox=True)
             assert real.matches and real.balance == real.reserved == 0
-            assert test.matches and test.balance == 150000 and test.reserved == 300000
+            # Six unsettled payments plus the ambiguous 409 from _conflicts.
+            assert test.matches and test.balance == 150000 and test.reserved == 350000
             rows = (
                 await a.db.execute(
                     text(
@@ -516,6 +518,72 @@ async def _orders(shop: Shop, service: Providers, old_key: str) -> None:
             await change_policy(
                 shop, _OWNER, current.revision, previous.rules, "restore"
             )
+
+
+async def _conflicts(engine: AsyncEngine, users: Customers) -> None:
+    refused, pending = uuid4(), uuid4()
+    sent: list[UUID] = []
+
+    def fake(req: httpx.Request) -> httpx.Response:
+        assert req.url.path == "/v1/payments"
+        if req.method == "GET":
+            assert req.url.params["reference"] == str(pending)
+            return httpx.Response(200, json={"data": [], "has_more": False})
+        key = UUID(json.loads(req.content)["reference"])
+        sent.append(key)
+        return httpx.Response(
+            409,
+            json={
+                "error": {
+                    "type": "invalid_request_error"
+                    if key == refused
+                    else "idempotency_error",
+                    "code": "card_none_available"
+                    if key == refused
+                    else "idempotency_key_in_use",
+                    "message": "synthetic",
+                    "request_id": "req_fixture",
+                }
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(fake)) as client:
+        gw = BezanCard(engine, _DATA, _ORIGIN, Contract(client), owner_id=_OWNER)
+        for key, expected in [(refused, State.REJECTED), (pending, State.UNKNOWN)]:
+            async with users.action(_OWNER) as a:
+                await gw.reserve(a, key, 50000)
+                assert (await statement(a, sandbox=True)).reserved == 50000
+            await asyncio.gather(gw.dispatch(key), gw.dispatch(key))
+            assert await gw.dispatch(key) == expected
+        async with engine.begin() as db:
+            await db.execute(
+                text("UPDATE shop.payments SET retry_at=NULL WHERE operation=:id"),
+                {"id": pending},
+            )
+        assert await gw.reconcile(pending) == State.UNKNOWN
+        assert sent == [refused, pending]
+        async with users.action(_OWNER) as a:
+            row = (
+                await a.db.execute(
+                    text("""
+                SELECT p.next_check,p.checks,c.result,c.request_id,
+                    (SELECT count(*) FROM shop.deposit_events WHERE deposit_id=p.operation AND state='rejected') AS rejections
+                FROM shop.payments p JOIN shop.payment_checks c ON c.operation=p.operation
+                WHERE p.operation=:id
+            """),
+                    {"id": refused},
+                )
+            ).one()
+            assert row.next_check is None and row.checks == row.rejections == 1
+            assert (
+                row.result == "card_none_available" and row.request_id == "req_fixture"
+            )
+            for key in (refused, pending):
+                payment = await gw.payment(a, key)
+                assert payment and not payment.url
+            real, test = await statement(a), await statement(a, sandbox=True)
+            assert real.matches and real.reserved == real.balance == 0
+            assert test.matches and test.reserved == 50000 and test.balance == 0
 
 
 async def _callbacks(engine: AsyncEngine, key: UUID, secret: str) -> None:

@@ -468,10 +468,18 @@ class BezanCard:
             else None
         )
         if state == State.SENDING:
-            if create and result.status in (
-                "validation_error",
-                "unauthenticated",
-                "forbidden",
+            no_destination = (
+                result.status == "card_none_available"
+                and record.sandbox
+                and row["environment"] == "sandbox"
+                and row["checks"] == 1
+                and row["payment_id"] is None
+                and row["next_check"] is None  # no callback during the POST
+                and not row["flagged"]
+            )
+            if create and (
+                no_destination
+                or result.status in ("validation_error", "unauthenticated", "forbidden")
             ):
                 await _save(db, row, "canceled", result)
                 return await _move(db, key, State.REJECTED)
