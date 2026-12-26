@@ -30,7 +30,7 @@ _PAYMENT: dict[str, Any] = {
     "amount": 1_000_000,
     "expected_amount": 1_000_003,
     "amount_received": 0,
-    "amount_remaining": 1_000_003,
+    "amount_remaining": 1_000_000,
     "amount_overpaid": 0,
     "amount_shortfall": 0,
     "status": "requires_payment",
@@ -111,6 +111,45 @@ def test_no_unapproved_destination(changes: dict[str, str]) -> None:
 )
 def test_wrong_payment_rejected(invalid: dict[str, object]) -> None:
     assert parse({**_PAYMENT, **invalid}, _OP, 100_000) is None
+
+
+@pytest.mark.parametrize("status", ["succeeded", "canceled", "expired"])
+def test_null_unique_amount_requires_bound_sandbox_payment(status: str) -> None:
+    terminal = {**_PAYMENT, "status": status, "expected_amount": None}
+    if status == "succeeded":
+        terminal.update(amount_received=1_000_003, amount_remaining=0)
+    assert parse(terminal, _OP, 100_000, _ID) is None
+    assert parse(terminal, _OP, 100_000, previous_expected=1_000_003) is None
+    assert (
+        parse(terminal, _OP, 100_000, "pay_other", previous_expected=1_000_003) is None
+    )
+    payment = parse(terminal, _OP, 100_000, _ID, previous_expected=1_000_003)
+    assert payment and payment.expected_amount == 1_000_003
+    assert terminal["expected_amount"] is None
+    assert (
+        parse(
+            {**terminal, "livemode": True},
+            _OP,
+            100_000,
+            _ID,
+            previous_expected=1_000_003,
+            environment="production",
+        )
+        is None
+    )
+    del terminal["expected_amount"]
+    assert parse(terminal, _OP, 100_000, _ID, previous_expected=1_000_003) is None
+
+
+def test_active_payment_cannot_reuse_an_old_unique_amount() -> None:
+    for status in (
+        "requires_payment",
+        "processing",
+        "requires_review",
+        "partially_paid",
+    ):
+        invalid = {**_PAYMENT, "status": status, "expected_amount": None}
+        assert parse(invalid, _OP, 100_000, _ID, previous_expected=1_000_003) is None
 
 
 def test_status_and_exact_unique_amount_do_not_get_rounded() -> None:

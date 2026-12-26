@@ -363,6 +363,15 @@ class BezanCard:
                 raise PermissionError
             if row["busy"] or row["throttled"] or (not row["due"] and not refresh):
                 return record.state
+            # An old status button must not restart polling a failed creation.
+            # A signed event can still schedule an independent lookup.
+            if (
+                record.sandbox
+                and record.state == State.REJECTED
+                and not row["payment_id"]
+                and not row["due"]
+            ):
+                return record.state
             if row["flagged"] and not row["payment_id"]:
                 if row["due"]:
                     await db.execute(
@@ -463,6 +472,7 @@ class BezanCard:
                 record.amount,
                 row["payment_id"],
                 environment=row["environment"],
+                previous_expected=None if create else row["expected_rial"],
             )
             if result.status == "ok"
             else None

@@ -362,7 +362,7 @@ async def _orders(shop: Shop, service: Providers, old_key: str) -> None:
                 "currency": "irr",
                 "amount": 500000,
                 "expected_amount": 500003,
-                "amount_remaining": 500003,
+                "amount_remaining": 500000,
                 "amount_received": 0,
                 "amount_overpaid": 0,
                 "amount_shortfall": 0,
@@ -449,11 +449,13 @@ async def _orders(shop: Shop, service: Providers, old_key: str) -> None:
             data[pid(k)].update(
                 status="succeeded", amount_received=500003, amount_remaining=0
             )
+        for k in (original, old, late, over, short, expired, wrong_amount):
+            data[pid(k)]["expected_amount"] = None
         data[pid(late)]["expires_at"] = int(time.time()) - 5
         data[pid(over)].update(amount_overpaid=1, amount_received=500004)
         data[pid(short)].update(amount_shortfall=1000, amount_received=499003)
         data[pid(expired)].update(
-            status="expired", amount_received=0, amount_remaining=500003
+            status="expired", amount_received=0, amount_remaining=500000
         )
         data[pid(partial)].update(
             status="partially_paid", amount_received=10000, amount_remaining=490003
@@ -557,9 +559,12 @@ async def _conflicts(engine: AsyncEngine, users: Customers) -> None:
             assert await gw.dispatch(key) == expected
         async with engine.begin() as db:
             await db.execute(
-                text("UPDATE shop.payments SET retry_at=NULL WHERE operation=:id"),
-                {"id": pending},
+                text(
+                    "UPDATE shop.payments SET retry_at=NULL WHERE operation IN (:refused,:pending)"
+                ),
+                {"refused": refused, "pending": pending},
             )
+        assert await gw.reconcile(refused) == State.REJECTED
         assert await gw.reconcile(pending) == State.UNKNOWN
         assert sent == [refused, pending]
         async with users.action(_OWNER) as a:

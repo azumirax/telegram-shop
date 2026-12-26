@@ -120,6 +120,7 @@ def parse(
     payment_id: str | None = None,
     *,
     environment: Environment = "sandbox",
+    previous_expected: int | None = None,
 ) -> Payment | None:
     """Validate the identity and units. Reconciliation separately decides finality."""
     if (
@@ -142,8 +143,20 @@ def parse(
         or not _checkout(data.get("checkout_url"))
     ):
         return None
+    # The provider clears the unique amount at the end of checkout. Only a
+    # previously bound payment can supply it, never the reported receipt.
+    expected = data.get("expected_amount")
+    if (
+        expected is None
+        and "expected_amount" in data
+        and payment_id is not None
+        and environment == "sandbox"
+        and data["status"] in ("succeeded", "expired", "canceled")
+    ):
+        expected = previous_expected
+    if type(expected) is not int or not 0 < expected < 2**63:
+        return None
     for key in (
-        "expected_amount",
         "amount_remaining",
         "amount_received",
         "amount_overpaid",
@@ -151,13 +164,11 @@ def parse(
     ):
         if type(data.get(key)) is not int or not 0 <= data[key] < 2**63:
             return None
-    if data["expected_amount"] == 0:
-        return None
     return Payment(
         id=data["id"],
         status=data["status"],
         amount=data["amount"],
-        expected_amount=data["expected_amount"],
+        expected_amount=expected,
         amount_remaining=data["amount_remaining"],
         amount_received=data["amount_received"],
         amount_overpaid=data["amount_overpaid"],
