@@ -68,6 +68,16 @@ def check_panel(
     for path in ("/", "/live", "/ready", "/docs", "/openapi.json", "/api/unknown"):
         request(path, 404)
     request("/api/session", 401)
+    if test_ca:
+        wallets = "/api/ton/wallets"
+        uid = "00000000-0000-0000-0000-000000000001"
+        for suffix in ("", "/proposal/" + uid, "/" + uid + "/invoices?page=1"):
+            request(wallets + suffix, 401)
+        for suffix in ("/prepare", "/confirm"):
+            request(wallets + suffix, 404)
+            request(wallets + suffix, 401, {})
+        request(wallets + "/unknown", 404)
+        request(wallets, 404, {})
     request("/api/login", 404)
     request("/api/session", 403, Origin="https://wrong.example.test")
     for role in ("owner", "manager"):
