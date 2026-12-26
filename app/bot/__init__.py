@@ -556,6 +556,7 @@ async def run(
     ton: TonRuntime | None = None,
 ) -> None:
     from app.notifications import deliver
+    from app.ton_worker import serve
 
     worker = Worker(
         shop,
@@ -576,6 +577,7 @@ async def run(
     async with Bot(token) as bot, asyncio.TaskGroup() as group:
         channel_checks = group.create_task(serve_checks(cache, bot))
         notifications = group.create_task(deliver(shop, bot, data_key))
+        trial = group.create_task(serve(shop, ton, bot, panel_url)) if ton else None
         try:
             await dp.start_polling(
                 bot,
@@ -586,3 +588,5 @@ async def run(
         finally:
             channel_checks.cancel()
             notifications.cancel()
+            if trial:
+                trial.cancel()

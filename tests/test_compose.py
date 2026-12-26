@@ -146,7 +146,7 @@ def test_panel() -> None:
                    WHERE value->>'group' IN ('identity','payments')""")
             == "0"
         )
-    assert sql("SELECT version_num FROM alembic_version") == "0014"
+    assert sql("SELECT version_num FROM alembic_version") == "0015"
     assert sql("SELECT to_regnamespace('phase2_saved') IS NULL") == "t"
     assert saved_state("shop") == before
 
@@ -261,3 +261,4 @@ def test_ton_trade() -> None:
     run_probe("ton_deposit")
     run_probe("ton_sale")
     run_probe("ton_admin")
+    run_probe("ton_worker")

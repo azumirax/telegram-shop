@@ -480,13 +480,25 @@ class _Flow:
         if sale.revision != version.revision:
             return self._expired(sale, changed=True)
         p.require_live(now)
-        self.runtime.sales.rates.current(p.policy).require_live(now, p.policy)
+        try:
+            self.runtime.sales.rates.current(p.policy).require_live(now, p.policy)
+        except ValueError:
+            v = self._expired(sale, changed=True)
+            line(v, app, "ton_rates_help")
+            return v
         if self.runtime.fee_nano > p.fee_nano:
-            raise ValueError("Fee exceeds reservation")
+            v = self._expired(sale, changed=True)
+            line(v, app, "ton_fee_blocked")
+            return v
         if p.total > self.funds:
             return self._short(p.total)
         if cmd == "ton_confirm" and d.ton_step == "quote":
-            state = await self.runtime.sales.confirm(self.a, sale.order.id)
+            try:
+                state = await self.runtime.sales.confirm(self.a, sale.order.id)
+            except (ValueError, ConflictError):
+                # The risk check happens before reserve. Abort this transaction
+                # even if a later constraint rejected the reservation.
+                raise Interrupted(self._expired(sale, changed=True)) from None
             if state == Stage.EXPIRED:
                 return self._expired(sale)
             return await self.tracking(sale, saved=True)

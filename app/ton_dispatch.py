@@ -13,6 +13,7 @@ from app import orders
 from app.orders import Stage
 from app.shop import ConflictError
 from app.ton_address import account_id
+from app.ton_queue import enqueue
 from app.ton_sales import Sale, TrialSales, check_risk, inventory
 from app.ton_settings import load_settings
 from app.wallet import _now
@@ -164,6 +165,9 @@ class Dispatcher:
                     fee=0,
                     fee_units=0,
                 )
+                await enqueue(
+                    db, sale.order.user_id, "failed", str(key), f"failed:{key}"
+                )
                 return False
             reused = await db.scalar(
                 text("""
@@ -187,6 +191,7 @@ class Dispatcher:
                     "rates": rates.model_dump(mode="json"),
                 },
             )
+            await enqueue(db, sale.order.user_id, "unknown", str(key), f"unknown:{key}")
         return True
 
     async def _resolve(self, key: UUID, result: Evidence) -> Stage:
@@ -218,7 +223,7 @@ class Dispatcher:
             cost, fee = stock.expense(
                 sale.price.nano if delivered else 0, result.fee_nano
             )
-            return await orders.finish(
+            stage = await orders.finish(
                 account,
                 sale.order,
                 delivered=delivered,
@@ -228,6 +233,11 @@ class Dispatcher:
                 fee=fee,
                 fee_units=result.fee_nano,
             )
+
+            await enqueue(
+                db, sale.order.user_id, stage.value, str(key), f"{stage.value}:{key}"
+            )
+            return stage
 
     async def process(self, key: UUID) -> Stage:
         async with self.engine.begin() as db:

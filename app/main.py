@@ -28,6 +28,8 @@ from app.provider_api import router as provider_router
 from app.shop import ConflictError
 from app.swapwallet import SwapObserver
 from app.ton_api import router as ton_router
+from app.ton_operations import router as operations_router
+from app.ton_risk import router as risk_router
 from app.wallet import DuplicateTransfer, LimitExceeded
 
 logger = logging.getLogger("uvicorn.error")
@@ -96,6 +98,8 @@ app.include_router(identity_router)
 app.include_router(provider_router)
 app.include_router(payment_router)
 app.include_router(ton_router)
+app.include_router(risk_router)
+app.include_router(operations_router)
 assets = Path(__file__).resolve().parent.parent / "frontend" / "dist"
 if assets.is_dir():
     # Use the compiled panel typography without loading its application or session.
@@ -157,7 +161,7 @@ async def live() -> dict[str, str]:
 async def check_database(engine: AsyncEngine) -> bool:
     async with engine.connect() as conn:
         return bool(
-            await conn.scalar(text("SELECT version_num FROM alembic_version")) == "0014"
+            await conn.scalar(text("SELECT version_num FROM alembic_version")) == "0015"
         )
 
 

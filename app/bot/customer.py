@@ -1,6 +1,6 @@
 """Private customer navigation. Store operation IDs, never codes or payment data, in Redis."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from html import escape
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
@@ -806,14 +806,16 @@ class CustomerFlow:
         photo: Photo | None = None,
     ) -> View | None:
         d, app, rules = screen.dialog, screen.app, screen.rules
-        # A verified staging owner can inspect navigation without becoming a trial
-        # customer. The service still requires a genuine trial profile on every call.
+        # Only the TON flow can use this short-lived copy. Verification, normal
+        # checkout and the real journal must keep the original profile.
         show_ton = a.profile.trial or (
             a.profile.user_id
             == snap.policy.owner_id
             == getattr(self.shop, "trial_owner_id", 0)
         )
         if d.page == "ton" or (show_ton and d.page in {"services", "orders"}):
+            if show_ton and self.ton is not None and not a.profile.trial:
+                a = replace(a, profile=replace(a.profile, trial=True))
             return await ton_customer.process(a, d, snap, name, self.ton, cmd, msg)
         if d.page == "support":
             body = app.messages["support"].render(snap.shop_name, name)

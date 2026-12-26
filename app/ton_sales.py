@@ -77,6 +77,7 @@ async def record_stock(
     cost: int,
     reason: str,
     confirmed: bool,
+    terms: dict[str, str] | None = None,
 ) -> None:
     if (
         confirmed is not True
@@ -90,7 +91,7 @@ async def record_stock(
         await owner_only(shop, db, actor)
         stock = await inventory(db, wallet)
         # Keep the acquisition basis stable until all outstanding sales settle.
-        if stock.held:
+        if stock.held or stock.nano + nano >= 2**63 or stock.cost + cost >= 2**63:
             raise ConflictError
         created = await db.scalar(
             text("""
@@ -109,6 +110,13 @@ async def record_stock(
         )
         if created is None:
             raise ConflictError
+        if terms is not None:
+            await db.execute(
+                text("""
+                INSERT INTO shop.ton_supply(source,terms) VALUES (:source,CAST(:terms AS jsonb))
+            """),
+                {"source": source, "terms": json.dumps(terms)},
+            )
 
 
 @dataclass(frozen=True, repr=False)

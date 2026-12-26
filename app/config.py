@@ -19,6 +19,7 @@ class Settings(BaseSettings):
 
     owner_id: int = Field(default=0, ge=0, lt=2**52, repr=False)
     trial_owner_id: int = Field(default=0, ge=0, lt=2**52, repr=False)
+    ton_trial_receiver: str = Field(default="", repr=False)
     production_allowed: bool = False
     manager_id: int = Field(default=0, ge=0, lt=2**52, repr=False)
     owner_name: str = Field(default="مالک", min_length=1, max_length=64)

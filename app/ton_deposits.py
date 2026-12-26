@@ -19,6 +19,7 @@ from app.rules import RuleModel, load_policy, owner_only
 from app.shop import ConflictError, Shop
 from app.ton_address import account_id
 from app.ton_pricing import NANO, Instant, Nonnegative, Positive, RateBook, Rates
+from app.ton_queue import enqueue
 from app.ton_settings import TonSettings, load_settings
 from app.wallet import State, post_trade, statement
 
@@ -138,15 +139,23 @@ async def invoice(
     *,
     nano: int,
     market: RateBook,
+    signer_memo: str | None = None,
 ) -> Invoice:
+    if signer_memo is not None and not re.fullmatch("[A-F0-9]{32}", signer_memo):
+        raise ValueError("Invalid testnet memo")
     prior = await get_invoice(action, key)
     account = _account(wallet.address)
     if prior is not None:
-        if (prior.wallet, prior.account, prior.nano) != (
-            wallet.id,
-            account,
-            nano,
-        ) or type(nano) is not int:
+        if (
+            (prior.wallet, prior.account, prior.nano)
+            != (
+                wallet.id,
+                account,
+                nano,
+            )
+            or type(nano) is not int
+            or (signer_memo is not None and prior.memo != signer_memo)
+        ):
             raise ConflictError
         return prior
     current = await load_settings(action.db)
@@ -167,7 +176,7 @@ async def invoice(
         wallet.id,
         account,
         action.profile.user_id,
-        secrets.token_hex(16).upper(),
+        signer_memo or secrets.token_hex(16).upper(),
         nano,
         amount,
         now,
@@ -334,6 +343,9 @@ async def _record(
     )
     if action is not None and record is not None:
         await post_trade(action, record.id, record.amount, balance, sandbox=True)
+    await enqueue(
+        db, shop.trial_owner_id, outcome.value, event.tx.hex(), "in:" + event.tx.hex()
+    )
     return outcome
 
 
