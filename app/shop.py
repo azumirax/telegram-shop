@@ -4,20 +4,31 @@ import re
 from dataclasses import dataclass, replace
 
 from sqlalchemy import RowMapping, text
-from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.access import AccessPolicy, Permission, Role
 from app.appearance import MESSAGE_LABELS, Appearance, Button
 
 DEFAULT_NAME = "هما"
 _GRANT_LABELS = {
+    Permission.REVIEW_RECEIPT: "بررسی رسید",
+    Permission.MANUAL_CREDIT: "شارژ دستی",
     Permission.MANAGE_APPEARANCE: "مدیریت ظاهر و منوها",
     Permission.VIEW_SETTINGS: "مشاهده تنظیمات",
     Permission.EDIT_SETTINGS: "ویرایش تنظیمات",
+    Permission.REVIEW_IDENTITY: "بررسی احراز کامل",
     Permission.VIEW_HISTORY: "مشاهده تاریخچه",
 }
 _COLORS = {"primary": "آبی", "success": "سبز", "danger": "قرمز", "default": "پیش‌فرض"}
 _GROUPS = {
+    "labels": "عنوان پیام‌ها",
+    "finance": "امور مالی",
+    "menus": "گروه‌های ظاهر",
+    "editor_tools": "ابزار ویرایش",
+    "settings": "تنظیمات",
+    "kyc": "احراز کامل",
+    "identity": "عضویت و حساب",
+    "payments": "افزایش موجودی",
     "main": "مشتری",
     "admin": "پنل",
     "editor": "ویرایش",
@@ -44,6 +55,8 @@ class Snapshot:
 
 def _clean(value: str, low: int, high: int) -> str:
     value = value.strip()
+    if low == 0 and not value:
+        return ""
     if (
         not low <= len(value) <= high
         or _INVALID.search(value)
@@ -69,6 +82,8 @@ def _appearance_diff(left: Appearance, right: Appearance) -> tuple[str, str]:
             msg = a.messages[k]
             kind = "ساده" if msg.html == msg.plain else "قالب‌دار"
             lines.append(f"{MESSAGE_LABELS[k]} ({kind}) · {msg.plain}")
+            if msg.custom_plain:
+                lines.append(msg.html)
         return "\n".join(lines)
 
     return describe(left), describe(right)
@@ -89,9 +104,12 @@ class Shop:
         manager_id: int | None,
         owner_name: str,
         manager_name: str,
+        *,
+        trial_owner_id: int = 0,
     ):
         self.engine = engine
         self._base = AccessPolicy(owner_id, manager_id)
+        self.trial_owner_id = trial_owner_id if trial_owner_id == owner_id else 0
         self._owner_name = _clean(owner_name, 1, 64)
         self._manager_name = _clean(manager_name, 1, 64)
 
@@ -110,6 +128,10 @@ class Shop:
             self._owner_name,
             self._manager_name,
         )
+
+    async def lock_policy(self, db: AsyncConnection) -> AccessPolicy:
+        row = (await db.execute(text(_READ + " FOR SHARE"))).mappings().one()
+        return self._snapshot(row).policy
 
     async def snapshot(self) -> Snapshot:
         async with self.engine.connect() as db:
@@ -151,8 +173,11 @@ class Shop:
             old.policy.require(actor_id, action)
             if old.revision != revision:
                 raise ConflictError
-            reason = _clean(reason, 1, 160)
             state, kind, before, after = _apply(old, action, value)
+            sensitive = action == Permission.MANAGE_ACCESS or pledge_changed(
+                old.appearance, state.appearance
+            )
+            reason = _clean(reason, int(sensitive), 160)
             role = old.policy.role_for(actor_id)
             await db.execute(
                 text("""
@@ -243,6 +268,10 @@ class Shop:
                 )
             ).mappings()
             return {"total": total, "items": [dict(r) for r in rows]}
+
+
+def pledge_changed(before: Appearance, after: Appearance) -> bool:
+    return before.messages["kyc_pledge_text"] != after.messages["kyc_pledge_text"]
 
 
 def _apply(

@@ -8,27 +8,37 @@ from contextlib import suppress
 from aiogram import Bot, Dispatcher
 from aiogram.exceptions import TelegramAPIError
 from aiogram.types import CallbackQuery, Message, Update
-from pydantic import ValidationError
+from pydantic import SecretStr, ValidationError
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.appearance import CUSTOMER, Appearance
-from app.bot.dialog import Dialog, can_edit, can_open_web, labels, staff
-from app.bot.telegram import display, remove
+from app.appearance import CUSTOMER, Appearance, system
+from app.bot import finance
+from app.bot.customer import CustomerFlow, is_form, step
+from app.bot.dialog import CUSTOMER_PAGES, Dialog, can_edit, can_open_web, labels, staff
+from app.bot.telegram import display, remove, same_channel_buttons
 from app.bot.views import render, unavailable
-from app.shop import ConflictError, Shop, Snapshot
+from app.cards import EMPTY, Card
+from app.channels import serve_checks
+from app.gateway import BezanCard
+from app.identity import Identity
+from app.phone import PhoneVerification
+from app.shop import ConflictError, Shop, Snapshot, pledge_changed
 
 logger = logging.getLogger(__name__)
-STALE = "این دکمه قدیمیه. از منوی تازه استفاده کن."
-UNAVAILABLE = "اتصال برقرار نشد. کمی بعد دوباره /start رو بفرست."
+_NO_KEY = SecretStr("")
 INVALID = {
-    "title": "یک عنوان کوتاه و غیرتکراری بفرست.",
-    "icon": "فقط یک ایموجی معمولی یا پرمیوم بفرست.",
-    "icon_preview": "فقط یک ایموجی بفرست.",
-    "fallback": "یک ایموجی معمولی بفرست.",
-    "message": "متن یا قالب معتبر نیست. فقط از {first_name} و {shop_name} استفاده کن.",
-    "preview": "دلیل تغییر رو بین ۱ تا ۱۶۰ نویسه بنویس.",
+    key: "invalid_" + key
+    for key in (
+        "title",
+        "icon",
+        "icon_preview",
+        "fallback",
+        "message",
+        "plain",
+        "preview",
+    )
 }
 
 
@@ -51,6 +61,7 @@ def _navigate(d: Dialog, msg: Message, snap: Snapshot, actor: int) -> bool:
     d.active = 0
     if page == "appearance" and editor:
         d.start("manage")
+        d.goto("settings")
         d.goto("appearance")
     else:
         d.start("denied" if page == "appearance" else page)
@@ -62,33 +73,66 @@ def _message(d: Dialog, msg: Message, snap: Snapshot) -> bool:
     text = (msg.text or "").strip()
     if text in d.previous_labels:
         d.start()
-        d.hint = STALE
+        d.hint = "stale"
     elif text in {"/back", "/cancel"} and d.page != "uncertain":
         d.act(text[1:], snap.appearance)
-    elif d.page in {"title", "icon", "icon_preview", "fallback", "message", "preview"}:
+    elif (
+        d.page == "preview" and d.draft and not pledge_changed(snap.appearance, d.draft)
+    ):
+        d.hint = "choose_menu"
+    elif d.page in {
+        "title",
+        "icon",
+        "icon_preview",
+        "fallback",
+        "message",
+        "plain",
+        "preview",
+    }:
         d.input(msg)
         return bool(text)
     elif d.page != "uncertain":
         d.start()
-        d.hint = "برای ادامه از دکمه‌های پایین استفاده کن."
+        d.hint = "choose_menu"
     return False
 
 
 def _revoked(d: Dialog, snap: Snapshot, actor: int) -> bool:
     return (
         (d.editing and not can_edit(snap, actor))
-        or (d.page == "manage" and not staff(snap, actor))
+        or (d.page in {"manage", "settings"} and not staff(snap, actor))
         or (d.page == "panel" and not can_open_web(snap, actor))
     )
 
 
 async def _answer(bot: Bot, cb: CallbackQuery, text: str = "") -> None:
-    with suppress(TelegramAPIError, TimeoutError):
-        await bot.answer_callback_query(cb.id, text=text or None)
+    # Older editable notices could be longer than Telegram's toast limit.
+    with suppress(TelegramAPIError, OSError):
+        await bot.answer_callback_query(cb.id, text=text[:200] or None)
 
 
 class Worker:
-    def __init__(self, shop: Shop, cache: Redis, panel_url: str) -> None:
+    def __init__(
+        self,
+        shop: Shop,
+        cache: Redis,
+        panel_url: str,
+        *,
+        phone: PhoneVerification | None = None,
+        card: Card | None = None,
+        identity: Identity | None = None,
+        data_key: SecretStr = _NO_KEY,
+        gateway: BezanCard | None = None,
+    ) -> None:
+        self.customer = CustomerFlow(
+            shop,
+            phone,
+            card or EMPTY,
+            identity,
+            data_key,
+            gateway,
+        )
+        self._last_appearance: Appearance | None = None
         self.shop = shop
         self.cache = cache
         self.panel_url = panel_url
@@ -128,10 +172,14 @@ class Worker:
             except (SQLAlchemyError, RedisError):
                 logger.warning("Bot store unavailable")
                 if isinstance(event, CallbackQuery):
-                    await _answer(bot, event, UNAVAILABLE)
+                    await _answer(
+                        bot, event, system(self._last_appearance, "unavailable")
+                    )
                 else:
                     with suppress(TelegramAPIError, TimeoutError):
-                        await bot.send_message(actor, UNAVAILABLE)
+                        await bot.send_message(
+                            actor, system(self._last_appearance, "unavailable")
+                        )
             except (TelegramAPIError, OSError):
                 # A network failure does not establish non-delivery. Never resend.
                 logger.warning("Telegram request failed; delivery may be unknown")
@@ -160,10 +208,10 @@ class Worker:
                 d.start("denied")
             else:
                 d.start("appearance")
-                d.hint = "تنظیمات تغییر کرده. تغییرت ذخیره نشد. نسخه تازه رو ببین."
+                d.hint = "edit_conflict"
         except ValueError:
-            d.page = "confirm"
-            d.hint = "تغییر تازه‌ای ثبت نشد. پیش‌نویس و دلیل رو بررسی کن."
+            d.page = "confirm" if d.reason else "preview"
+            d.hint = "edit_failed"
         except (SQLAlchemyError, OSError, TimeoutError):
             logger.warning("Appearance commit result pending")
         else:
@@ -183,7 +231,7 @@ class Worker:
         except (SQLAlchemyError, OSError):
             # Only a public read can be retried. No cached privilege authorizes a write.
             if isinstance(event, CallbackQuery):
-                await _answer(bot, event, UNAVAILABLE)
+                await _answer(bot, event, system(self._last_appearance, "unavailable"))
             else:
                 selection = d.previous_labels.get(event.text or "", "")
                 if selection in CUSTOMER:
@@ -191,12 +239,19 @@ class Worker:
                     d.start("unavailable")
                     d.recovery = selection
                     d.nonce = secrets.token_urlsafe(9)
-                    d.active = await display(bot, actor, unavailable(), d)
+                    d.active = await display(
+                        bot, actor, unavailable(self._last_appearance), d
+                    )
                     await self._remember(key, d)
                     await remove(bot, actor, old_menu, inline_menu=True)
                 else:
-                    await bot.send_message(actor, UNAVAILABLE)
+                    if d.page in {"kyc", "contact", "otp", "finance"}:
+                        await remove(bot, actor, event.message_id)
+                    await bot.send_message(
+                        actor, system(self._last_appearance, "unavailable")
+                    )
             return
+        self._last_appearance = snap.appearance
         previous = d.model_copy(deep=True)
         stale = d.revision >= 0 and d.revision != snap.revision
         temporary = False
@@ -208,18 +263,23 @@ class Worker:
             d.previous_input = event.message_id
             await self._show(bot, actor, name, key, d, previous, snap)
             return
-        if _revoked(d, snap, actor):
+        if cb and (cb.data or "").startswith("rc:"):
+            if not await finance.from_photo(self.shop, d, actor, cb):
+                await _answer(bot, cb, system(snap.appearance, "admin_denied"))
+                return
+            action = "photo"
+        elif _revoked(d, snap, actor):
             d.start("denied")
         elif d.page == "uncertain" and stale:
             if d.draft == snap.appearance:
                 d.saved()
-                d.hint = "نتیجه بررسی شد. این تغییر در تنظیمات فعلی ثبت شده."
+                d.hint = "edit_found"
             else:
                 d.start("appearance")
-                d.hint = "نسخه تازه‌ای ثبت شده. برای بررسی نتیجه، تاریخچه رو ببین."
+                d.hint = "edit_history"
         elif stale and (cb or d.editing):
             d.start("appearance" if d.editing else "home")
-            d.hint = STALE
+            d.hint = "stale"
         elif cb:
             nonce, _, candidate = (cb.data or "").partition(":")
             if (
@@ -227,43 +287,91 @@ class Worker:
                 and d.active
                 and cb.message.message_id == d.active
                 and nonce == d.nonce
-                and render(d, snap, actor, name, self.panel_url).accepts(candidate)
+                and (
+                    candidate in d.issued
+                    if d.page in CUSTOMER_PAGES or d.page == "finance"
+                    else render(d, snap, actor, name, self.panel_url).accepts(candidate)
+                )
             ):
                 action = candidate
             else:
-                await _answer(bot, cb, STALE)
+                await _answer(bot, cb, system(snap.appearance, "stale"))
                 if d.nonce and d.page != "uncertain":
                     return
-                d.hint = STALE
+                d.hint = "stale"
                 cb = None
-        if cb:
-            await _answer(bot, cb, "در حال ذخیره تغییرات…" if action == "save" else "")
+        if cb and action in {"sample", "check"}:
+            # A committed change would already have advanced the snapshot above.
+            notice = "sample_button" if action == "sample" else "edit_wait"
+            await _answer(bot, cb, system(snap.appearance, notice))
+            return
+        recheck = cb if action == "check_join" else None
+        if cb and not recheck:
+            await _answer(
+                bot, cb, system(snap.appearance, "saving") if action == "save" else ""
+            )
+        incoming: Message | None = None
         try:
             if action == "save":
                 snap = await self._commit(key, d, actor, snap)
-            elif action == "check":
-                d.hint = "هنوز تغییری در تنظیمات ثبت نشده. کمی بعد دوباره بررسی کن."
             elif action:
-                d.act(action, snap.appearance)
+                if action in {"receipt_queue", "manual_credit"}:
+                    d.start("finance")
+                elif d.page == "finance":
+                    if action in {"back", "cancel", "manage"}:
+                        d.start("manage")
+                elif d.page in CUSTOMER_PAGES:
+                    step(d, action, snap.appearance)
+                else:
+                    d.act(action, snap.appearance)
             elif (
                 isinstance(event, Message)
                 and not _revoked(previous, snap, actor)
                 and not (stale and previous.editing)
             ):
-                temporary = _message(d, event, snap)
+                text = (event.text or "").strip()
+                cancel = snap.appearance.buttons["cancel"]
+                if d.page == "finance":
+                    if text in {"/back", "/cancel"}:
+                        d.start("manage")
+                    else:
+                        incoming = event
+                        temporary = bool(d.finance_step and text)
+                elif (
+                    event.photo
+                    and d.page in CUSTOMER_PAGES
+                    and d.page not in {"kyc", "payment", "join", "otp", "contact"}
+                ):
+                    d.start("account")
+                    d.goto("history")
+                    d.hint = "pay_choose"
+                elif d.page in CUSTOMER_PAGES and (
+                    text in {"/cancel", "/back"}
+                    or (d.page == "contact" and text in {cancel.label, cancel.title})
+                ):
+                    action = "back" if d.page == "kyc" and text == "/back" else "cancel"
+                    step(d, action, snap.appearance)
+                elif is_form(d):
+                    d.hint = ""
+                    incoming = event
+                    temporary = d.page in {"contact", "otp", "amount", "kyc"}
+                else:
+                    temporary = _message(d, event, snap)
             if d.draft:
                 Appearance.model_validate(d.draft.model_dump())
         except ValueError:
             d = previous
             temporary = False
-            d.hint = INVALID.get(
-                d.page, "این تغییر معتبر نیست. نام، گروه و جایگاه دکمه رو بررسی کن."
-            )
+            d.hint = INVALID.get(d.page, "invalid_change")
         if isinstance(event, Message):
             d.previous_input = event.message_id
-        await self._show(bot, actor, name, key, d, previous, snap)
-        if temporary and isinstance(event, Message):
-            await remove(bot, actor, event.message_id)
+        try:
+            await self._show(
+                bot, actor, name, key, d, previous, snap, action, incoming, recheck
+            )
+        finally:
+            if temporary and isinstance(event, Message):
+                await remove(bot, actor, event.message_id)
 
     async def _show(
         self,
@@ -274,35 +382,100 @@ class Worker:
         d: Dialog,
         previous: Dialog,
         snap: Snapshot,
+        action: str = "",
+        incoming: Message | None = None,
+        recheck: CallbackQuery | None = None,
     ) -> None:
         d.nonce = secrets.token_urlsafe(9)
         d.revision = snap.revision
         manager = staff(snap, actor)
         editor = can_edit(snap, actor)
         d.previous_labels = labels(snap.appearance, manager, editor=editor)
-        view = render(d, snap, actor, name, self.panel_url)
-        home = d.page == "home"
         if (
-            home
-            or not d.anchor
-            or previous.revision != d.revision
-            or previous.previous_labels != d.previous_labels
+            previous.challenge
+            and previous.page == "otp"
+            and d.page != "otp"
+            and self.customer.phone
         ):
-            intro = (
-                view if home else render(Dialog(), snap, actor, name, self.panel_url)
+            await self.customer.phone.cancel(actor, previous.challenge)
+            d.challenge = 0
+        view = None
+        if d.page == "finance":
+            view = await finance.render(
+                self.shop, bot, actor, d, snap, action, incoming, self.customer.data_key
             )
-            d.anchor = await display(
+        elif d.page in CUSTOMER_PAGES or not manager:
+            try:
+                # Leave time for Telegram to receive the one callback answer.
+                async with asyncio.timeout(8 if recheck else None):
+                    view = await self.customer.render(
+                        bot, actor, name, d, snap, action, incoming
+                    )
+            except TimeoutError:
+                if not recheck:
+                    raise
+                await _answer(bot, recheck, system(snap.appearance, "acct_join_retry"))
+                return
+        if recheck:
+            if d.page == "join" and view:
+                notice = "acct_join_retry" if d.join_unavailable else "acct_not_joined"
+                await _answer(bot, recheck, system(snap.appearance, notice))
+                if d.join_unavailable or (
+                    not previous.join_unavailable
+                    and same_channel_buttons(recheck, view)
+                ):
+                    # Preserve the issued nonce and the original recovery destination.
+                    return
+            else:
+                await _answer(bot, recheck)
+        if view is None:
+            view = render(d, snap, actor, name, self.panel_url)
+        elif d.hint:
+            view.notice(d.hint, snap.appearance, d.hint_fields)
+        d.issued = [item.action for row in view.keys for item in row if not item.url]
+        home = d.page == "home"
+        d.keyboard_shown = not (view.hide_keyboard or view.contact)
+        if not d.keyboard_shown:
+            d.anchor = 0
+            d.active = await display(
+                bot, actor, view, d, anchor=snap.appearance if view.contact else None
+            )
+        elif not home and previous.page in {"contact", "join"}:
+            # Restore the main keyboard together with the next page, without another greeting.
+            d.anchor = 0
+            d.active = await display(
                 bot,
                 actor,
-                intro,
+                view,
                 d,
                 anchor=snap.appearance,
                 manager=manager,
                 editor=editor,
             )
-            d.active = 0
-        if not home:
-            d.active = await display(bot, actor, view, d)
+        else:
+            if (
+                home
+                or not (d.anchor or previous.keyboard_shown)
+                or previous.revision != d.revision
+                or previous.previous_labels != d.previous_labels
+            ):
+                intro = (
+                    view
+                    if home
+                    else render(Dialog(), snap, actor, name, self.panel_url)
+                )
+                d.anchor = await display(
+                    bot,
+                    actor,
+                    intro,
+                    d,
+                    anchor=snap.appearance,
+                    manager=manager,
+                    editor=editor,
+                )
+                d.active = 0
+            if not home:
+                d.active = await display(bot, actor, view, d)
         # Publish the new message IDs before retiring only our old menu messages.
         # A failed delivery leaves the previous page usable and a save consumed.
         await self._remember(key, d)
@@ -313,18 +486,44 @@ class Worker:
                 )
 
 
-async def run(shop: Shop, cache: Redis, token: str, panel_url: str) -> None:
-    worker = Worker(shop, cache, panel_url)
+async def run(
+    shop: Shop,
+    cache: Redis,
+    token: str,
+    panel_url: str,
+    *,
+    phone: PhoneVerification | None,
+    identity: Identity | None = None,
+    data_key: SecretStr = _NO_KEY,
+    gateway: BezanCard | None = None,
+) -> None:
+    from app.notifications import deliver
+
+    worker = Worker(
+        shop,
+        cache,
+        panel_url,
+        phone=phone,
+        identity=identity,
+        data_key=data_key,
+        gateway=gateway,
+    )
     dp = Dispatcher(disable_fsm=True)
     dp.message.register(worker.handle)
     dp.callback_query.register(worker.handle)
     # aiogram's default poller logs raw Telegram identifiers on startup/errors.
     for name in ("aiogram.dispatcher", "aiogram.event"):
         logging.getLogger(name).disabled = True
-    async with Bot(token) as bot:
-        await dp.start_polling(
-            bot,
-            allowed_updates=["message", "callback_query"],
-            tasks_concurrency_limit=32,
-            close_bot_session=False,
-        )
+    async with Bot(token) as bot, asyncio.TaskGroup() as group:
+        channel_checks = group.create_task(serve_checks(cache, bot))
+        notifications = group.create_task(deliver(shop, bot, data_key))
+        try:
+            await dp.start_polling(
+                bot,
+                allowed_updates=["message", "callback_query"],
+                tasks_concurrency_limit=32,
+                close_bot_session=False,
+            )
+        finally:
+            channel_checks.cancel()
+            notifications.cancel()

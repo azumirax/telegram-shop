@@ -1,4 +1,8 @@
 import { describe, expect, it } from 'vitest'
+import { cardDigits, cardError } from '../src/card'
+import { validCaseQuery, validDecisionReason } from '../src/identity'
+import { gatewayStatus, kycIssue, amount, rial, validTransfer, validQuery, validUser, latin, operationError } from '../src/business'
+import { credentialError, gatewayEndpoints, resultLabel } from '../src/providers'
 import { ApiError, errorMessage } from '../src/api'
 import { availableSections, botLink, lengthOf, menuRows, sampleMessage, time,
   toggleGrant, validName, validReason } from '../src/model'
@@ -52,5 +56,135 @@ describe('Persian display and validation', () => {
   })
   it('uses Tehran local time', () => {
     expect(time(new Date('2026-12-24T06:58:00Z'))).toBe('۱۰:۲۸')
+  })
+})
+
+describe('financial inputs', () => {
+  it('accepts only positive whole toman with valid thousands grouping', () => {
+    expect(amount(' ۲۵۰٬۰۰۰ ')).toBe(250000)
+    expect(amount('١٥٠,٠٠٠')).toBe(150000)
+    expect(amount('')).toBeNull()
+    for (const v of ['۰', '+1', '-1', '1e5', '12.3', '10,00', '۱,۰۰۰۰', '1000000000000001'])
+      expect(amount(v)).toBeNaN()
+  })
+  it('normalizes bank references without numeric conversion or trimming leading zeros', () => {
+    expect(latin(' ۰۰اب۱۲ ')).toBe('00اب12')
+    expect(latin(' ۰١2۳ab ')).toBe('0123ab')
+    expect(validTransfer('۰١2۳ab')).toBe(true)
+    for (const v of ['۱۲', '۱۲abc!', '۰۰ ۱۲۴۵', 'a'.repeat(97)]) expect(validTransfer(v)).toBe(false)
+  })
+  it('restricts searches to precise Telegram IDs and deposit UUIDs', () => {
+    expect(validUser('۱۲۳')).toBe(true)
+    expect(validUser(String(2 ** 52))).toBe(false)
+    expect(validQuery('10000000-1000-4000-8000-100000000000')).toBe(true)
+    expect(validQuery('1&state=unknown')).toBe(false)
+  })
+  it('does not invite a second credit on timeout or a lost response', () => {
+    for (const failure of [new TypeError(), new ApiError(503), new ApiError(408)])
+      expect(operationError(failure)).toContain('نتیجه مشخص نیست')
+    expect(operationError(new ApiError(422, 0, 'limit_exceeded', 250000))).toContain('۲۵۰٬۰۰۰')
+  })
+})
+
+describe('identity verification', () => {
+  it('grants reviewers only the case queue, withholding owner reports and settings', () => {
+    const reviewer = owner()
+    reviewer.role = 'manager'
+    reviewer.permissions = ['identity.review']
+    expect(availableSections(reviewer)).toEqual(['identity'])
+    expect(toggleGrant(['identity.review'], 'identity.review')).toEqual([])
+    reviewer.permissions = ['settings.view']
+    expect(availableSections(reviewer)).not.toContain('identity')
+  })
+  it('accepts a user ID or case key, without collecting phone numbers or links as reasons', () => {
+    expect(validCaseQuery('K-۱۲۳')).toBe(true)
+    expect(validCaseQuery('۱۲۳')).toBe(true)
+    expect(validCaseQuery('K--12')).toBe(false)
+    expect(validDecisionReason('عکس واضح نیست')).toBe(true)
+    expect(validDecisionReason('۱.۲.۳.۴.۵')).toBe(false)
+    expect(validDecisionReason('۱۱۱۱ ۲۲۲۲ ۳۳۳۳ ۴۴۴۴')).toBe(false)
+    expect(validDecisionReason('https://example.test/')).toBe(false)
+  })
+  it('accepts only distinct single-line checks and bounded retention periods', () => {
+    const policy = { checks: ['الف', 'ب'], draft_hours: 1, approved_hours: 168, pending_days: 1, correction_days: 30, rejected_days: 7 }
+    expect(kycIssue(policy)).toBe('')
+    for (const checks of [[], ['الف', 'الف'], [' الف'], ['الف\nب'], ['الف '], ['آ'.repeat(161)], Array.from({length: 9}, (_, i) => String(i))])
+      expect(kycIssue({ ...policy, checks })).not.toBe('')
+    for (const change of [{draft_hours: 0}, {approved_hours: 169}, {pending_days: 0}, {rejected_days: 31}, {correction_days: 2.5}])
+      expect(kycIssue({ ...policy, ...change })).not.toBe('')
+  })
+})
+
+describe('service controls', () => {
+  it('builds only fixed addresses on the panel origin without reading the API callback strings', () => {
+    const origin = 'https://panel.example.invalid'
+    expect(gatewayEndpoints(origin).map(item => item.url)).toEqual([
+      origin + '/payments/bezanbecard/return', origin + '/payments/bezanbecard/webhook',
+    ])
+  })
+  it('accepts only distinct sandbox credentials and preserves empty fields', () => {
+    for (const field of ['api_key', 'return_secret', 'webhook_secret'] as const) {
+      expect(credentialError('gateway', field, '')).toBe('')
+      for (const value of ['sk_live_invalid', 'rk_live_example', 'rk_test_', 'pk_test_example', 'rk_test_ bad', 'rk_test_x\n', 'rk_test_' + 'x'.repeat(1017), 'sk_test_', 'rds_', 'whsec_', 'sk_test_ a'])
+        expect(credentialError('gateway', field, value)).not.toBe('')
+    }
+    expect(credentialError('gateway', 'api_key', 'sk_test_demo')).toBe('')
+    expect(credentialError('gateway', 'api_key', 'rk_test_demo')).toBe('')
+    expect(credentialError('gateway', 'api_key', 'rk_test_demo', 'production')).toBeTruthy()
+    expect(credentialError('gateway', 'webhook_secret', 'rk_test_demo')).toBeTruthy()
+    expect(credentialError('gateway', 'return_secret', 'rk_test_demo')).toBeTruthy()
+    expect(credentialError('gateway', 'return_secret', 'rds_demo')).toBe('')
+    expect(credentialError('gateway', 'webhook_secret', 'whsec_demo')).toBe('')
+    expect(credentialError('gateway', 'return_secret', 'whsec_demo')).not.toBe('')
+    expect(credentialError('gateway', 'webhook_secret', 'sk_test_demo')).not.toBe('')
+    expect(credentialError('sms', 'api_key', 'SAMPLE')).toBe('')
+  })
+  it('distinguishes gateway outcomes, exact rial and settlement in the sandbox', () => {
+    const row = { state: 'unknown' as const, gateway_status: 'succeeded', issue: false, sandbox: true }
+    expect(gatewayStatus(row).label).toBe('نیاز به بررسی')
+    expect(gatewayStatus({ ...row, state: 'settled' }).hint).toContain('آزمایشی')
+    expect(gatewayStatus({ ...row, state: 'settled', issue: true }).label).toBe('نیاز به بررسی')
+    expect(gatewayStatus({ ...row, gateway_status: 'private-data' }).label).toBe('در حال بررسی')
+    for (const [gateway_status, label] of Object.entries({
+      partially_paid: 'پرداخت ناقص', requires_review: 'نیاز به بررسی', overpaid: 'اضافه‌واریز', late: 'واریز دیرهنگام',
+      duplicate_transfer: 'انتقال تکراری', mismatch: 'مغایرت', canceled: 'لغو شده', processing: 'در حال بررسی',
+      requires_payment: 'در انتظار پرداخت', expired: 'منقضی شده',
+    })) expect(gatewayStatus({ ...row, gateway_status }).label).toBe(label)
+    expect(rial(2000013)).toBe('۲٬۰۰۰٬۰۱۳ ریال')
+    expect(rial(0)).toBe('۰ ریال')
+    expect(rial(null)).toBe('نامعلوم')
+  })
+  it('keeps unknown results private and distinguishes SMS acceptance from verification', () => {
+    expect(resultLabel('private-data')).not.toContain('private-data')
+    expect(resultLabel('sent')).toContain('پذیرفته شد')
+    expect(resultLabel('sent')).not.toContain('تایید')
+  })
+  it('receipt and credit permission grants are independent', () => {
+    const state = owner()
+    state.role = 'manager'
+    state.permissions = ['wallet.credit']
+    expect(availableSections(state)).toEqual(['credit'])
+    state.permissions = ['receipt.review']
+    expect(availableSections(state)).toEqual(['finance'])
+    expect(toggleGrant(['receipt.review', 'wallet.credit'], 'receipt.review')).toEqual(['wallet.credit'])
+  })
+})
+
+describe('protected settings', () => {
+  it('normalizes Persian and Arabic card digits but rejects partial changes, unsafe holders and private reasons', () => {
+    const pan = cardDigits('۴۲۴۲-۴۲۴۲ ٤٢٤٢ ٤٢٤٢')
+    const holder = 'دارنده نمونه'
+    expect(cardError('', '', 'ویرایش بازه')).toBe('')
+    expect(cardError(pan, holder, 'ویرایش مقصد')).toBe('')
+    for (const [number, person] of [['', holder], [pan, ''], [pan, '۱۱'], [pan, '!!'], [pan, '<نام>'], ['0'.repeat(16), holder]]) {
+      expect(cardError(number, person, 'ویرایش مقصد')).toBeTruthy()
+    }
+    for (const reason of [holder, 'کارت ۴۲۴۲-۴۲۴۲-۴۲۴۲', pan]) expect(cardError(pan, holder, reason)).toBeTruthy()
+  })
+  it('rejects a key from the wrong payment environment even before saving', () => {
+    expect(credentialError('gateway', 'api_key', 'sk_test_example', 'production')).toBeTruthy()
+    expect(credentialError('gateway', 'api_key', 'sk_example', 'sandbox')).toBeTruthy()
+    expect(credentialError('gateway', 'api_key', 'sk_example', 'production')).toBe('')
+    expect(credentialError('gateway', 'api_key', 'sk_bad example', 'production')).toBeTruthy()
   })
 })

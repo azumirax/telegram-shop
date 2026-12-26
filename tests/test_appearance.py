@@ -97,6 +97,9 @@ def test_stored_defaults_refresh_once_without_overwriting_custom_menu() -> None:
     data["messages"]["orders"] = {"html": "<b>سفارش</b>", "plain": "سفارش"}
     assert migration.refresh(data)[0]
     expected = Appearance()
+    # 0003 باید همان متن نسخه دوم را بنویسد، حتی با تغییر پیش‌فرض نسخه جاری.
+    for k, (_, new) in migration._MESSAGES.items():
+        expected.messages[k] = Message(html=new, plain=new)
     expected.buttons["topup"].color = "danger"
     expected.messages["orders"] = Message(html="<b>سفارش</b>", plain="سفارش")
     assert Appearance.model_validate(data) == expected
@@ -104,7 +107,73 @@ def test_stored_defaults_refresh_once_without_overwriting_custom_menu() -> None:
     assert migration.refresh({}) == ("", "")
 
 
+def test_legacy_and_partial_catalogs_gain_only_missing_new_buttons() -> None:
+    old = Appearance().model_dump()
+    buttons = old["buttons"]
+    buttons["guide"]["title"] = "راهنمای من"
+    old["messages"]["account"] = {"html": "حساب من", "plain": "حساب من"}
+    for key in list(buttons):
+        if buttons[key]["group"] in ("payments", "identity"):
+            del buttons[key]
+    restored = Appearance.model_validate(old)
+    assert restored.buttons["guide"].title == "راهنمای من"
+    assert restored.messages["account"].plain == "حساب من"
+    assert restored.buttons["verify_phone"].label == "📱 تایید شماره"
+    assert restored.buttons["cancel_invoice"].color == "danger"
+    restored.buttons["card"].title = "روش کارت"
+    partial = restored.model_dump()
+    del partial["buttons"]["retry"]
+    assert Appearance.model_validate(partial) == restored
+    assert Appearance().buttons["card"].title == "کارت به کارت"
+    assert "retry" not in buttons
+    del buttons["guide"]
+    with pytest.raises(ValueError):
+        Appearance.model_validate(old)
+
+
+def test_new_buttons_stay_out_of_role_keyboards() -> None:
+    app = Appearance()
+    app.buttons["get_card"].group = "main"
+    with pytest.raises(ValueError):
+        Appearance.model_validate(app.model_dump())
+    assert "از کیبورد پایین «افزایش موجودی»" in app.messages["guide"].plain
+
+
 def test_display_defaults_have_no_vowel_marks() -> None:
     import re
 
     assert not re.search(r"[\u064b-\u065f\u0670]", Appearance().model_dump_json())
+
+
+def test_saved_appearance_gains_identity_templates_and_protected_actions() -> None:
+    from app.appearance import KYC_MESSAGES, MESSAGES
+
+    old = Appearance().model_dump()
+    for key in KYC_MESSAGES:
+        old["messages"].pop(key)
+    for key in tuple(old["buttons"]):
+        if key.startswith("kyc_"):
+            del old["buttons"][key]
+    old["messages"]["account"] = {"plain": "حساب من", "html": "حساب من"}
+    restored = Appearance.model_validate(old)
+    assert restored.messages["account"].plain == "حساب من"
+    assert restored.messages["kyc_pledge_text"] == MESSAGES["kyc_pledge_text"]
+    assert restored.buttons["kyc_discard"].color == "danger"
+    restored.messages["kyc_pledge_text"] = Message(
+        plain="متن تازه", html="<b>متن تازه</b>"
+    )
+    assert Appearance.model_validate_json(restored.model_dump_json()) == restored
+    restored.buttons["kyc_submit"].group = "main"
+    with pytest.raises(ValueError):
+        Appearance.model_validate(restored.model_dump())
+
+
+def test_kyc_variables_cannot_leak_into_other_templates_or_be_lost() -> None:
+    app = Appearance()
+    app.messages["welcome"] = Message(html="{reason}", plain="{reason}")
+    with pytest.raises(ValueError):
+        Appearance.model_validate(app.model_dump())
+    app = Appearance()
+    app.messages["kyc_pending"] = Message(html="در صف بررسی", plain="در صف بررسی")
+    with pytest.raises(ValueError):
+        Appearance.model_validate(app.model_dump())

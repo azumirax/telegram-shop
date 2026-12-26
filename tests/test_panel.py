@@ -85,7 +85,7 @@ def test_settings_failure_responses(
     invalid: list[dict[str, object]] = [
         {"actor_id": 101},
         {"revision": True},
-        {"reason": ""},
+        {"reason": "a" * 161},
     ]
     for tamper in invalid:
         assert browser.post("/api/settings", json={**body, **tamper}).status_code == 422

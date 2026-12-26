@@ -27,11 +27,12 @@ class Change(Body):
 
 
 class NameChange(Change):
+    reason: str = Field(default="", max_length=160)
     shop_name: str = Field(min_length=2, max_length=40)
 
 
 class GrantsChange(Change):
-    grants: list[Permission] = Field(max_length=4)
+    grants: list[Permission] = Field(max_length=7)
 
 
 def _auth(request: Request) -> Auth:

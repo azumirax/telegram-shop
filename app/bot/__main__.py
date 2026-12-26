@@ -2,10 +2,17 @@ import asyncio
 import logging
 from urllib.parse import urlsplit
 
+import httpx
 from redis.asyncio import Redis
 
+from app.bezanbecard import Contract
 from app.bot import run
+from app.cards import Card, import_legacy
 from app.config import Settings
+from app.gateway import BezanCard
+from app.identity import Identity
+from app.phone import PhoneVerification
+from app.providers import PanelSms
 
 
 async def main() -> None:
@@ -16,15 +23,63 @@ async def main() -> None:
         token = settings.bot_token.get_secret_value()
         if not token or not shop:
             raise RuntimeError("Missing bot configuration")
+        await import_legacy(
+            shop,
+            settings.owner_id,
+            settings.data_key,
+            Card(settings.card_number, settings.card_holder, settings.phone_secret),
+        )
         origin = settings.panel_origin
         panel_url = origin + "/admin/" if urlsplit(origin).scheme == "https" else ""
-        async with Redis(
-            host="redis",
-            password=settings.redis_password.get_secret_value(),
-            max_connections=5,
-            socket_timeout=settings.timeout,
-        ) as cache:
-            await run(shop, cache, token, panel_url)
+        async with (
+            Redis(
+                host="redis",
+                password=settings.redis_password.get_secret_value(),
+                max_connections=5,
+                socket_timeout=settings.timeout,
+            ) as cache,
+            httpx.AsyncClient(trust_env=False) as client,
+        ):
+            gateway = (
+                BezanCard(
+                    engine,
+                    settings.data_key,
+                    origin,
+                    Contract(client),
+                    owner_id=settings.owner_id,
+                    trial_owner_id=shop.trial_owner_id,
+                    production_allowed=settings.production_allowed,
+                )
+                if settings.data_key.get_secret_value()
+                else None
+            )
+            identity = None
+            if (
+                settings.data_key.get_secret_value()
+                and settings.phone_secret.get_secret_value()
+            ):
+                identity = Identity(settings.data_key, settings.phone_secret)
+            phone = None
+            if (
+                settings.phone_secret.get_secret_value()
+                and settings.data_key.get_secret_value()
+            ):
+                phone = PhoneVerification(
+                    engine,
+                    settings.phone_secret,
+                    PanelSms(engine, settings.data_key, client),
+                    settings.data_key,
+                )
+            await run(
+                shop,
+                cache,
+                token,
+                panel_url,
+                phone=phone,
+                gateway=gateway,
+                data_key=settings.data_key,
+                identity=identity,
+            )
     finally:
         await engine.dispose()
 

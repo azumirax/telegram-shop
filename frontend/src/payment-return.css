@@ -1,0 +1,8 @@
+.payment-return { max-width: 540px; margin: auto; padding: clamp(48px,17vh,150px) 16px; }
+.payment-return .panel { text-align: center; padding: 35px 22px; }
+.payment-return .icon { display: grid; place-items: center; width: 52px; height: 52px; margin: 0 auto 16px; border-radius: 16px; background: var(--color-pale); color: var(--color-brand); }
+.payment-return .icon.invalid { color: #a64020; background: #fff1e7; }
+.payment-return svg { width: 28px; height: 28px; }
+.payment-return h1 { font-size: 23px; margin: 0 0 13px; }
+.payment-return p { margin: 10px 0; }
+.payment-return b { color: var(--color-ink); }

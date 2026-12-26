@@ -84,9 +84,7 @@ async def concurrent_changes(settings: Settings, tag: str) -> Snapshot:
 
         appearance = current.appearance.model_copy(deep=True)
         appearance.buttons["guide"].title = f"راهنما {tag}"
-        return await shop.change_appearance(
-            202, current.revision, appearance, f"telegram-{tag}"
-        )
+        return await shop.change_appearance(202, current.revision, appearance, "")
     finally:
         await engine.dispose()
 
@@ -94,6 +92,8 @@ async def concurrent_changes(settings: Settings, tag: str) -> Snapshot:
 def exercise(settings: Settings, tag: str) -> None:
     owner, manager = Browser(), Browser()
     owner.call("session", expected=401)
+    owner.call("customers", expected=401)
+    owner.call("identity", expected=401)
     initial = owner.login("owner", "syntheticOwnerTest")
     assert initial["role"] == "owner" and initial["manager"]["grants"] == []
     limited = manager.login("manager", "syntheticManagerTest")
@@ -109,6 +109,47 @@ def exercise(settings: Settings, tag: str) -> None:
     owner.call("grants", update)
     assert sorted(manager.call("session")["permissions"]) == sorted(grants)
 
+    for path in (
+        "rules",
+        "customers",
+        "journal",
+        "reconciliation",
+        "deposits",
+        "rules/history",
+    ):
+        manager.call(path, expected=403)
+        assert owner.call(path)
+    for name in ("sms", "gateway"):
+        path = "providers/" + name
+        manager.call(path, expected=403)
+        provider = owner.call(path)
+        assert "api_key" not in provider and not provider["enabled"]
+        manager.call(
+            path + "/test", {"revision": 0, "confirmed": True, "reason": tag}, 403
+        )
+    path = "deposits/00000000-0000-0000-0000-000000000000/receipt"
+    manager.call(path, expected=403)
+    owner.call(path, expected=404)
+    manager.call("credit-info?user_id=101", expected=403)
+    manager.call("identity", expected=403)
+    assert not owner.call("identity")["items"]
+    sample = {"id": 1, "revision": 1, "kind": "card"}
+    owner.call("identity/media", {**sample, "kind": "pan"}, 422)
+    owner.csrf = manager.csrf
+    owner.call("identity/media", sample, 403)
+    owner.csrf = initial["csrf"]
+    rules = owner.call("rules")
+    assert rules["rules"]["phone_limit"] == 650_000
+    assert rules["rules"]["full_limit"] == 10_000_000
+    policy = {**rules, "confirmed": True, "reason": tag}
+    manager.call("rules", policy, 403)
+    owner.csrf = manager.csrf
+    owner.call("rules", policy, 403)
+    owner.csrf = initial["csrf"]
+    owner.call("rules", {**policy, "confirmed": False}, 422)
+    mixed = {**rules["rules"], "phone_limit": 200_000, "notify_reviewers": False}
+    owner.call("rules", {**policy, "rules": mixed, "reason": ""}, 422)
+    owner.call("customers?size=999", expected=422)
     edited = asyncio.run(concurrent_changes(settings, tag))
     state = manager.call("session")
     assert state["revision"] == edited.revision
@@ -116,7 +157,7 @@ def exercise(settings: Settings, tag: str) -> None:
     rename = {
         "revision": edited.revision,
         "shop_name": f"فروشگاه {tag}",
-        "reason": f"rename-{tag}",
+        "reason": "",
     }
     renamed = manager.call("settings", rename)
     manager.call("settings", rename, 409)
@@ -128,7 +169,7 @@ def exercise(settings: Settings, tag: str) -> None:
     assert event["actor"] == state["name"] and event["reason"] == rename["reason"]
     assert event["before"] == edited.shop_name and event["after"] == rename["shop_name"]
     assert manager.call(query.replace("web", "telegram"))["total"] == 0
-    assert manager.call(f"history?q=telegram-{tag}&source=telegram")["total"] == 1
+    assert manager.call(f"history?q={tag}&source=telegram")["total"] == 1
 
     revoked = owner.call(
         "grants", {"revision": renamed["revision"], "reason": tag, "grants": []}

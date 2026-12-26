@@ -12,6 +12,8 @@ x-app: &app
 x-staff: &staff
   <<: *runtime
   SHOP_OWNER_ID: ${SHOP_OWNER_ID:-0}
+  SHOP_TRIAL_OWNER_ID: ${SHOP_TRIAL_OWNER_ID:-0}
+  SHOP_PRODUCTION_ALLOWED: ${SHOP_PRODUCTION_ALLOWED:-false}
   SHOP_MANAGER_ID: ${SHOP_MANAGER_ID:-0}
   SHOP_OWNER_NAME: ${SHOP_OWNER_NAME:-مالک}
   SHOP_MANAGER_NAME: ${SHOP_MANAGER_NAME:-مدیر}
@@ -66,6 +68,8 @@ services:
     <<: *app
     environment:
       <<: *staff
+      SHOP_DATA_KEY: ${SHOP_DATA_KEY:-}
+      SHOP_PHONE_READY: "${SHOP_PHONE_SECRET:+true}"
       SHOP_OWNER_USERNAME: ${SHOP_OWNER_USERNAME:-}
       SHOP_MANAGER_USERNAME: ${SHOP_MANAGER_USERNAME:-}
       SHOP_OWNER_HASH: ${SHOP_OWNER_HASH:-}
@@ -91,6 +95,10 @@ services:
     environment:
       <<: *staff
       SHOP_BOT_TOKEN: ${SHOP_BOT_TOKEN:-}
+      SHOP_CARD_NUMBER: ${SHOP_CARD_NUMBER:-}
+      SHOP_CARD_HOLDER: ${SHOP_CARD_HOLDER:-}
+      SHOP_DATA_KEY: ${SHOP_DATA_KEY:-}
+      SHOP_PHONE_SECRET: ${SHOP_PHONE_SECRET:-}
     networks: [default, edge]
     restart: unless-stopped
     depends_on:

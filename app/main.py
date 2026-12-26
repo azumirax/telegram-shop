@@ -4,6 +4,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+import httpx
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -16,9 +17,16 @@ from starlette.middleware.base import RequestResponseEndpoint
 from starlette.responses import Response
 
 from app.auth import Auth
+from app.bezanbecard import Contract
 from app.config import Settings
+from app.finance_api import router as finance_router
+from app.gateway import BezanCard
+from app.identity_api import router as identity_router
 from app.panel import router
+from app.payment_api import router as payment_router
+from app.provider_api import router as provider_router
 from app.shop import ConflictError
+from app.wallet import DuplicateTransfer, LimitExceeded
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -34,10 +42,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             max_connections=5,
             socket_timeout=settings.timeout,
         ) as cache:
+            app.state.phone_ready = settings.phone_ready == "true"
+            app.state.panel_origin = settings.panel_origin
+            app.state.data_key = settings.data_key
             app.state.engine = engine
             app.state.cache = cache
             app.state.timeout = settings.timeout
             app.state.shop = settings.shop(engine)
+            app.state.production_allowed = settings.production_allowed
             app.state.auth = Auth(cache, settings.accounts(), settings.panel_origin)
             app.state.bot_url = (
                 f"https://t.me/{settings.bot_username}?start=appearance"
@@ -45,15 +57,47 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 else ""
             )
             logger.info("startup environment=%s", settings.environment)
-            yield
+            if not settings.data_key.get_secret_value():
+                yield
+            else:
+                async with (
+                    httpx.AsyncClient(
+                        trust_env=False, follow_redirects=False
+                    ) as client,
+                    asyncio.TaskGroup() as tasks,
+                ):
+                    gateway = BezanCard(
+                        engine,
+                        settings.data_key,
+                        settings.panel_origin,
+                        Contract(client),
+                        owner_id=settings.owner_id,
+                        trial_owner_id=app.state.shop.trial_owner_id
+                        if app.state.shop
+                        else 0,
+                        production_allowed=settings.production_allowed,
+                    )
+                    worker = tasks.create_task(gateway.run())
+                    try:
+                        yield
+                    finally:
+                        worker.cancel()
     finally:
         await engine.dispose()
 
 
 app = FastAPI(lifespan=lifespan, openapi_url=None)
 app.include_router(router)
+app.include_router(finance_router)
+app.include_router(identity_router)
+app.include_router(provider_router)
+app.include_router(payment_router)
 assets = Path(__file__).resolve().parent.parent / "frontend" / "dist"
 if assets.is_dir():
+    # Use the compiled panel typography without loading its application or session.
+    styles = next((assets / "assets").glob("index-*.css"), None)
+    if styles:
+        app.state.return_style = "/admin/assets/" + styles.name
     app.mount("/admin", StaticFiles(directory=assets, html=True), name="admin")
 
 
@@ -73,7 +117,14 @@ async def handle_errors(
                 return JSONResponse({"detail": "invalid_size"}, status_code=413)
         result = await call_next(request)
     except (ValueError, PermissionError, ConflictError, SQLAlchemyError) as error:
-        if isinstance(error, ConflictError):
+        if isinstance(error, DuplicateTransfer):
+            result = JSONResponse({"detail": "duplicate_transfer"}, status_code=409)
+        elif isinstance(error, LimitExceeded):
+            result = JSONResponse(
+                {"detail": "limit_exceeded", "remaining": error.remaining},
+                status_code=422,
+            )
+        elif isinstance(error, ConflictError):
             result = JSONResponse({"detail": "stale"}, status_code=409)
         elif isinstance(error, PermissionError):
             result = JSONResponse({"detail": "forbidden"}, status_code=403)
@@ -89,7 +140,7 @@ async def handle_errors(
     result.headers["X-Content-Type-Options"] = "nosniff"
     result.headers["Referrer-Policy"] = "no-referrer"
     result.headers["Content-Security-Policy"] = (
-        "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'"
+        "default-src 'self'; img-src 'self' blob:; media-src 'self' blob:; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'"
     )
     return result
 
@@ -102,7 +153,7 @@ async def live() -> dict[str, str]:
 async def check_database(engine: AsyncEngine) -> bool:
     async with engine.connect() as conn:
         return bool(
-            await conn.scalar(text("SELECT version_num FROM alembic_version")) == "0003"
+            await conn.scalar(text("SELECT version_num FROM alembic_version")) == "0013"
         )
 
 

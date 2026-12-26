@@ -1,17 +1,17 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { Braces, CircleCheck, Eye, LockKeyhole, MessageSquareText, Pencil, RotateCcw } from '@lucide/vue'
-import ReasonField from './ReasonField.vue'
-import { digits, lengthOf, sampleMessage, validName, validReason, validText, type Change, type Session } from './model'
+import Confirmation from './Confirmation.vue'
+import { digits, lengthOf, sampleMessage, validName, validText, type Change, type Session } from './model'
 
 const props = defineProps<{ state: Session; saved: boolean; pending: boolean }>()
 const emit = defineEmits<{ save: [Change] }>()
 const editable = props.state.permissions.includes('settings.edit')
 const editing = ref(false)
 const name = ref(props.state.shop_name)
-const reason = ref('')
+const modal = ref<InstanceType<typeof Confirmation>>()
 const ready = computed(() => editable && !props.pending && editing.value && validName(name.value) &&
-  validReason(reason.value) && name.value.trim() !== props.state.shop_name)
+  name.value.trim() !== props.state.shop_name)
 const sample = computed(() => sampleMessage(
   props.state.appearance?.messages.welcome?.plain ?? 'سلام {first_name}، به فروشگاه {shop_name} خوش اومدی!',
   validName(name.value) ? name.value.trim() : props.state.shop_name,
@@ -19,21 +19,19 @@ const sample = computed(() => sampleMessage(
 function start(initial: string) {
   editing.value = true
   name.value = initial
-  reason.value = ''
 }
 function cancel() {
   editing.value = false
   name.value = props.state.shop_name
-  reason.value = ''
 }
 function submit() {
-  if (ready.value) emit('save', { shop_name: name.value.trim(), reason: reason.value.trim() })
+  if (ready.value) emit('save', { shop_name: name.value.trim(), reason: '' })
 }
 </script>
 
 <template>
   <div class="settings-grid">
-    <form class="panel" @submit.prevent="submit">
+    <form class="panel" @submit.prevent="ready && modal?.show()">
       <div class="split pb-4 border-b border-line">
         <h2>نام فروشگاه</h2>
         <span v-if="!editable" class="pill neutral"><Eye />فقط مشاهده</span>
@@ -51,9 +49,8 @@ function submit() {
           </span>
           <span class="hint">{{ digits(lengthOf(name)) }} از ۴۰</span>
         </div>
-        <ReasonField v-model="reason" />
         <div class="actions">
-          <button class="btn" :disabled="!ready">{{ pending ? 'در حال ذخیره…' : 'ذخیره تغییرات' }}</button>
+          <button class="btn" :disabled="!ready">{{ pending ? 'در حال ذخیره…' : 'بررسی تغییرات' }}</button>
           <button type="button" class="btn white" :disabled="pending" @click="cancel">انصراف</button>
         </div>
       </template>
@@ -74,6 +71,11 @@ function submit() {
         </p>
       </template>
     </form>
+    <Confirmation v-if="editing" ref="modal" title="تغییر نام فروشگاه" action="ذخیره تغییرات" :pending="pending"
+      reason="" @confirm="submit">
+      <div class="detail"><span>نام فعلی</span><b>{{ state.shop_name }}</b></div>
+      <div class="detail"><span>نام جدید</span><b>{{ name.trim() }}</b></div>
+    </Confirmation>
     <section class="panel">
       <h2 class="flex items-center gap-2"><MessageSquareText /> نمونه پیام ربات</h2>
       <div class="sample"><div>{{ sample }}</div></div>
