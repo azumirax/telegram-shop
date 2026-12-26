@@ -1,0 +1,441 @@
+<!doctype html>
+<html dir="rtl" lang="fa">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<title>استارینو | پیش‌نمایش خرید و واریز TON</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--sub:#a0b0c5;--sky:#81ccff;--line:#27364a;--sea:#72e3cc}
+body{margin:0;background:#0d1421;color:#f4f8ff;font:14px/1.8 Vazirmatn,"Noto Sans Arabic",Tahoma,sans-serif}
+button,select,input{font:inherit;color:inherit;border:none;background:none;min-width:0}
+button,select,summary{cursor:pointer}button{line-height:1.6}button:focus-visible,input:focus-visible,summary:focus-visible,select:focus-visible{outline:2px solid #37b8f7;outline-offset:2px}
+button:hover{filter:brightness(1.16)}button:active{transform:translateY(1px)}
+h1,h2,h3,p{margin:0}h1{font-size:21px}h2{font-size:18px}h3{font-size:15px}
+small{font-size:12px;color:var(--sub)}svg{vertical-align:middle;flex:none}
+.flex,.between,.tabs,.row{display:flex;align-items:center;gap:10px}.between{justify-content:space-between}
+.top{max-width:1450px;margin:auto;padding:16px clamp(18px,4vw,60px);flex-wrap:wrap;gap:14px}
+.head{border-bottom:1px solid var(--line)}.top .brand{gap:13px}.top small{display:block}
+.tabs{gap:3px;border-radius:14px;padding:4px;background:#172235;border:1px solid #2a394d}
+.tabs button{font-size:13px;font-weight:bold;padding:8px 16px;color:#b6c4d9;border-radius:10px;flex:1;white-space:nowrap}
+.tabs [aria-current]{background:#2b435f;color:#fff}
+.demo{font-size:12px;color:#efcf92}.demo:before{content:"";display:inline-block;width:7px;height:7px;background:#ffcb79;border-radius:50%;margin-left:8px}
+.studio{max-width:1370px;display:grid;grid-template-columns:245px minmax(380px,1fr) 245px;gap:20px;margin:auto;padding:24px clamp(18px,3.5vw,48px);align-items:start}
+.rail{height:calc(100dvh - 140px);min-height:500px;max-height:835px;overflow:auto;scrollbar-width:thin;scrollbar-color:#384962 transparent;padding-left:8px}
+.rail h3{font-size:12px;color:#8fa9c8;margin:24px 9px 9px}.rail h3:first-child{margin-top:4px}
+.rail button{width:100%;display:flex;align-items:center;gap:11px;text-align:right;padding:9px;border-radius:10px;color:#c0cee1;font-size:13px;margin-bottom:2px}
+.rail button:hover,.notes button:hover{background:#172437}.rail span{display:grid;place-items:center;min-width:25px;height:25px;border-radius:8px;background:#202d40;color:#b1c5dc;font:12px/1.5 Tahoma,sans-serif}
+.rail [aria-current]{background:#183a57;color:#caeaff;font-weight:bold}.rail [aria-current] span{background:#95d2ff;color:#0d2439}
+.device{display:grid;place-items:center;position:relative;background:radial-gradient(ellipse at center,#1c4e6b63 0%,transparent 70%)}
+.phone{background:#17212b;width:min(100%,418px);border-radius:34px;border:7px solid #080c12;box-shadow:0 0 0 1px #415369,0 26px 65px #0007;overflow:hidden;position:relative;display:flex;flex-direction:column;min-height:clamp(610px,calc(100dvh - 145px),816px)}
+.phone header{padding:12px 14px;display:flex;align-items:center;direction:ltr;gap:13px;box-shadow:0 2px 5px #0003;position:relative}
+.phone header button{font-size:21px;padding:2px;color:#cbd7e7}
+.phone header h3{text-align:left;font-size:16px;line-height:1.5}.phone header small{display:block}.phone header .more{margin-left:auto;color:#8facc3;font-size:12px}
+.chat{background:#0f1a29;position:relative;padding:12px 22px 13px 9px;display:flex;flex-direction:column;justify-content:end;flex:1;isolation:isolate}
+.chat:before{content:"";position:absolute;inset:0;z-index:-1;opacity:.12;background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='190' height='155' viewBox='0 0 190 155'%3E%3Cg fill='none' stroke='%2383b6d6' stroke-width='1.4' stroke-linejoin='round'%3E%3Cpath d='m28 17 7 10 13-1-8 10 5 12-13-5-10 9 1-14-11-6 13-4zM128 111h31l-16 24zm16 0v23M63 67l40-12-12 33-12-11-7 6 1-9zm10 7 20-12-14 15M7 96l9 9m0-9-9 9m126-90v13m-6-6h13M82 118v18m-9-9h18'/%3E%3Ccircle cx='162' cy='61' r='13'/%3E%3Cellipse cx='162' cy='61' rx='23' ry='5' transform='rotate(-30 162 61)'/%3E%3Ccircle cx='44' cy='114' r='4'/%3E%3Ccircle cx='98' cy='11' r='3'/%3E%3Ccircle cx='15' cy='71' r='2'/%3E%3C/g%3E%3C/svg%3E")}
+.day{align-self:center;color:#ccdbea;background:#25394dc9;border-radius:18px;padding:2px 14px;font-size:12px;margin:auto 0 16px}
+.bubble{background:#1d2c3d;padding:14px 15px 6px;border-radius:17px 17px 17px 4px;overflow-wrap:anywhere}
+.bubble h2{font-size:17px;margin-bottom:7px;display:flex;align-items:center;gap:9px}.bubble p{margin:6px 0}
+.bubble small{display:block}.time{text-align:left;line-height:1.5;margin-top:4px;font-size:11px;color:#8da4ba}
+.info{padding:8px 11px;border-radius:7px;background:#243c53;border-right:3px solid #55ace4;color:#d4ecff;margin:10px 0 6px;font-size:13px}
+.green{border-color:#48dcb7;background:#194140;color:#a0f5dc}.gold{border-color:#f1b760;background:#41382f;color:#ffdc9e}
+.data{margin:9px 0}.data>div{font-size:13px;padding:6px 0;display:flex;flex-wrap:wrap;align-items:center;gap:3px 9px;justify-content:space-between}
+.data>div+div{border-top:1px solid #bdd7f419}.data span{color:#b0c1d5}.data b{font-weight:600}
+.big{font-weight:700;font-size:24px;line-height:1.6;color:#f4faff}.big small{display:inline;color:#b7cee2}
+.copy{padding:3px;color:#86d5ff;display:inline-flex;align-items:center;gap:7px;max-width:100%;text-align:left}
+code{font:13px/1.7 Consolas,monospace;direction:ltr;unicode-bidi:isolate;overflow-wrap:anywhere;white-space:normal;min-width:0}
+.bubble details{margin:8px 0;background:#25384d;border-radius:8px;padding:6px 10px;color:#c9dbee;font-size:13px}
+summary{color:#9ed6ff;font-weight:600}
+.row{gap:5px;margin-top:5px;align-items:stretch}
+.row button{background:#2e4257;flex:1;font-weight:600;border-radius:9px;padding:9px 5px;min-height:41px;font-size:13px}
+.row .blue{background:#1578bb}.row .yes{background:#087d60}.row .red{background:#aa404b}
+.composer{display:flex;gap:10px;align-items:center;padding:8px 14px;color:#92a7ba;min-height:57px;direction:ltr}
+.composer button{color:#68baf5;padding:4px}.composer input,.composer span{flex:1;color:white;padding:4px 6px;border-radius:6px;text-align:right;direction:rtl}
+.composer span{color:#8fa5bc;text-align:left}.composer.active{background:#263a50}
+.notes{padding-top:9px}.notes h2{font-size:22px;margin:7px 0 10px}.notes p{font-size:13px;color:#b8c9df;line-height:2}
+.notes h3{border-top:1px solid var(--line);padding-top:18px;margin:22px 0 10px}
+.notes button{font-size:13px;padding:11px 12px;margin:3px 0;width:100%;display:flex;align-items:center;justify-content:space-between;color:var(--sky);background:#152335;border-radius:10px;text-align:right}
+.notes .caption{color:var(--sea);font-weight:600;font-size:13px}
+.notes .foot{font-size:12px;color:#93aac2;margin-top:22px}
+.jump{display:none}
+#toast{position:fixed;bottom:25px;left:50%;transform:translateX(-50%);background:#eaf5ff;color:#102330;border:1px solid #c0d5e6;box-shadow:0 8px 30px #0005;min-width:min(300px,85vw);text-align:center;padding:12px 20px;border-radius:15px;z-index:5;font-weight:bold}
+#toast:empty{display:none}
+@media(max-width:1040px){.studio{grid-template-columns:210px minmax(350px,1fr) 210px;padding-inline:20px;gap:16px}.demo{display:none}}
+@media(max-width:880px){
+.studio{grid-template-columns:minmax(345px,1fr) 240px}.rail{display:none}.jump{display:flex;background:#182436;border-radius:10px;padding:8px 10px;margin:14px 16px 0;align-items:center;gap:10px}
+.jump select{flex:1;background:#182436;color:#cbedff;font-weight:bold}.jump button{color:var(--sky);font-size:18px}
+.top{padding:10px 16px}h1{font-size:17px}.tabs button{font-size:12px;padding:7px 11px}.phone{min-height:600px}}
+@media(max-width:665px){
+.studio{display:block;padding:12px}.top{gap:9px}.tabs{width:100%}.demo{display:block;font-size:11px}
+.jump{margin:9px 12px 0}.notes{max-width:418px;margin:10px auto 28px}.phone{border-width:0;border-radius:17px;min-height:clamp(470px,calc(100dvh - 210px),710px)}
+.chat{padding:10px 12px 10px 7px}.bubble{padding:11px 12px 5px}.day{margin-bottom:10px}.phone header{padding:8px 12px}
+}
+@media(max-width:400px){.demo{display:none}.tabs button{padding-inline:4px}.row button{font-size:12px}.bubble{font-size:13px}.data>div{font-size:12px}}
+/* نمای پنل با رنگ‌ها و ساختار پنل فعلی */
+.web{color-scheme:light;color:#1c302e;background:#f6f8f7;border-radius:19px;overflow:hidden;display:grid;grid-template-columns:220px 1fr;max-width:1360px;margin:25px auto;min-height:min(810px,calc(100dvh - 155px));width:calc(100% - 48px)}
+.web aside{background:#084c46;padding:24px 15px;color:white}
+.web aside small{color:#c2e9e2}.web aside .flex{margin:0 5px 28px}.web aside button{display:flex;width:100%;align-items:center;padding:12px;margin:3px 0;gap:12px;border-radius:10px;text-align:right}
+.web aside [aria-current]{background:#ddf5eb;color:#084c46;font-weight:bold}
+.web section{min-width:0}.web header{padding:16px 30px;border-bottom:1px solid #dfe7e4;background:white;color:#60726e;font-size:13px}
+.work{padding:24px 30px}.web h1{font-size:26px}.web p,.web small{color:#60726e}.web .data>div+div{border-color:#dfe7e4}.web .data span{color:#56726e}.web .copy{color:#075e56}
+.panel{background:white;border:1px solid #dfe7e4;border-radius:17px;padding:20px;margin-top:17px;min-width:0}
+.stats,.fields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}.stats b{display:block;font-size:20px}
+.fields{grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin:15px 0}.fields label{font-weight:600}
+.web input,.web select{display:block;background:white;color:#1c302e;padding:8px 12px;margin-top:5px;border:1px solid #cad8d4;border-radius:10px;width:100%;min-height:43px}
+.web .btn{border-radius:10px;background:#075e56;padding:9px 17px;color:white;font-weight:bold;min-height:43px}
+.web .alt{background:#eef5f3;color:#075e56}.web .actions{display:flex;gap:9px;flex-wrap:wrap;margin-top:16px}.web .pill{background:#e2f4ed;color:#075e56;padding:4px 12px;border-radius:20px;font-size:12px}
+.web .warn{background:#fff0e6;color:#96401d;border-radius:10px;padding:12px 15px;font-size:13px;margin-top:14px}
+.web table{width:100%;text-align:right;border-collapse:collapse;font-size:13px}.web th,.web td{padding:12px 5px;border-bottom:1px solid #dfe7e4}
+.web td button{color:#075e56;text-decoration:underline;font-weight:bold}.web .scroll{overflow:auto}
+.web .breadcrumbs{display:flex;gap:21px;flex-wrap:wrap;border-bottom:1px solid #dfe7e4;margin-top:14px}
+.web .breadcrumbs button{padding:10px 0;color:#60726e}.web .breadcrumbs [aria-current]{border-bottom:3px solid #075e56;color:#075e56;font-weight:bold}
+@media(max-width:915px){.web{display:block;width:calc(100% - 24px);margin-top:15px}.web aside{display:flex;flex-wrap:wrap;gap:3px;padding:8px}.web aside .flex{display:none}
+.web aside button{margin:0;flex:1;justify-content:center;padding:9px 5px;font-size:12px}.web aside button svg{display:none}.web header{padding:12px 15px}.web .work{padding:15px}.panel{padding:14px}.web h1{font-size:21px}.web .fields{gap:11px}.stats{gap:6px}.stats .panel{padding:9px}.stats b{font-size:15px}.web small{font-size:11px}.web .between{flex-wrap:wrap}}
+@media(max-width:500px){.fields{grid-template-columns:1fr}.web .breadcrumbs{gap:13px;font-size:12px}.web .stats .panel{padding:7px 5px}.web .stats b{font-size:13px}.web .stats small{font-size:10px}}
+</style>
+</head>
+<body>
+<div class="head"><header class="top between">
+  <div class="brand flex">
+    <svg width="44" height="44" viewBox="0 0 44 44" aria-hidden="true"><rect width="44" height="44" rx="14" fill="#183654"/><path d="M23 5C26 16 27 18 38 21 27 24 26 26 23 38 20 26 18 24 7 21 18 18 20 16 23 5" fill="#8edaff"/><path d="M10 5L12 10 17 12 12 14 10 19 8 14 3 12 8 10Z" fill="#9fffe0"/></svg>
+    <div><h1>استارینو · خرید و واریز TON</h1><small>پیش‌نمایش فاز چهارم با داده‌های ساختگی</small></div>
+  </div>
+  <nav class="tabs" aria-label="محیط بررسی" id="tabs"></nav>
+  <div class="demo">بدون اتصال و پرداخت واقعی</div>
+</header></div>
+<main id="view"></main>
+<div role="status" id="toast"></div>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const icon=(paths,size=20)=>`<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
+const back=icon('<path d="M19 12H4l6-6M4 12l6 6"/>');
+const send=icon('<path fill="currentColor" d="M3 3l19 9-19 9 2-8 11-1-11-1z"/>',23);
+const kb=icon('<rect x="2" y="4" width="20" height="16" rx="3"/><path d="M6 9h.1M10 9h.1M14 9h.1M18 9h.1M6 12h.1M10 12h.1M14 12h.1M18 12h.1M8 16h8"/>');
+const smile=icon('<circle cx="12" cy="12" r="9.5"/><path d="M8 14q4 5 8 0M8 9h.1M16 9h.1"/>');
+const logo='<svg width="42" height="42" viewBox="0 0 44 44" aria-hidden="true"><circle cx="22" cy="22" r="22" fill="#198fd1"/><path d="M22 5C25 17 27 19 39 22 27 25 25 27 22 39 19 27 17 25 5 22 17 19 19 17 22 5" fill="white"/></svg>';
+const ton='<svg width="26" height="26" viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="16" fill="#169ce3"/><path d="M16 25 6 10q-.4-1.5 1-1.5h18q1 0 1 1.5L16 25V9" fill="none" stroke="white" stroke-width="2.2" stroke-linejoin="round"/></svg>';
+const mark='<svg width="44" height="44" viewBox="0 0 96 96" aria-hidden="true"><path fill="#9ce2ca" d="M14 33 45 45 30 58Z"/><path fill="#ffb474" d="m57 34 12-6 13 9-13-1-8 9z"/><path fill="#fffdf6" d="M18 14 57 34 62 45 46 62 20 69 40 51Z"/><path fill="#abefdd" d="M40 51 62 45 48 63 30 81 34 66Z"/><path fill="#fffdf6" d="m40 51 8 12-28 6z"/></svg>';
+const fa=n=>n.toLocaleString('fa-IR');
+const money=n=>fa(n)+' تومان';
+const text=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
+const tonText=n=>String(n/1000000000n)+(n%1000000000n?'.'+String(n%1000000000n).padStart(9,'0').replace(/0+$/,''):'');
+const coins=n=>`<bdi dir="ltr">${tonText(n)} TON</bdi>`;
+const isolate=v=>typeof v==='string'&&/^[0-9.]+ (TON|USDT)$/.test(v)?'<bdi dir="ltr">'+v+'</bdi>':v;
+const data=rows=>'<div class="data">'+rows.map(([k,v])=>`<div><span>${k}</span><b>${isolate(v)}</b></div>`).join('')+'</div>';
+const copy=v=>`<button class="copy" data-copy="${text(v)}" title="کپی" aria-label="کپی ${text(v)}"><code>${text(v)}</code>${icon('<rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V3H3v12h2"/>',15)}</button>`;
+const info=(s,t='')=>`<div class="info ${t}">${s}</div>`;
+const more=(title,body)=>`<details><summary>${title}</summary>${body}</details>`;
+const go=(id,label,c='')=>`<button data-go="${id}" class="${c}">${label}</button>`;
+const row=(...b)=>'<div class="row">'+b.join('')+'</div>';
+const ret=(id='back')=>go(id,'بازگشت');
+const cancel=()=>go('cancel','انصراف','red');
+const nav=()=>row(ret(),cancel());
+const base=708000n, rate=743400n, unit=1000000000n;
+const destination='UQ_DEMO_ONLY_A7c4u2W9n8L0p5R6x3J1a7S2k4F9w8E7z0';
+const shared='EQ_DEMO_ONLY_B3f8c4Y9s7L2x6R5p4J1d8S2v4D6n7T9u3';
+const order='ST-2841', pendingOrder='ST-2842', memo='ST-D7KE8M2Q', tx='DEMO-TH7X-9B25';
+const defaults=()=>({nano:1500000000n,balance:2000000n,budget:0n,method:'amount',comment:'demo-4821',deposit:unit});
+let state=defaults(),current='buy',historyStack=[],timer;
+const menu=[
+  ['مشتری تلگرام',[
+    ['خرید TON','home','services','buy','amount','budget','summary','address','memo','quote','edit','short'],
+    ['پیگیری سفارش','orders','saved','sending','receipt'],
+    ['افزایش موجودی','credit','deposit','invoice','checking','credited','mismatch','late'],
+    ['خطاها و وقفه‌ها','invalid','expired','fee','rates','unknown','failed']
+  ]],
+  ['مدیریت تلگرام',[
+    ['عملیات روزانه','admin','queue','detail','inspect','funds','pause','paused'],
+    ['شخصی‌سازی','catalog','emoji','styled']
+  ]],
+  ['پنل وب',[
+    ['امور مالی','sales','cost','incoming','case'],
+    ['تنظیمات فروشگاه','risk','limits','connection','review'],
+    ['دسترسی و سابقه','access','audit']
+  ]]
+];
+const tabRoots=['buy','admin','sales'];
+const labels={},notes={},related={},pages={};
+function page(id,title,note,alternatives,render){
+  labels[id]=title;notes[id]=note;related[id]=alternatives;pages[id]=render;
+}
+const all=mode=>menu[mode][1].flatMap(g=>g.slice(1));
+const modeOf=id=>menu.findIndex((_,m)=>all(m).includes(id));
+const block=(title,body,buttons,entry=null,time='۱۴:۲۱')=>({title,body,buttons,entry,time});
+const payment=()=> (state.nano*rate+unit-1n)/unit;
+const depositValue=()=>state.deposit*base/unit;
+const amountRows=()=>data([['دریافتی شما',coins(state.nano)],['قیمت هر TON',money(rate)],['جمع خرید',money(payment())]]);
+const track=(id=order)=>data([['شناسه سفارش',copy(id)]]);
+const later=()=>row(go('orders','سفارش‌های من','blue'),go('services','خدمات فروشگاه'));
+const cost=()=> (state.nano*base+unit-1n)/unit;
+const fee=()=>base/100n;
+const addressBox=()=>'<small>آدرس مقصد</small>'+copy(destination);
+const memoBox=()=>data([['یادداشت مقصد',state.comment?copy(state.comment):'بدون یادداشت']]);
+const issue='این وضعیت بخشی از نمایش است. انتقال یا برداشت واقعی انجام نمی‌شود.';
+const tryEntry='مقدار نمونه را در نوار پیام وارد یا ویرایش کنید و دکمه ارسال را بزنید. اعداد فارسی و لاتین پذیرفته می‌شوند.';
+page('home','منوی اصلی','میان‌برهای مرتبط با فاز چهارم از کیبورد اصلی.',['services','credit','orders'],()=>block('✨ استارینو','<p>یکی از گزینه‌ها را انتخاب کنید.</p>',
+ row(go('services','🛍️ خدمات فروشگاه','blue'))+row(go('credit','💳 افزایش موجودی','blue'),go('orders','📦 سفارش‌های من'))));
+page('services','خدمات فروشگاه','ورود از کیبورد اصلی مشتری در گفتگوی خصوصی.',['credit','orders'],()=>block('🛍️ خدمات فروشگاه','<p>چه خدمتی نیاز دارید؟</p>',row(go('buy','💎 خرید TON','blue'))+row(go('home','بازگشت به منوی اصلی'))));
+page('buy','منوی خرید','روی یکی از دو روش خرید بزنید و پیام نمونه را از پایین گفتگو بفرستید. قیمت در این صفحه خودکار به‌روز می‌شود.',['short','fee','rates'],()=>block(ton+' خرید TON',
+ '<small>قیمت هر TON</small><div class="big">'+fa(rate)+' <small>تومان</small></div>'+
+ data([['زمان نرخ','امروز، ۱۴:۲۰'],['اعتبار قابل استفاده',money(state.balance)]])+
+ info('می‌توانید مقدار TON یا مبلغی را که می‌خواهید بپردازید وارد کنید.'),
+ row(go('amount','💎 خرید برحسب TON','blue'))+row(go('budget','💵 خرید برحسب تومان','blue'))+row(ret('services'))));
+page('amount','خرید برحسب TON',tryEntry,['budget','short'],()=>block('💎 مقدار خرید',
+ '<p>چند TON می‌خواهید دریافت کنید؟</p>'+info('برای نمونه، برای خرید یک و نیم TON عدد <bdi>1.5</bdi> را بفرستید.')+
+ data([['هر TON',money(rate)],['اعتبار شما',money(state.balance)]]),nav(),tonText(state.nano)));
+page('budget','خرید برحسب تومان',tryEntry+' مقدار قابل تحویل تا ۹ رقم اعشار رو به پایین گرد می‌شود.',['amount','short'],()=>block('💵 بودجه خرید',
+ '<p>تا چند تومان می‌خواهید هزینه کنید؟ مبلغ را به تومان بفرستید.</p>'+data([['هر TON',money(rate)],['اعتبار شما',money(state.balance)]])+info('جمع خرید از مبلغی که می‌فرستید بیشتر نمی‌شود.'),nav(),String(state.budget||1000000)));
+page('summary','مرور مبلغ','این مرحله برآورد اولیه است. هزینه ارسال پس از تعیین مقصد بررسی می‌شود.',['address','fee'],()=>block('🧾 برآورد خرید',
+ (state.budget?data([['بودجه شما',money(state.budget)]]):'')+amountRows()+info('کارمزد عادی شبکه را استارینو می‌پردازد.','green'),
+ row(go('address','ثبت آدرس مقصد','blue'))+nav()));
+page('address','آدرس مقصد','برای ادامه، آدرس ساختگی را ارسال کنید. تغییر متن، نمونه خطای آدرس را نشان می‌دهد. از آدرس واقعی استفاده نکنید.',['invalid','memo'],()=>block('📍 آدرس مقصد',
+ '<p>آدرس کیف پول مقصد را در شبکه TON بفرستید.</p>'+data([['مقدار انتقال',coins(state.nano)]])+info('قبل از ادامه، شبکه و آدرس را با گیرنده بررسی کنید. انتقال به آدرس اشتباه قابل برگشت نیست.','gold'),nav(),destination));
+page('invalid','آدرس نامعتبر','داده معتبر قبلی حفظ شده است. در این نمونه فقط آدرس نمایشی پایین گفتگو پذیرفته می‌شود.',['address'],()=>block('⚠️ آدرس را بررسی کنید',
+ '<p>این آدرس برای ارسال TON معتبر نیست. آدرس کامل را از کیف پول مقصد کپی کنید و دوباره بفرستید.</p>',nav(),destination));
+page('memo','یادداشت اختیاری','یادداشت مقصد با شناسه پرداخت فاکتور شارژ تفاوت دارد. اطلاعات شخصی در این نمونه وارد نکنید.',['quote','invoice'],()=>block('✍️ یادداشت مقصد',
+ addressBox()+'<p>اگر گیرنده از شما Memo یا Comment خواسته، همان متن را بفرستید.</p>'+info('بعضی صرافی‌ها بدون این یادداشت نمی‌توانند واریز شما را پیدا کنند.','gold'),
+ row(go('skip','ادامه بدون یادداشت','blue'))+nav(),state.comment||'demo-4821'));
+page('quote','پیش‌فاکتور','زمان برای بازبینی ثابت است. تاریخ انقضا، افزایش کارمزد و رسید را از میان‌برها بررسی کنید.',['expired','fee','receipt'],()=>block('🧾 پیش‌فاکتور خرید TON',
+ amountRows()+info('کارمزد برآوردی شبکه معادل '+money(fee())+' است. استارینو آن را می‌پردازد.','green')+
+ addressBox()+memoBox()+data([['مانده پس از خرید',money(state.balance-payment())],['اعتبار پیش‌فاکتور','تا ساعت ۱۴:۲۳ امروز']])+'<small>آدرس و یادداشت را پیش از تایید دوباره بررسی کنید.</small>',
+ row(go('saved','تایید خرید · '+money(payment()),'yes'))+row(go('edit','ویرایش'),cancel())));
+page('edit','ویرایش خرید','پس از ویرایش، کاربر پیش‌فاکتور را دوباره می‌بیند.',['quote'],()=>block('✏️ ویرایش خرید',amountRows()+addressBox()+memoBox(),
+ row(go(state.method,'مقدار خرید','blue'))+row(go('address','آدرس'),go('memo','یادداشت'))+row(ret('quote'))));
+page('short','کمبود اعتبار','فقط دو گزینه برای شارژ یا بازگشت نمایش داده می‌شود. مبلغ خرید از قبل برداشت نمی‌شود.',['credit','deposit'],()=>block('💳 اعتبار کافی نیست',
+ data([['مبلغ خرید',money(payment())],['اعتبار قابل استفاده',money(state.balance)]])+info('برای این خرید '+money(payment()-state.balance)+' دیگر نیاز دارید.','gold'),
+ row(go('credit','شارژ کیف پول','blue'))+row(ret())));
+page('orders','سفارش‌های من','برای باز کردن آخرین وضعیت، شناسه سفارش را انتخاب کنید.',['unknown','receipt'],()=>block('📦 سفارش‌های من',
+ '<p>امروز · خرید '+coins(state.nano)+'</p>'+track()+info('سفارش شما ثبت شد.'),
+ row(go('saved','پیگیری ‌'+order,'blue'))+row(go('home','بازگشت به منوی اصلی'))));
+page('saved','ثبت سفارش','کلیک دوباره باید همین سفارش را نمایش دهد. مرحله بعد وضعیت ارسال است.',['sending','failed'],()=>block('✅ سفارش شما ثبت شد',
+ track()+data([['مقدار',coins(state.nano)],['اعتبار رزرو شده',money(payment())]])+info('مبلغ خرید تا مشخص شدن نتیجه انتقال در کیف پول شما رزرو می‌ماند.'),
+ row(go('sending','پیگیری سفارش','blue'))+row(go('orders','سفارش‌های من'))));
+page('sending','وضعیت انتقال','برای دیدن پاسخ نهایی روی «بررسی وضعیت» بزنید. حالت قطعی شبکه از میان‌بر در دسترس است.',['unknown','receipt'],()=>block('⏳ منتظر تایید شبکه',
+ track()+addressBox()+info('درخواست انتقال '+coins(state.nano)+' ارسال شده است. پس از تایید دریافت در مقصد، رسید را اینجا می‌بینید.'),
+ row(go('receipt','بررسی وضعیت','blue'))+row(go('orders','سفارش‌های من')),'','۱۴:۲۲'));
+page('receipt','رسید نهایی','رسید با شناسه سفارش و مرجع انتقال قابل بازیابی است. مبلغ، مقصد و شناسه‌ها را با دکمه کنارشان کپی کنید.',['orders','cost'],()=>block('✅ انتقال انجام شد',
+ info('دریافت '+coins(state.nano)+' در مقصد تایید شد.','green')+track()+data([['پرداخت شما به تومان',copy(payment())],['شناسه انتقال',copy(tx)],['کارمزد شبکه','با استارینو'],['مانده اعتبار',money(state.balance-payment())]])+addressBox()+memoBox()+more('جزئیات خرید',data([['قیمت هر TON',money(rate)],['زمان تحویل','امروز، ۱۴:۲۴']])),later(),null,'۱۴:۲۴'));
+page('credit','افزایش موجودی','ورود از منوی اصلی یا کمبود اعتبار. این نسخه مسیر شارژ با TON را نمایش می‌دهد.',['deposit','short'],()=>block('💳 افزایش موجودی',
+ data([['اعتبار شما',money(state.balance)]])+'<p>روش شارژ را انتخاب کنید.</p>',row(go('deposit','💎 واریز TON','blue'))+row(ret())));
+page('deposit','شارژ با TON',tryEntry+' نرخ تبدیل و مهلت واریز در این نمونه صرفا برای بررسی نمایش هستند.',['invoice','late'],()=>block(ton+' واریز TON',
+ '<p>چند TON می‌خواهید واریز کنید؟</p>'+data([['اعتبار هر TON',money(base)]])+info('با واریز، اعتبار خرید شما به تومان افزایش پیدا می‌کند.'),nav(),tonText(state.deposit)));
+page('invoice','فاکتور واریز','آدرس نمونه قابل پرداخت نیست. هر کدام از سه مقدار را مستقل کپی کنید.',['mismatch','late','checking'],()=>block('💎 فاکتور واریز TON',
+ data([['مقدار دقیق به TON',copy(tonText(state.deposit))],['مبلغ شارژ پس از تایید',money(depositValue())],['مهلت پرداخت','تا ساعت ۱۴:۳۱ امروز']])+
+ '<small>آدرس کیف پول مشترک استارینو</small>'+copy(shared)+data([['شناسه پرداخت (Memo)',copy(memo)]])+
+ info('فقط TON را در شبکه TON بفرستید. شناسه بالا را دقیقا در قسمت Comment وارد کنید. بدون شناسه، اعتبار خودکار ثبت نمی‌شود.','gold'),
+ row(go('checking','بررسی واریز','blue'))+row(ret())));
+page('checking','در انتظار واریز','در این شبیه‌سازی بررسی بعدی، تایید نهایی را نشان می‌دهد.',['credited','mismatch','late'],()=>block('⏳ در انتظار تایید واریز',
+ data([['مقدار',coins(state.deposit)],['شناسه پرداخت',copy(memo)]])+info('هنوز دریافت نهایی تایید نشده است. اگر پرداخت کرده‌اید، دوباره واریز نکنید.'),
+ row(go('credited','بررسی واریز','blue'))+row(ret('invoice'))));
+page('credited','رسید شارژ','در بازگشت به خرید، نرخ تازه و پیش‌فاکتور جدید باید بررسی شوند.',['buy','mismatch'],()=>block('✅ کیف پول شما شارژ شد',
+ info(money(depositValue())+' به اعتبارتان اضافه شد.','green')+data([['واریز',coins(state.deposit)],['شناسه پرداخت',copy(memo)],['اعتبار فعلی',money(state.balance+depositValue())]]),
+ row(go('afterCredit','بازگشت به خرید TON','blue'))+row(go('home','منوی اصلی')),null,'۱۴:۲۷'));
+page('mismatch','مغایرت واریز','برای مبلغ نامنطبق، پرداخت تکراری و شناسه نادرست، انتساب خودکار انجام نمی‌شود.',['inspect','case'],()=>block('🔎 واریز در حال بررسی است',
+ data([['شناسه پرداخت',copy(memo)],['مبلغ فاکتور',coins(state.deposit)],['مبلغ دریافتی',coins(state.deposit+unit/10n)]])+
+ info('مقدار واریز با فاکتور یکسان نیست. هنوز اعتباری اضافه نشده است. دوباره پرداخت نکنید.','gold'),
+ row(go('pending','پیگیری واریز','blue'))+row(ret())));
+page('late','پایان مهلت واریز','دریافت دیرهنگام در صف بررسی می‌ماند.',['mismatch','deposit'],()=>block('⌛ مهلت واریز تمام شد',
+ data([['شناسه پرداخت',copy(memo)]])+info('به این فاکتور واریز نکنید. اگر قبلا پرداخت کرده‌اید، وضعیت آن را پیگیری کنید.','gold'),
+ row(go('pending','پیگیری واریز','blue'))+row(go('deposit','ساخت فاکتور جدید'),ret()),null,'۱۴:۳۲'));
+page('expired','انقضای پیش‌فاکتور','قیمت پس از انقضا باید دوباره به تایید مشتری برسد.',['quote','rates'],()=>block('⌛ مهلت تایید تمام شد',
+ '<p>برداشتی از کیف پولتان انجام نشد. برای ادامه، مبلغ جدید را بررسی و تایید کنید.</p>',
+ row(go('quote','دیدن پیش‌فاکتور تازه','blue'))+row(cancel()),null,'۱۴:۲۴'));
+page('fee','افزایش کارمزد','افزایش کارمزد نباید به پرداخت بیشتر بدون تایید یا فروش با زیان منجر شود.',['failed','risk'],()=>block('⚠️ کارمزد شبکه بالا رفته است',
+ '<p>در حال حاضر امکان ثبت این خرید را نداریم.</p>'+info('اعتباری از شما کسر نشده است. کمی بعد دوباره اقدام کنید.','gold'),row(ret('buy'))));
+page('rates','قطع منبع نرخ','در قطع اتصال کیف پول یا Swap Wallet، نرخ قبلی و دکمه خرید نمایش داده نمی‌شوند.',['connection','buy'],()=>block('📡 قیمت در دسترس نیست',
+ '<p>دریافت نرخ تازه ممکن نشد. کمی بعد دوباره به بخش خرید TON سر بزنید.</p>',row(ret('services'))));
+page('unknown','وضعیت نامشخص','نتیجه نامعلوم اجازه ارسال مجدد یا آزادسازی اعتبار نمی‌دهد.',['receipt','detail'],()=>block('📡 در حال پیگیری انتقال',
+ track()+info('ارتباط با شبکه قطع شد. اعتبارتان تا مشخص شدن نتیجه رزرو می‌ماند. دوباره سفارش ندهید.','gold'),
+ row(go('pending','بررسی وضعیت','blue'))+row(go('orders','سفارش‌های من'))));
+page('failed','عدم ارسال قطعی',issue,['unknown','buy'],()=>block('⚠️ انتقال انجام نشد',
+ track()+info('ارسال انجام نشد و تمام مبلغ رزرو شده آزاد شد.','green')+data([['اعتبار قابل استفاده',money(state.balance)]]),later()));
+page('admin','مدیریت TON','نمای مالک یا مدیر مجاز در تلگرام. وضعیت هر خدمت و عملیات روزمره از همین مسیر در دسترس است.',['queue','catalog','risk'],()=>block('⚙️ مدیریت TON',
+ data([['در انتظار نتیجه','۱ سفارش'],['واریز نیازمند بررسی','۱ مورد'],['قابل فروش','17.48 TON']])+info('آخرین دریافت نرخ در ساعت ۱۴:۲۰'),
+ row(go('queue','سفارش‌ها','blue'),go('inspect','واریزها','blue'))+row(go('funds','موجودی و نرخ'),go('catalog','ظاهر و پیام‌ها'))+row(go('pause','توقف فروش','red'))+row(go('home','بازگشت'))));
+page('queue','فهرست سفارش‌ها','جستجو با شناسه سفارش و پیگیری همان انتقال، بدون ایجاد دستور جدید.',['detail','inspect'],()=>block('📦 سفارش‌های TON',
+ '<p>فیلتر فعال · در انتظار نتیجه</p>'+track(pendingOrder)+data([['مقدار',coins(state.nano)],['وضعیت','نامشخص']]),row(go('detail','مشاهده سفارش','blue'))+row(ret('admin')),pendingOrder));
+page('detail','بررسی انتقال','استعلام از کیف پول و بررسی شبکه یک درخواست خواندنی است.',['sales','unknown'],()=>block('🔍 وضعیت انتقال',
+ track(pendingOrder)+amountRows()+info('نتیجه ارسال هنوز معلوم نیست. موجودی و اعتبار رزرو شده‌اند.','gold'),
+ row(go('pending','استعلام همان انتقال','blue'))+row(ret('queue'))));
+page('inspect','بررسی واریز','بررسی دستی باید سابقه داشته باشد. تصمیم نهایی مالی تا تعیین سیاست مغایرت در این طرح اجرا نمی‌شود.',['case','mismatch'],()=>block('🔍 مغایرت واریز',
+ data([['شناسه پرداخت',copy(memo)],['مبلغ فاکتور',coins(state.deposit)],['دریافتی',coins(state.deposit+unit/10n)]])+info('مالکیت واریز و دلیل اختلاف را بررسی کنید.','gold'),
+ row(go('pending','بررسی دوباره تراکنش','blue'))+row(go('case','مشاهده پرونده در وب'))+row(ret('admin'))));
+page('funds','موجودی و نرخ','پرداخت مشتری جزو موجودی قابل فروش در نظر گرفته نمی‌شود.',['pause','connection'],()=>block('📊 موجودی و نرخ',
+ data([['سرمایه تاییدشده','19 TON'],['تعهدها','1.5 TON'],['ذخیره کارمزد','0.02 TON'],['قابل فروش','17.48 TON']])+
+ more('آخرین نرخ‌ها · ۱۴:۲۰',data([['هر TON در کیف پول','2.4 USDT'],['هر تتر در Swap Wallet',money(295000)],['نرخ فروش',money(rate)]])),
+ row(go('pause','توقف فروش','red'))+row(ret('admin'))));
+page('pause','توقف فروش','دلیل و تایید دوباره برای توقف لازم است. این نمونه فقط دلیل ساختگی را می‌پذیرد.',['paused'],()=>block('⏸ توقف فروش TON',
+ '<p>دلیل توقف را بفرستید. پس از تایید، خرید تازه متوقف می‌شود و سفارش‌های قبلی پیگیری می‌شوند.</p>',row(ret('admin')),'بررسی ارتباط کیف پول'));
+page('paused','تایید توقف','این دکمه فقط پیام تایید نمایشی نشان می‌دهد. تنظیمات تغییر نمی‌کنند.',['audit'],()=>block('توقف فروش را تایید می‌کنید؟',
+ data([['وضعیت جدید','توقف خرید جدید'],['دلیل','بررسی ارتباط کیف پول']]),row(go('mock','تایید توقف','red'),go('admin','انصراف'))));
+page('catalog','ویرایشگر مرکزی','مسیر مدیریت، تنظیمات، مدیریت ظاهر و منوها. عنوان، پیام، جایگزین ساده، خطاها و دکمه‌ها در همان فهرست قرار می‌گیرند.',['emoji','styled'],()=>block('🎨 ظاهر و پیام‌های TON',
+ '<p>متن یا دکمه مورد نظر را انتخاب کنید.</p>'+more('متغیرهای الزامی پیش‌فاکتور','مقدار، قیمت واحد، کارمزد و پرداخت‌کننده، جمع، مقصد، یادداشت، مانده و مهلت تایید'),
+ row(go('emoji','دکمه خرید برحسب TON','blue'))+row(go('quote','نمایش پیش‌فاکتور'),go('rates','نمایش خطای نرخ'))+row(ret('admin'))));
+page('emoji','ایموجی پرمیوم','در تلگرام، ایموجی از پیام مدیر گرفته می‌شود. برای نمایش آفلاین از شکل جایگزین استفاده شده است.',['styled'],()=>block('💎 دکمه خرید برحسب TON',
+ '<p>ایموجی دلخواهتان را بفرستید. برای نسخه ساده، شکل معمولی را هم بررسی کنید.</p>'+data([['رنگ','آبی'],['عنوان','خرید برحسب TON']]),row(go('styled','پیش‌نمایش','blue'))+row(ret('catalog')),'💎'));
+page('styled','پیش‌نمایش دکمه','ذخیره این ظاهر به دلیل نیازی ندارد. رندر ایموجی پرمیوم به مجوز ربات و پشتیبانی تلگرام وابسته است.',['buy'],()=>block('🎨 پیش‌نمایش دکمه',
+ '<p>این تغییر در منوی خرید TON برای همه مشتریان نمایش داده می‌شود.</p>'+more('نمایش ساده','💎 خرید برحسب TON'),
+ row(go('buy','💎 خرید برحسب TON','blue'))+row(go('mock','ذخیره تغییرات','yes'),go('catalog','انصراف'))));
+const panel=s=>'<div class="panel">'+s+'</div>';
+const btn=(id,label,alt=false)=>go(id,label,'btn'+(alt?' alt':''));
+const actions=(...buttons)=>'<div class="actions">'+buttons.join('')+'</div>';
+const warning=s=>'<div class="warn">'+s+'</div>';
+const stats=rows=>'<div class="stats">'+rows.map(([name,value])=>panel('<small>'+name+'</small><b>'+value+'</b>')).join('')+'</div>';
+const fields=rows=>'<div class="fields">'+rows.map(([name,value])=>'<label>'+name+
+ (Array.isArray(value)?'<select>'+value.map(v=>'<option>'+v+'</option>').join('')+'</select>':'<input readonly value="'+text(value)+'">')+'</label>').join('')+'</div>';
+const table=(head,rows)=>'<div class="scroll"><table><thead><tr>'+head.map(c=>'<th>'+c+'</th>').join('')+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map(c=>'<td>'+c+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>';
+const webPage=(id,title,note,render)=>page(id,title,note,[],render);
+webPage('sales','سفارش‌های TON','وضعیت تحویل و نتیجه مالی هر سفارش را جداگانه بررسی کنید.',()=>
+ stats([['تحویل قطعی','۱ سفارش'],['در انتظار نتیجه','۱ سفارش'],['مغایرت واریز','۱ مورد']])+
+ panel('<h2>سفارش‌ها</h2><div class="fields"><label>جستجوی شناسه<input id="search" placeholder="ST-2841" dir="ltr"></label><label>وضعیت<select id="filter"><option>همه</option><option>تحویل شد</option><option>نامشخص</option></select></label></div>'+
+ table(['شناسه','مقدار','مبلغ (تومان)','وضعیت',''],[[order,coins(state.nano),fa(payment()),'تحویل شد',go('cost','جزئیات')],[pendingOrder,coins(1500000000n),'۱٬۱۱۵٬۱۰۰','نامشخص',go('detail','پیگیری در ربات')]])+
+ '<p id="empty" hidden>سفارشی پیدا نشد.</p><small>صفحه ۱ از ۱</small>'));
+webPage('cost','جزئیات سفارش','اطلاعات مالی نمونه پس از تایید تحویل در مقصد',()=>
+ panel('<div class="between"><h2>'+order+'</h2><span class="pill">تحویل شد</span></div>'+
+ data([['شناسه انتقال',copy(tx)],['مقدار تحویل',coins(state.nano)],['مبلغ سند برداشت',money(payment())],['هزینه واقعی تامین',money(cost())],['هزینه واقعی ارسال',money(fee())],['سود خالص',money(payment()-cost()-fee())]])+
+ '<p>کارمزد از سود فروشگاه کسر شده است.</p>'+actions(btn('receipt','رسید مشتری'),btn('sales','بازگشت',true))));
+webPage('incoming','واریزهای TON','واریزهای منطبق، مبالغ معلق و دریافت‌های دیرهنگام',()=>
+ panel(table(['شناسه پرداخت','دریافت','وضعیت',''],[[copy(memo),coins(state.deposit+unit/10n),'مغایرت مبلغ',go('case','پرونده')],['بدون شناسه','0.7 TON','در انتظار بررسی',go('pending','پیگیری')]])));
+webPage('case','بررسی مغایرت','فقط مالک می‌تواند پس از بررسی مدارک و مالکیت پرداخت درباره مغایرت تصمیم بگیرد.',()=>
+ panel('<h2>مغایرت مبلغ</h2>'+data([['شناسه پرداخت',copy(memo)],['مبلغ مورد انتظار',coins(state.deposit)],['مبلغ دریافتی',coins(state.deposit+unit/10n)],['اعتبار ثبت شده','صفر تومان']])+warning('پرداخت جدید یا اعتباردهی خودکار انجام نمی‌شود.')+actions(btn('pending','استعلام همان تراکنش'),btn('incoming','بازگشت',true))));
+webPage('risk','قیمت‌گذاری و ریسک','مقادیر فرم‌ها فقط نمونه هستند. تغییرات نمایشی ذخیره نمی‌شوند.',()=>
+ panel('<h2>نرخ فروش TON</h2>'+data([['کیف پول تامین و ارسال','2.4 USDT'],['Swap Wallet · هر تتر',money(295000)],['قیمت پایه هر TON',money(base)],['نرخ فروش هر TON',money(rate)]])+
+ fields([['فاصله دریافت نرخ (دقیقه)','۵'],['اعتبار پیش‌فاکتور (ثانیه)','۱۲۰'],['حداکثر عمر نرخ (ثانیه)','۳۰۰'],['روش سود',['درصدی','ثابت']],['سود نمونه','۵ درصد'],['حداقل سود (تومان)','۵٬۰۰۰'],['سقف کارمزد شبکه (TON)','0.02'],['هشدار موجودی (TON)','۲']])+
+ warning('در صورت افزایش هزینه یا افت سود زیر حد تعیین شده، فروش متوقف می‌شود.')+actions(btn('review','مرور تغییر نمونه'),btn('audit','سابقه تغییرات',true))));
+webPage('limits','فروش و واریز','حدود فروش، ذخیره کارمزد و مهلت واریز مستقل هستند.',()=>
+ panel('<h2>موجودی فروشگاه</h2>'+data([['سرمایه تاییدشده','19 TON'],['تعهدها','1.5 TON'],['ذخیره کارمزد','0.02 TON'],['قابل فروش','17.48 TON']])+
+ fields([['فروش TON','خاموش'],['واریز TON','خاموش'],['حداقل خرید (TON)','0.5'],['حداکثر خرید (TON)','10'],['حداقل واریز (TON)','0.1'],['حداکثر واریز (TON)','10'],['مهلت واریز (دقیقه)','۱۰'],['ذخیره کارمزد (TON)','0.02']])+
+ warning('برای فعال‌سازی، اتصال منابع و مجوز مالک لازم است.')+actions(btn('connection','بررسی پیش‌نیازها'))));
+webPage('connection','اتصال سرویس‌ها','تنظیمات اتصال فقط برای مالک در دسترس است. این پیش‌نمایش هیچ اطلاعات محرمانه‌ای دریافت نمی‌کند.',()=>
+ panel('<h2>کیف پول تامین و ارسال</h2>'+data([['محیط','آزمایشی'],['توانایی مورد نیاز','نرخ قابل اجرا، موجودی، ارسال و استعلام'],['وضعیت','ثبت نشده']])+warning('اتصال کیف پول و آزمون نسخه جاری لازم است.')+actions(btn('locked','ثبت یا تعویض دسترسی'),btn('locked','بررسی اتصال',true)))+
+ panel('<h2>Swap Wallet</h2>'+data([['کاربرد','فقط قیمت تومانی تتر'],['وضعیت','ثبت نشده']])+warning('پیش از فعال‌سازی، واحد و زمان نرخ باید تایید شوند.')+actions(btn('locked','تنظیم اتصال'),btn('locked','بررسی اتصال',true))));
+webPage('review','تایید تغییر حساس','تغییر تنظیمات بر سفارش‌های پذیرفته شده اثر ندارد.',()=>panel('<h2>تغییر فاصله دریافت نرخ</h2>'+data([['مقدار فعلی','۵ دقیقه'],['مقدار جدید','۳ دقیقه'],['عامل','مالک'],['دلیل','کاهش تاخیر دریافت نرخ']])+actions(btn('mock','تایید تغییر نمونه'),btn('risk','انصراف',true))));
+webPage('access','دسترسی‌ها','فقط مالک می‌تواند مجوزهای مدیر را تغییر دهد.',()=>panel('<h2>مدیریت TON</h2>'+data([['مدیر فعال','ندارد'],['اطلاعات اتصال','فقط مالک'],['تنظیم حدود و کارمزد','مالک'],['بررسی مغایرت واریز','فقط مالک'],['شخصی‌سازی پیام‌ها','مالک یا مدیر دارای مجوز ظاهر']])+actions(btn('audit','تاریخچه فعالیت‌ها'))));
+webPage('audit','تاریخچه فعالیت‌ها','نمونه ثبت تغییرات حساس، بدون نمایش کلید یا اطلاعات مشتری',()=>panel(table(['زمان تهران','عامل','تغییر','دلیل'],[['۱۴:۲۰','مالک','فاصله نرخ از ۵ به ۳ دقیقه','کاهش تاخیر دریافت نرخ'],['۱۴:۱۲','مالک','توقف فروش','بررسی ارتباط کیف پول'],['۱۳:۲۷','مالک','ویرایش دکمه خرید','نیازی به دلیل ندارد']])));
+function renderWeb(id){
+ const groups=menu[2][1],index=groups.findIndex(g=>g.includes(id)),group=groups[index];
+ const navItems=[groups[0],groups[1],['دسترسی‌ها','access'],['تاریخچه فعالیت‌ها','audit']];
+ const symbols=['<rect x="3" y="5" width="18" height="15" rx="3"/><path d="M21 11h-7v4h7"/>','<circle cx="12" cy="12" r="4"/><path d="M4 3v18M20 3v18M1 10h6M17 15h6"/>','<path d="M12 2 3 6v6q1 6 9 10 8-4 9-10V6zM8 11l3 3 5-5"/>','<circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/>'];
+ return `<div class="web"><aside><div class="flex">${mark}<div><h2>استارینو</h2><small>پنل مدیریت</small></div></div>`+
+ navItems.map(([label,start,...items],i)=>`<button data-go="${start}" ${[start,...items].includes(id)?'aria-current="page"':''}>${icon(symbols[i])}${label}</button>`).join('')+
+ `</aside><section><header class="between"><span>پنل مدیریت ‌/‌ ${group[0]}</span><span>مالک ‌·‌ نسخه نمایشی</span></header><div class="work"><h1>${labels[id]}</h1><p>${notes[id]}</p>`+
+ '<nav class="breadcrumbs">'+group.slice(1).filter(x=>!['review','case','cost'].includes(x)||id===x).map(x=>`<button data-go="${x}" ${x===id?'aria-current="page"':''}>${labels[x]}</button>`).join('')+'</nav>'+
+ pages[id]()+'</div></section></div>';
+}
+function phone(id){
+ const {title,body,buttons,entry,time}=pages[id]();
+ const composer=entry===null?`<span>پیام</span><button data-go="home" aria-label="کیبورد اصلی">${kb}</button>`:
+ `<input autocomplete="off" spellcheck="false" maxlength="100" aria-label="پیام آزمایشی" id="entry" value="${text(entry)}"><button data-go="send" aria-label="ارسال پیام نمونه">${send}</button>`;
+ return `<section class="device"><div class="phone"><header><button data-go="back" aria-label="بازگشت">${back}</button>${logo}<div><h3>استارینو</h3><small>ربات</small></div><span class="more">${time}</span></header>
+ <div class="chat"><div class="day">امروز</div><div class="bubble"><h2>${title}</h2>${body}<div class="time">${time}</div></div>${buttons}</div>
+ <div class="composer ${entry===null?'':'active'}">${smile}${composer}</div></div></section>`;
+}
+function render(){
+ const id=current,m=modeOf(id),ids=all(m),i=ids.indexOf(id);
+ $('tabs').innerHTML=menu.map(([label],j)=>`<button data-jump="${tabRoots[j]}" ${m===j?'aria-current="page"':''}>${label}</button>`).join('');
+ if(m===2){$('view').innerHTML=renderWeb(id);return}
+ const next=ids[(i+1)%ids.length],prev=ids[(i+ids.length-1)%ids.length];
+ const groups=menu[m][1];
+ const rail=groups.map(([group,...screens])=>`<h3>${group}</h3>`+screens.map(s=>`<button data-jump="${s}" ${id===s?'aria-current="step"':''}><span>${fa(ids.indexOf(s)+1)}</span>${labels[s]}</button>`).join('')).join('');
+ const select=groups.map(([group,...screens])=>`<optgroup label="${group}">`+screens.map(s=>`<option value="${s}" ${id===s?'selected':''}>${labels[s]}</option>`).join('')+'</optgroup>').join('');
+ const jump=`<div class="jump"><button data-jump="${prev}" aria-label="نمای قبلی">‹</button><select aria-label="انتخاب مرحله" id="steps">${select}</select><button data-jump="${next}" aria-label="نمای بعدی">›</button></div>`;
+ const notesBox=`<aside class="notes"><div class="caption">نمای ${fa(i+1)} از ${fa(ids.length)}</div><h2>${labels[id]}</h2><p>${notes[id]}</p><h3>نماهای مرتبط</h3>`+
+ related[id].map(s=>`<button data-jump="${s}">${labels[s]} <span>←</span></button>`).join('')+
+ '<p class="foot">مبلغ‌ها، زمان‌ها و شناسه‌ها نمونه‌اند. هیچ پیامی به تلگرام ارسال نمی‌شود. اطلاعات واقعی وارد نکنید.</p></aside>';
+ $('view').innerHTML=jump+'<div class="studio"><nav class="rail" aria-label="مراحل بررسی">'+rail+'</nav>'+phone(id)+notesBox+'</div>';
+ const item=document.querySelector('.rail [aria-current]');
+ if(item)item.parentNode.scrollTop=item.offsetTop-item.parentNode.offsetTop-item.parentNode.clientHeight/2;
+}
+function notice(s){
+ clearTimeout(timer);$('toast').textContent=s;
+ timer=setTimeout(()=>$('toast').textContent='',3200);
+}
+function jump(id){
+ state=defaults();historyStack=[];
+ if(id==='short')state.balance=500000n;
+ if(id==='budget')state.method='budget';
+ current=id;render();window.scrollTo(0,0);
+}
+function visit(id){
+ if(id===current)return;
+ if(id==='back'){
+   const target=historyStack.pop();
+   if(!target)return jump(modeOf(current)===1?'admin':(current==='buy'?'services':(current==='services'||current==='credit'?'home':'buy')));
+   current=target.id;state=target.state;
+ }else{
+   historyStack.push({id:current,state:{...state}});
+   current=id;
+ }
+ render();window.scrollTo(0,0);
+}
+function sendInput(){
+ const s=$('entry').value.trim();
+ const raw=s.replace(/[۰-۹]/g,x=>String(x.charCodeAt(0)-1776)).replace(/[٠-٩]/g,x=>String(x.charCodeAt(0)-1632)).replace(/[٬,]/g,'').replace('٫','.');
+ if(current==='amount'||current==='budget'||current==='deposit'){
+   const budget=current==='budget';
+   if(/[٬,]/.test(s)&&(!budget||!/^([۰-۹٠-٩0-9]{1,3})([٬,][۰-۹٠-٩0-9]{3})+$/.test(s)))return notice('جداکننده‌های عدد را بررسی کنید.');
+   if(!raw.match(budget?/^\d{1,12}$/:/^\d{1,3}(\.\d{1,9})?$/))return notice(budget?'مبلغ را به تومان و بدون اعشار وارد کنید.':'مقدار TON باید عددی با حداکثر ۹ رقم اعشار باشد.');
+   const [a,b='']=raw.split('.');
+   const nano=budget?BigInt(a)*unit/rate:BigInt(a)*unit+BigInt(b.padEnd(9,'0'));
+   if(nano>10n*unit||nano<(current==='deposit'?unit/10n:unit/2n))return notice(current==='deposit'?'مقدار نمونه بین ۰٫۱ تا ۱۰ TON است.':'مقدار نمونه بین ۰٫۵ تا ۱۰ TON است.');
+   if(current==='deposit'){state.deposit=nano;return visit('invoice')}
+   state.method=current;state.budget=budget?BigInt(a):0n;state.nano=nano;
+   return visit(payment()>state.balance?'short':'summary');
+ }
+ if(current==='address'||current==='invalid'){
+   if(s===destination)return visit('memo');
+   if(current==='invalid')return notice('برای این نمایش از آدرس نمونه استفاده کنید.');
+   return visit('invalid');
+ }
+ if(current==='memo'){
+   if(!s||s.length>64||/[\u0000-\u001f\u202a-\u202e\u2066-\u2069]/.test(s))return notice('یک یادداشت کوتاه و خوانا بنویسید یا بدون یادداشت ادامه دهید.');
+   state.comment=s;return visit('quote');
+ }
+ if(current==='queue')return s===pendingOrder?visit('detail'):notice('سفارش نمونه پیدا نشد.');
+ if(current==='pause')return s==='بررسی ارتباط کیف پول'?visit('paused'):notice('برای ادامه از دلیل نمونه استفاده کنید.');
+ if(current==='emoji')return visit('styled');
+}
+function navigate(id){
+ if(id==='send')return sendInput();
+ if(id==='home')return jump('home');
+ if(id==='pending')return notice('بررسی ادامه دارد. نتیجه تازه‌ای دریافت نشده است.');
+ if(id==='mock')return notice('تایید نمایشی انجام شد. تنظیمی ذخیره نشد.');
+ if(id==='locked')return notice('اتصال و ثبت کلید در پیش‌نمایش غیرفعال است.');
+ if(id==='cancel')return visit(current==='deposit'?'credit':'buy');
+ if(id==='afterCredit'){state.balance+=depositValue();historyStack=[];current='buy';render();return}
+ if(id==='skip'){state.comment='';return visit('quote')}
+ if(id==='admin')return jump(id);
+ visit(id);
+}
+document.addEventListener('click',async e=>{
+ const button=e.target.closest('button');if(!button)return;
+ $('toast').textContent='';
+ const {jump:id,go:to,copy:v}=button.dataset;
+ if(id)return jump(id);
+ if(to)return navigate(to);
+ if(v){
+   try{await navigator.clipboard.writeText(v);notice('کپی شد.')}
+   catch{
+     const r=document.createRange();r.selectNodeContents(button.querySelector('code'));
+     const sel=window.getSelection();sel.removeAllRanges();sel.addRange(r);
+     notice('متن انتخاب شد. از گزینه کپی دستگاهتان استفاده کنید.');
+   }
+ }
+});
+document.addEventListener('keydown',e=>{if(e.target.id==='entry'&&e.key==='Enter'&&!e.repeat&&!e.isComposing)sendInput()});
+document.addEventListener('change',e=>{if(e.target.id==='steps')jump(e.target.value)});
+document.addEventListener('input',e=>{
+ if(!['search','filter'].includes(e.target.id))return;
+ let visible=0;
+ for(const tr of document.querySelectorAll('tbody tr')){
+   tr.hidden=!tr.cells[0].textContent.toUpperCase().includes($('search').value.toUpperCase())||($('filter').value!=='همه'&&tr.cells[3].textContent!==$('filter').value);
+   if(!tr.hidden)visible++;
+ }
+ $('empty').hidden=!!visible;
+});
+render();
+</script>
+</body>
+</html>
