@@ -333,3 +333,54 @@ def test_caps_before_opening_socket(stream: Stream) -> None:
         stream.connect.assert_not_called()
 
     asyncio.run(scenario())
+
+
+def test_protocol_fee_already_in_net_and_snapshot_not_reusable(stream: Stream) -> None:
+    async def scenario() -> None:
+        data = _wire()
+        data["protocol_fee_units"] = "17"
+        data["swap"]["routes"][0]["steps"][0]["chunks"][0]["output_units"] = str(
+            _COVER[2] + 17
+        )
+        stream.open(data)
+        async with Omniston().quote(input_micro=_COVER[1]) as live:
+            q = live.current()
+            assert q.protocol_fee_nano == 17
+            q.require_coverage(100 * NANO, 235_000_835)
+        with pytest.raises(QuoteUnavailable):
+            live.check(q)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        '{"jsonrpc":"2.0","id":2,"result":47}',
+        '{"jsonrpc":"2.0","id":1,"result":true}',
+        '{"jsonrpc":"2.0","id":1,"error":{"message":"private"}}',
+        '{"jsonrpc":"2.0","id":1,"result":47,"result":47}',
+    ],
+)
+def test_malformed_subscription_no_retry(stream: Stream, response: str) -> None:
+    async def scenario() -> None:
+        stream.queue.put_nowait(response)
+        with pytest.raises(QuoteUnavailable) as exc:
+            async with Omniston().quote(input_micro=10_000_000):
+                pytest.fail("invalid subscription")
+        assert "private" not in str(exc.value) and len(stream.sent) == 1
+        stream.connect.return_value.__aexit__.assert_awaited_once()
+
+    asyncio.run(scenario())
+
+
+def test_immediate_withdrawal_hides_first_offer(stream: Stream) -> None:
+    async def scenario() -> None:
+        stream.open(_wire())
+        stream.queue.put_nowait(_event({"no_quote": {}}))
+        with pytest.raises(QuoteUnavailable, match="no_quote"):
+            async with Omniston().quote(input_micro=_COVER[1]):
+                pytest.fail("withdrawn quote")
+        assert stream.sent[-1]["method"] == _RPC + ".unsubscribe"
+
+    asyncio.run(scenario())

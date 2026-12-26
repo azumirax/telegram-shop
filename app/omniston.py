@@ -207,6 +207,8 @@ class _Request:
         return json.dumps({"jsonrpc": "2.0", "id": 1, "method": _RPC, "params": params})
 
     def parse(self, event: dict[str, object], rfq_id: str) -> Offer:
+        if "no_quote" in event:
+            raise QuoteUnavailable("no_quote")
         data = _object(event.get("quote_updated"))
         swap = _object(data.get("swap"))
         if (
@@ -393,5 +395,4 @@ class Omniston:
             finally:
                 live._offer = None
                 watcher.cancel()
-                with suppress(asyncio.CancelledError):
-                    await watcher
+                await asyncio.gather(watcher, return_exceptions=True)
