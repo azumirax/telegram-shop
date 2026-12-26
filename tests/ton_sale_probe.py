@@ -23,6 +23,7 @@ from app.rules import Method, change_policy, load_policy
 from app.shop import ConflictError, Shop
 from app.ton_dispatch import Dispatcher, Evidence, Prepared
 from app.ton_pricing import NANO, Pricing, Rate, RateBook
+from app.ton_reports import summary, tracking
 from app.ton_sales import Sale, TrialSales, inventory, record_stock
 from app.ton_settings import (
     TonSettings,
@@ -32,8 +33,8 @@ from app.ton_settings import (
 )
 from app.wallet import manual_credit, statement
 
-_A = 99001
-_B = 99002
+_A = 919401
+_B = 919402
 _ADDRESS = "0QAAAQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eH_vs"
 _FEE = 1_000_000
 _POLICY = Pricing(
@@ -138,7 +139,8 @@ async def exercise(engine: AsyncEngine) -> None:
     async with engine.begin() as db:
         prior = await load_policy(db)
         await db.execute(
-            text("INSERT INTO shop.customers(user_id) VALUES (99001),(99002)")
+            text("INSERT INTO shop.customers(user_id) VALUES (:a),(:b)"),
+            {"a": _A, "b": _B},
         )
     rules = prior.rules.model_copy(
         update={"methods": (Method.MANUAL,), "minimum": 1, "maximum": 650000}
@@ -207,6 +209,16 @@ async def trade(engine: AsyncEngine, shop: Shop) -> None:
                 budget=None if half else 148680,
             )
             assert s.price.total == (371700 if half else 148680)
+            duplicate = await sales.issue(
+                a,
+                s.order.id,
+                address=_ADDRESS,
+                memo="نمونه",
+                fee_nano=_FEE,
+                nano=NANO // 2 if half else None,
+                budget=None if half else 148680,
+            )
+            assert duplicate == s
             return s.order.id
 
     async def confirm(uid: int, key: UUID) -> Stage:
@@ -258,8 +270,18 @@ async def trade(engine: AsyncEngine, shop: Shop) -> None:
     assert network.calls == 1
     fresh = Dispatcher(engine, sales, network, 3)
     assert await fresh.recover_one() == Stage.UNKNOWN
+    snapshot = await summary(shop, _A, sales.wallet)
+    assert snapshot.matches and snapshot.pending == 1 and snapshot.held_toman == 371700
     good = network.proof()
     for bad in [
+        replace(
+            good,
+            outcome="not_sent",
+            nano=0,
+            outgoing=None,
+            incoming=None,
+            history_through=now(),
+        ),
         replace(good, final=False),
         replace(good, nano=1),
         replace(good, incoming=None),
@@ -278,6 +300,12 @@ async def trade(engine: AsyncEngine, shop: Shop) -> None:
     await asyncio.gather(fresh.process(key), worker.process(key))
     assert await worker.process(key) == Stage.DELIVERED and network.calls == 1
     async with user(uid) as a:
+        receipt = await tracking(a, key)
+        assert (
+            receipt.paid == 371700
+            and receipt.receipt == good.receipt
+            and receipt.balance_after == 228300
+        )
         w2 = await statement(a)
         assert w2.matches and w2.balance == 228300 and not w2.purchase_hold
         assert w2.remaining == w.remaining and w2.credited_today == 600000
@@ -317,6 +345,20 @@ async def trade(engine: AsyncEngine, shop: Shop) -> None:
             )
             == 1
         )
+    totals = await summary(shop, _A, sales.wallet)
+    assert totals.matches and not totals.pending and totals.held_toman == 0
+    assert (totals.revenue, totals.cost, totals.fee, totals.profit) == (
+        371700,
+        350000,
+        700,
+        21000,
+    )
+    try:
+        await summary(shop, _B, sales.wallet)
+    except PermissionError:
+        pass
+    else:
+        raise AssertionError("Report exposed")
     try:
         async with engine.begin() as db:
             await db.execute(

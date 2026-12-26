@@ -148,6 +148,16 @@ async def cancel(action: CustomerAction, key: UUID) -> Stage:
     return await _transition(action.db, order, Stage.CANCELLED, "customer_cancelled")
 
 
+async def expire(action: CustomerAction, order: Order) -> Stage:
+    if (
+        order.user_id != action.profile.user_id
+        or order.state != Stage.QUOTED
+        or await _now(action.db) < order.expires_at
+    ):
+        raise ConflictError
+    return await _transition(action.db, order, Stage.EXPIRED, "quote_expired")
+
+
 async def reserve(action: CustomerAction, order: Order) -> Stage:
     """زیر قفل حساب و موجودی سرویس، همان ردیف سفارش نقش کار پایدار را دارد."""
     if order.user_id != action.profile.user_id or order.state != Stage.QUOTED:

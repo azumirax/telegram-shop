@@ -88,7 +88,10 @@ async def record_stock(
         raise ValueError("Invalid inventory entry")
     async with shop.engine.begin() as db:
         await owner_only(shop, db, actor)
-        await inventory(db, wallet)
+        stock = await inventory(db, wallet)
+        # Keep the acquisition basis stable until all outstanding sales settle.
+        if stock.held:
+            raise ConflictError
         created = await db.scalar(
             text("""
             INSERT INTO shop.ton_stock(source,wallet,sandbox,nano,cost,actor_id,reason)
@@ -174,6 +177,18 @@ class TrialSales:
             raise PermissionError
         validate_destination(address, memo, testnet=True)
         db = action.db
+        if await db.scalar(
+            text("SELECT EXISTS(SELECT 1 FROM shop.orders WHERE id=:id)"), {"id": key}
+        ):
+            existing = await self.read(action, key)
+            if (
+                existing.address,
+                existing.memo,
+                existing.price.budget,
+                None if existing.price.budget is not None else existing.price.nano,
+            ) != (address, memo, budget, nano):
+                raise ConflictError
+            return existing
         version = await load_settings(db)
         policy = version.value.pricing
         if policy is None or not version.value.sale_enabled:
@@ -251,7 +266,7 @@ class TrialSales:
         stock = await inventory(db, self.wallet)
         now = await _now(db)
         if now >= order.expires_at:
-            return await orders.reserve(action, order)
+            return await orders.expire(action, order)
         if version.revision != sale.revision:
             raise ConflictError
         sale.price.require_live(now)

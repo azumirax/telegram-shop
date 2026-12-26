@@ -46,6 +46,7 @@ class Prepared:
             or self.valid_until <= now
             or type(self.message) is not bytes
             or len(self.message) != 32
+            or not any(self.message)
         ):
             raise ValueError("Invalid prepared transfer")
 
@@ -66,6 +67,7 @@ class Evidence:
     outgoing: bytes | None
     incoming: bytes | None
     native: bool
+    history_through: datetime | None = None
 
     def matches(self, sale: Sale, message: bytes) -> bool:
         if (
@@ -74,9 +76,11 @@ class Evidence:
             or self.native is not True
             or self.payment != sale.order.payment_id
             or self.wallet != sale.wallet
+            or type(self.message) is not bytes
             or self.message != message
             or type(self.receipt) is not bytes
             or len(self.receipt) != 32
+            or not any(self.receipt)
             or type(self.fee_nano) is not int
             or self.fee_nano < 0
             or type(self.nano) is not int
@@ -97,6 +101,8 @@ class Evidence:
             and self.nano == sale.price.nano
             and type(self.outgoing) is bytes
             and len(self.outgoing) == 32
+            and any(self.outgoing)
+            and type(self.incoming) is bytes
             and self.incoming == self.outgoing
         )
 
@@ -189,13 +195,23 @@ class Dispatcher:
             sale = await self.sales.read(account, key)
             if sale.order.state != Stage.UNKNOWN:
                 return sale.order.state
-            message = await db.scalar(
-                text("""
-                SELECT reference FROM shop.order_events WHERE order_id=:id AND state='unknown'
+            attempt = (
+                await db.execute(
+                    text("""
+                SELECT reference,(detail->>'valid_until')::timestamptz AS deadline
+                FROM shop.order_events WHERE order_id=:id AND state='unknown'
             """),
-                {"id": key},
-            )
-            if not message or not result.matches(sale, message):
+                    {"id": key},
+                )
+            ).one()
+            if not attempt.reference or not result.matches(sale, attempt.reference):
+                return Stage.UNKNOWN
+            # A timeout or a negative lookup before expiry is not final proof.
+            if result.outcome == "not_sent" and (
+                result.history_through is None
+                or result.history_through.utcoffset() is None
+                or not attempt.deadline <= result.history_through <= await _now(db)
+            ):
                 return Stage.UNKNOWN
             stock = await inventory(db, sale.wallet)
             delivered = result.outcome == "delivered"
