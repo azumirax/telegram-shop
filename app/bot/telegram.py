@@ -34,24 +34,31 @@ from app.bot.formatting import code_entities, plain_text, rich_text, rtl_prose
 from app.bot.views import Option, View
 
 
-def _key(b: Button, simple: bool, *, contact: bool = False) -> KeyboardButton:
+def _key(
+    b: Button, simple: bool, *, contact: bool = False, no_styles: bool = False
+) -> KeyboardButton:
     icon = None if simple else b.custom_emoji_id or None
     return KeyboardButton(
         text=b.title if icon else b.label,
         icon_custom_emoji_id=icon,
         style=None
-        if b.color == "default" or (simple and b.color != "danger")
+        if no_styles or b.color == "default" or (simple and b.color != "danger")
         else b.color,
         request_contact=True if contact else None,
     )
 
 
 def reply(
-    app: Appearance, manager: bool, simple: bool, *, editor: bool = False
+    app: Appearance,
+    manager: bool,
+    simple: bool,
+    *,
+    editor: bool = False,
+    no_styles: bool = False,
 ) -> ReplyKeyboardMarkup:
     # Telegram wire arrays run left-to-right. Domain position 1 is the right edge.
     buttons = [
-        [_key(app.buttons[key], simple) for key in reversed(row)]
+        [_key(app.buttons[key], simple, no_styles=no_styles) for key in reversed(row)]
         for row in keyboard(app, manager, editor=editor)
     ]
     return ReplyKeyboardMarkup(
@@ -63,7 +70,14 @@ def _contact(
     app: Appearance, simple: bool
 ) -> ReplyKeyboardMarkup | ReplyKeyboardRemove:
     keys = [
-        [_key(app.buttons[key], simple, contact=key == "send_contact")]
+        [
+            _key(
+                app.buttons[key],
+                simple,
+                contact=key == "send_contact",
+                no_styles=simple,
+            )
+        ]
         for key in ("send_contact", "cancel")
         if app.buttons[key].visible
     ]
@@ -74,7 +88,9 @@ def _contact(
     )
 
 
-def inline(view: View, nonce: str, simple: bool) -> InlineKeyboardMarkup:
+def inline(
+    view: View, nonce: str, simple: bool, *, no_styles: bool = False
+) -> InlineKeyboardMarkup:
     lines = [
         [
             InlineKeyboardButton(
@@ -82,7 +98,7 @@ def inline(view: View, nonce: str, simple: bool) -> InlineKeyboardMarkup:
                 callback_data=None if item.url else nonce + ":" + item.action,
                 url=item.url or None,
                 style=None
-                if item.color == "default" or (simple and item.color != "danger")
+                if no_styles or item.color == "default" or (simple and not item.is_back)
                 else item.color,
                 icon_custom_emoji_id=None if simple else item.custom or None,
             )
@@ -278,20 +294,13 @@ async def display(
                 raise ValueError("Contact requests need an appearance")
             markup = _contact(anchor, simple)
         elif anchor is not None:
-            markup = reply(anchor, manager, simple, editor=editor)
+            markup = reply(anchor, manager, simple, editor=editor, no_styles=no_styles)
         else:
-            markup = None if using_rich else inline(view, d.nonce, simple)
-        if no_styles and isinstance(
-            markup, (InlineKeyboardMarkup, ReplyKeyboardMarkup)
-        ):
-            rows = (
-                markup.keyboard
-                if isinstance(markup, ReplyKeyboardMarkup)
-                else markup.inline_keyboard
+            markup = (
+                None
+                if using_rich
+                else inline(view, d.nonce, simple, no_styles=no_styles)
             )
-            for row in rows:
-                for button in row:
-                    button.style = None
         mode = None if simple else "HTML"
         options = LinkPreviewOptions(is_disabled=True)
         try:
@@ -316,7 +325,7 @@ async def display(
                     entities=entities or None,
                     reply_markup=markup
                     if isinstance(markup, InlineKeyboardMarkup)
-                    else inline(view, d.nonce, simple),
+                    else inline(view, d.nonce, simple, no_styles=no_styles),
                     link_preview_options=options,
                 )
                 return message
@@ -360,7 +369,7 @@ async def display(
         await bot.edit_message_reply_markup(
             chat_id=actor,
             message_id=sent.message_id,
-            reply_markup=inline(view, d.nonce, simple),
+            reply_markup=inline(view, d.nonce, simple, no_styles=no_styles),
         )
     return sent.message_id
 

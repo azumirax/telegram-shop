@@ -8,6 +8,7 @@ from aiogram.types import InputRichBlockUnion
 
 from app.access import Permission
 from app.appearance import (
+    BACK_ACTIONS,
     BUTTONS,
     CUSTOMER,
     MESSAGE_GROUP,
@@ -49,6 +50,7 @@ class Option:
     custom: str = ""
     fallback: str = ""
     url: str = ""
+    is_back: bool = False
 
 
 @dataclass(slots=True)
@@ -88,7 +90,12 @@ class View:
 
 
 def choice(
-    b: Button, action: str, *, show_hidden: bool = False, url: str = ""
+    b: Button,
+    action: str,
+    *,
+    show_hidden: bool = False,
+    url: str = "",
+    origin: str = "",
 ) -> Option:
     suffix = " ◌" if show_hidden and not b.visible else ""
     return Option(
@@ -98,6 +105,7 @@ def choice(
         b.custom_emoji_id,
         b.label + suffix,
         url,
+        (origin or action) in BACK_ACTIONS,
     )
 
 
@@ -105,7 +113,7 @@ def _key(app: Appearance, key: str, action: str = "", *, suffix: str = "") -> Op
     b = app.buttons[key]
     if suffix:
         b = b.model_copy(update={"title": b.title + suffix})
-    return choice(b, action or key)
+    return choice(b, action or key, origin=key)
 
 
 def _controls(app: Appearance, *keys: str) -> list[Option]:

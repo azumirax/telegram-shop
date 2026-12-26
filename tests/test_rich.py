@@ -162,3 +162,25 @@ def test_private_decisions_and_pledge_support_premium_emoji_and_redaction() -> N
     assert "&lt;b&gt;" in fix.text and "شماره کارت" in fix.plain and not fix.keys
     with pytest.raises(ValueError):
         decision_view(snap, rules, "draft")
+
+
+def test_button_style_rejection_retains_code_and_drops_all_colors() -> None:
+    from app.bot.telegram import inline
+
+    app = Appearance()
+    v = View(
+        "💎 شناسه <code>ABC123</code>",
+        [[choice(app.buttons["back"], "back"), choice(app.buttons["f_reject"], "r")]],
+    )
+    reject, back = inline(v, "n", True).inline_keyboard[0]
+    assert reject.style is None and back.style == "danger"
+    bot = _bot()
+    bot.send_rich_message.side_effect = _error("BUTTON_STYLE_INVALID")
+    assert asyncio.run(display(bot, 1, v, Dialog(nonce="n"))) == 8
+    kwargs = bot.send_message.await_args.kwargs
+    assert all(b.style is None for b in kwargs["reply_markup"].inline_keyboard[0])
+    assert (
+        kwargs["entities"][0].extract_from(bot.send_message.await_args.args[1])
+        == "ABC123"
+    )
+    assert kwargs["reply_markup"].inline_keyboard[0][1].callback_data == "n:back"
