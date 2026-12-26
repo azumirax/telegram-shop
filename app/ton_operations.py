@@ -120,7 +120,7 @@ async def review(
         if not await db.scalar(
             text("""
             SELECT t.tx FROM shop.ton_incoming t LEFT JOIN shop.ton_invoices i ON t.invoice_id=i.id
-            WHERE t.tx=:tx AND t.wallet=:wallet AND t.outcome<>'credited'
+            WHERE t.tx=:tx AND (t.wallet=:wallet OR t.wallet IN (SELECT id FROM shop.ton_wallets WHERE role='receive')) AND t.outcome<>'credited'
                 AND (t.invoice_id IS NULL OR (i.user_id=:actor AND i.sandbox AND i.wallet=t.wallet))
             FOR UPDATE OF t
         """),

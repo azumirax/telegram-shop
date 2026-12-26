@@ -25,8 +25,10 @@ from app.ton_settings import (
     settings_history,
     trial_defaults,
 )
+from app.ton_wallet_api import router as wallets_router
 
 router = APIRouter(prefix="/api/ton")
+router.include_router(wallets_router)
 
 
 def _wire(values: dict[str, object]) -> dict[str, object]:

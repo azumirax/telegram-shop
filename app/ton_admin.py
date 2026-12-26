@@ -70,8 +70,8 @@ _DEPOSITS = """
       coalesce(t.received_at,i.created_at) AS at,t.nano,i.nano AS expected_nano,
       i.amount,i.expires_at
     FROM shop.ton_invoices i FULL JOIN shop.ton_incoming t ON t.invoice_id=i.id
-    WHERE (i.id IS NULL OR (i.sandbox AND i.user_id=:actor AND i.wallet=:wallet))
-      AND (t.tx IS NULL OR t.wallet=:wallet)
+    WHERE (i.id IS NULL OR (i.sandbox AND i.user_id=:actor AND (i.wallet=:wallet OR i.wallet IN (SELECT id FROM shop.ton_wallets WHERE role='receive'))))
+      AND (t.tx IS NULL OR (t.wallet=:wallet OR t.wallet IN (SELECT id FROM shop.ton_wallets WHERE role='receive')))
       AND (:q='' OR i.id::text=:q OR encode(t.tx,'hex')=:q)
 """
 

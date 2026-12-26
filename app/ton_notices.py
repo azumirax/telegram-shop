@@ -81,7 +81,7 @@ async def _claim(shop: Shop) -> Notice | None:
                 SELECT t.nano,CASE WHEN t.outcome='credited' THEN j.amount END
                 FROM shop.ton_incoming t LEFT JOIN shop.ton_invoices i ON t.invoice_id=i.id
                 LEFT JOIN shop.journal j ON j.ton_invoice_id=i.id AND j.sandbox
-                WHERE t.tx=:tx AND t.wallet=:wallet AND t.outcome=:kind
+                WHERE t.tx=:tx AND (t.wallet=:wallet OR t.wallet IN (SELECT id FROM shop.ton_wallets WHERE role='receive')) AND t.outcome=:kind
                 AND (i.id IS NULL OR (i.user_id=:actor AND i.sandbox))
             """),
                     {

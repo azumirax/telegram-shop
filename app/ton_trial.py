@@ -21,6 +21,7 @@ from app.ton_pricing import NANO
 from app.ton_runtime import SALE_WALLET, TonRuntime
 from app.ton_settings import change_settings, settings_for, trial_defaults
 from app.ton_simulation import build
+from app.ton_witness import Witness, accept_witness
 from app.ton_worker import audit
 
 
@@ -171,6 +172,10 @@ async def main(command: str, data: dict[str, Any]) -> object:
         shop = settings.shop(engine)
         if not shop or not (runtime := build(settings, shop)):
             raise PermissionError
+        if command == "witness":
+            witness = Witness.model_validate_json(json.dumps(data))
+            await accept_witness(shop, settings.panel_origin, witness)
+            return {"ownership_verified": True}
         if command == "setup":
             await setup(shop)
         elif command == "invoice":
@@ -203,7 +208,7 @@ if __name__ == "__main__":
         mode = sys.argv[1]
         payload = (
             json.loads(sys.stdin.buffer.read(32768))
-            if mode in {"invoice", "replay"}
+            if mode in {"invoice", "replay", "witness"}
             else {}
         )
         print(json.dumps(asyncio.run(main(mode, payload))))

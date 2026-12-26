@@ -31,7 +31,7 @@ _INVOICES = f"""
            CASE WHEN EXISTS ({CUSTOMER_CREDIT}) THEN 'settled'
                 WHEN EXISTS (SELECT FROM shop.ton_incoming t WHERE t.invoice_id=i.id) THEN 'review'
                 WHEN i.expires_at<=statement_timestamp() THEN 'expired' ELSE 'open' END AS state
-    FROM shop.ton_invoices i WHERE i.sandbox AND i.user_id=:uid AND i.wallet=:wallet
+    FROM shop.ton_invoices i WHERE i.sandbox AND i.user_id=:uid AND (i.wallet=:wallet OR i.wallet IN (SELECT id FROM shop.ton_wallets WHERE role='receive'))
     ORDER BY i.created_at DESC,i.id DESC LIMIT :size OFFSET :offset
 """
 

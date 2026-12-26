@@ -171,6 +171,9 @@ async def invoice(
         ):
             raise ConflictError
         return prior
+    from app.ton_wallets import require_current
+
+    await require_current(action, wallet)
     current = await load_settings(action.db)
     duration = current.value.deposit_seconds
     if (

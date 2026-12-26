@@ -273,3 +273,57 @@ def test_swap_status_is_owner_only_read_and_never_private(
         assert Decimal(response.json()["price"]) == Decimal("295000.001")
         assert "TON/USDT" not in response.text
     assert len(attempts) == 1
+
+
+def test_public_wallet_registry_never_accepts_secrets_or_production_changes(
+    db: AsyncMock,
+) -> None:
+    app.state.panel_origin = ORIGIN
+    app.state.ton_trial_receiver = "0QAAAQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eH_vs"
+    path = "/api/ton/wallets"
+    body = {
+        "role": "receive",
+        "reason": "جایگزینی کیف",
+        "revision": "0",
+        "address": app.state.ton_trial_receiver,
+    }
+    client = browser(MANAGER)
+    assert client.get(path).status_code == 403
+    assert client.post(path + "/prepare", json=body).status_code == 403
+    client = browser()
+    assert (
+        client.post(
+            path + "/prepare", json=body, headers={"X-CSRF-Token": "bad"}
+        ).status_code
+        == 403
+    )
+    for patch in (
+        {"reason": "private phrase"},
+        {"address": "private phrase"},
+        {"private_key": "private phrase"},
+        {"address": "UQ" + app.state.ton_trial_receiver[2:]},
+        {"address": app.state.ton_trial_receiver[:-1] + "x"},
+    ):
+        response = client.post(path + "/prepare", json={**body, **patch})
+        assert response.status_code == 422 and "private" not in response.text
+    app.state.shop.trial_owner_id = 0
+    result = client.get(path).json()
+    assert (
+        result["network"] == "production"
+        and not result["receive"]
+        and not result["sale"]
+    )
+    assert client.post(path + "/prepare", json=body).status_code == 403
+    assert (
+        client.post(
+            path + "/confirm",
+            json={
+                "id": str(uuid4()),
+                "reason": "جایگزینی کیف",
+                "revision": "0",
+                "confirmed": False,
+            },
+        ).status_code
+        == 422
+    )
+    db.execute.assert_not_awaited()

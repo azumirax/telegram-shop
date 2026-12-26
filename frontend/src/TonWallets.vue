@@ -89,7 +89,7 @@ onMounted(() => load())
           <p>آدرس تازه فقط برای فاکتورهای بعدیه. آدرس فاکتورهای قبلی عوض نمی‌شه.</p>
         </template>
         <template v-else>
-          <div class="detail"><span>امضاکننده جدا</span><b>{{ data.signer_ready ? 'آماده‌ست' : 'برای ارسال وصل نیست' }}</b></div>
+          <div class="detail"><span>امضاکننده جدا</span><b>{{ data.signer_ready ? 'مالکیت تایید شده' : 'برای ارسال وصل نیست' }}</b></div>
           <div class="detail"><span>مقدار رزرو شده</span><bdi dir="ltr">{{ coins(data.reserved) }}</bdi></div>
           <div class="detail"><span>ارسال با نتیجه نامشخص</span><b>{{ data.unknown }}</b></div>
           <p v-if="data.network === 'testnet' && data.receive && !mayChange(data, tab)" class="warning">

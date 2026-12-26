@@ -5,13 +5,14 @@ from datetime import datetime
 from uuid import UUID
 
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.customers import CustomerAction
 from app.orders import Stage
 from app.rules import owner_only
 from app.shop import Shop
 from app.ton_sales import Stock, inventory
-from app.ton_settings import load_settings
+from app.ton_settings import TonSettings, load_settings
 
 
 @dataclass(frozen=True)
@@ -85,29 +86,36 @@ async def summary(shop: Shop, actor: int, wallet: UUID) -> Summary:
     async with shop.engine.begin() as db:
         await owner_only(shop, db, actor)
         settings = (await load_settings(db)).value
-        stock = await inventory(db, wallet)
-        available = stock.available(settings.reserve_nano)
-        totals = (
-            await db.execute(
-                text("""
-            SELECT count(*) FILTER (WHERE o.state='unknown'),
-              coalesce(sum(o.total) FILTER (WHERE o.state IN ('reserved','unknown')),0),
-              coalesce(sum(o.total) FILTER (WHERE o.state='delivered'),0),
-              coalesce(sum(r.cost),0),coalesce(sum(r.fee),0),coalesce(sum(r.profit),0),
-              coalesce(sum(-j.amount),0),
-              count(*) FILTER (WHERE (o.state='delivered')<>(j.id IS NOT NULL) OR
-                 (o.state IN ('delivered','failed'))<>(r.order_id IS NOT NULL) OR
-                 j.amount<>-o.total OR j.user_id<>o.user_id OR j.sandbox<>o.sandbox)
-            FROM shop.ton_sales s JOIN shop.orders o ON s.order_id=o.id
-            LEFT JOIN shop.order_results r ON r.order_id=o.id
-            LEFT JOIN shop.journal j ON j.order_id=o.id WHERE s.wallet=:wallet
-        """),
-                {"wallet": wallet},
-            )
-        ).one()
-        return Summary(
-            stock,
-            available,
-            available <= settings.low_stock_nano,
-            *(int(n) for n in totals),
+        return await locked_summary(db, wallet, settings)
+
+
+async def locked_summary(
+    db: AsyncConnection, wallet: UUID, settings: TonSettings
+) -> Summary:
+    stock = await inventory(db, wallet)
+
+    available = stock.available(settings.reserve_nano)
+    totals = (
+        await db.execute(
+            text("""
+        SELECT count(*) FILTER (WHERE o.state='unknown'),
+          coalesce(sum(o.total) FILTER (WHERE o.state IN ('reserved','unknown')),0),
+          coalesce(sum(o.total) FILTER (WHERE o.state='delivered'),0),
+          coalesce(sum(r.cost),0),coalesce(sum(r.fee),0),coalesce(sum(r.profit),0),
+          coalesce(sum(-j.amount),0),
+          count(*) FILTER (WHERE (o.state='delivered')<>(j.id IS NOT NULL) OR
+             (o.state IN ('delivered','failed'))<>(r.order_id IS NOT NULL) OR
+             j.amount<>-o.total OR j.user_id<>o.user_id OR j.sandbox<>o.sandbox)
+        FROM shop.ton_sales s JOIN shop.orders o ON s.order_id=o.id
+        LEFT JOIN shop.order_results r ON r.order_id=o.id
+        LEFT JOIN shop.journal j ON j.order_id=o.id WHERE s.wallet=:wallet
+    """),
+            {"wallet": wallet},
         )
+    ).one()
+    return Summary(
+        stock,
+        available,
+        available <= settings.low_stock_nano,
+        *(int(n) for n in totals),
+    )

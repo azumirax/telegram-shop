@@ -20,6 +20,7 @@ from app.ton_reports import summary
 from app.ton_runtime import SALE_WALLET, TonRuntime
 from app.ton_settings import load_settings
 from app.ton_simulation import Simulator
+from app.ton_wallets import Reader, observe, receivers
 
 logger = logging.getLogger(__name__)
 
@@ -27,8 +28,14 @@ logger = logging.getLogger(__name__)
 async def audit(shop: Shop, runtime: TonRuntime) -> bool:
     actor = shop.trial_owner_id
     sales = await summary(shop, actor, SALE_WALLET)
-    deposits = await reconcile(shop, actor, runtime.receiver)
-    ok = sales.matches and deposits.matches
+    async with shop.engine.connect() as db:
+        targets = await receivers(db, runtime.receiver)
+    reports = [await reconcile(shop, actor, target) for target in targets]
+    deposits = {
+        key: sum(asdict(report)[key] for report in reports)
+        for key in asdict(reports[0])
+    }
+    ok = sales.matches and all(report.matches for report in reports)
     async with shop.engine.begin() as db:
         last = (
             await db.execute(
@@ -53,7 +60,7 @@ async def audit(shop: Shop, runtime: TonRuntime) -> bool:
                     "ok": ok,
                     "low": sales.low_stock,
                     "totals": json.dumps(
-                        {"sales": asdict(sales), "deposits": asdict(deposits)}
+                        {"sales": asdict(sales), "deposits": deposits}
                     ),
                 },
             )
@@ -83,17 +90,28 @@ async def expire_one(shop: Shop) -> None:
                 await orders.expire(account, order)
 
 
-async def serve(shop: Shop, runtime: TonRuntime, bot: Bot, panel_url: str) -> None:
+async def serve(
+    shop: Shop,
+    runtime: TonRuntime,
+    bot: Bot,
+    panel_url: str,
+    *,
+    reader: Reader | None = None,
+) -> None:
     if not shop.trial_owner_id or runtime.sales.wallet != SALE_WALLET:
         raise PermissionError
     dispatcher = Dispatcher(
         shop.engine, runtime.sales, Simulator(shop.engine, shop.trial_owner_id), 5
     )
     book = runtime.sales.rates
+    next_read = 0.0
     next_check = 0.0
     balanced = False
     while True:
         try:
+            if reader is not None and monotonic() >= next_read:
+                next_read = monotonic() + 60
+                await observe(shop, runtime.receiver, reader)
             if monotonic() >= next_check:
                 balanced = await audit(shop, runtime)
                 next_check = monotonic() + 30

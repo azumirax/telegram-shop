@@ -23,6 +23,7 @@ from app.ton_runtime import SALE_WALLET
 from app.ton_settings import change_settings, settings_for, trial_defaults
 from app.ton_simulation import Simulator, build
 from app.ton_trial import issue, setup
+from app.ton_wallet_api import Registry
 from app.ton_worker import audit
 
 _ADDRESS = "0QAAAQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eH_vs"
@@ -152,10 +153,15 @@ async def exercise(engine: AsyncEngine) -> None:
         )
         assert sale.order.total == 74340
         assert await runtime.sales.confirm(action, key) == Stage.RESERVED
+    wallets = Registry(shop, actor, config.panel_origin, _ADDRESS)
+    held = await wallets.status()
+    assert held["blocked"] and held["reserved"] != "0" and held["unknown"] == "0"
     sim = Simulator(engine, actor)
     runner = Dispatcher(engine, runtime.sales, sim, 3)
     prepared = await sim.prepare(sale)
     assert await runner._claim(key, prepared)
+    uncertain = await wallets.status()
+    assert uncertain["blocked"] and uncertain["unknown"] == "1"
     await sim.broadcast_once(prepared)
     await sim.broadcast_once(prepared)
     assert (

@@ -68,6 +68,7 @@ services:
     <<: *app
     environment:
       <<: *staff
+      SHOP_TON_TRIAL_RECEIVER: ${SHOP_TON_TRIAL_RECEIVER:-}
       SHOP_DATA_KEY: ${SHOP_DATA_KEY:-}
       SHOP_PHONE_READY: "${SHOP_PHONE_SECRET:+true}"
       SHOP_OWNER_USERNAME: ${SHOP_OWNER_USERNAME:-}
