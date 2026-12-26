@@ -13,9 +13,11 @@ from aiogram.types import (
     RichBlockTableCell,
     RichTextBold,
     RichTextCode,
+    RichTextUnion,
 )
 
 from app.appearance import MESSAGES, Appearance, Message
+from app.bot.formatting import rtl_prose, rtl_row
 from app.bot.views import View, choice, rich_text
 
 DIGITS = str.maketrans("0123456789,", "۰۱۲۳۴۵۶۷۸۹٬")
@@ -92,46 +94,69 @@ def line(
         append(v, m.html, m.plain)
 
 
+_CODES = {
+    "acct_uid",
+    "pay_trace",
+    "ton_target",
+    "ton_receiver",
+    "ton_order_id",
+    "ton_tx_id",
+    "ton_code",
+    "ton_memo",
+    "ta_invoice",
+}
+
+
 def table(v: View, app: Appearance, *pairs: tuple[str, str], details: str = "") -> None:
     assert v.blocks is not None
-    cells = []
+    blocks = v.blocks
+    cells: list[list[RichBlockTableCell]] = []
     if details:
         label = phrase(app, details)
         append(v, label.html, label.plain)
+
+    def flush() -> None:
+        if cells:
+            block = InputRichBlockTable(cells=list(cells), is_compact=True)
+            if details:
+                blocks.append(
+                    InputRichBlockDetails(summary=rich_text(label.html), blocks=[block])
+                )
+            else:
+                blocks.append(block)
+            cells.clear()
+
     for key, value in pairs:
         m = phrase(app, key)
-        code = key in {
-            "acct_uid",
-            "pay_trace",
-            "ton_target",
-            "ton_receiver",
-            "ton_order_id",
-            "ton_tx_id",
-            "ton_code",
-            "ton_memo",
-            "ton_exact",
-        }
-        tag = "code" if code else "b"
-        append(v, f"{m.html}  <{tag}>{escape(value)}</{tag}>", m.plain + "  " + value)
-        cells.append(
-            [
-                RichBlockTableCell(
-                    text=RichTextCode(text=value) if code else RichTextBold(text=value),
-                    align="left",
-                    valign="middle",
-                ),
-                RichBlockTableCell(
-                    text=rich_text(m.html), align="right", valign="middle"
-                ),
+        code = key in _CODES and not (
+            key == "ton_memo" and value == phrase(app, "ton_no_memo").plain
+        )
+        wide = code and (len(value) > 18 or key == "ton_memo")
+        rendered: RichTextUnion
+        if code:
+            rendered = RichTextCode(text=value)
+            html = "<code>" + escape(value) + "</code>"
+        elif key in {"ton_exact", "ton_paid"}:
+            unit = "ton_unit" if key == "ton_exact" else "acct_unit"
+            left, _, right = app.messages[unit].plain.partition("{number}")
+            rendered = [
+                part for part in (left, RichTextCode(text=value), right) if part
             ]
-        )
-    block = InputRichBlockTable(cells=cells)
-    if details:
-        v.blocks.append(
-            InputRichBlockDetails(summary=rich_text(label.html), blocks=[block])
-        )
-    else:
-        v.blocks.append(block)
+            html = escape(left) + "<code>" + escape(value) + "</code>" + escape(right)
+            value = left + value + right
+        else:
+            rendered = RichTextBold(text=rtl_prose(value))
+            html = "<b>" + escape(value) + "</b>"
+        sep = "\n" if wide else "  "
+        append(v, m.html + sep + html, m.plain + sep + value)
+        if wide and not details:
+            flush()
+            v.blocks.append(
+                InputRichBlockParagraph(text=[rich_text(m.html), "\n", rendered])
+            )
+        else:
+            cells.append(rtl_row(rich_text(m.html), rendered))
+    flush()
 
 
 def entry(

@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 
 from app.access import Permission, Role
 from app.appearance import (
+    BACK_ACTIONS,
     BUTTONS,
     CUSTOMER,
     MESSAGES,
@@ -331,7 +332,7 @@ class Dialog(BaseModel):
             return
         b = app.buttons[self.key]
         if command == "paint":
-            self._change(color=value)
+            self._change(color=value, custom_color=self.key in BACK_ACTIONS)
         elif command == "clear_icon":
             self._change(emoji="", custom_emoji_id="")
         elif command == "hide":

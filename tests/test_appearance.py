@@ -177,3 +177,40 @@ def test_kyc_variables_cannot_leak_into_other_templates_or_be_lost() -> None:
     app.messages["kyc_pending"] = Message(html="در صف بررسی", plain="در صف بررسی")
     with pytest.raises(ValueError):
         Appearance.model_validate(app.model_dump())
+
+
+def test_back_defaults_survive_old_settings_and_personal_colors() -> None:
+    from aiogram.types import InputRichBlockButtons
+
+    from app.appearance import BACK_ACTIONS
+    from app.bot.dialog import Dialog
+    from app.bot.telegram import _key, inline, rich
+    from app.bot.views import View, choice
+
+    old = Appearance().model_dump()
+    for key in BACK_ACTIONS:
+        old["buttons"][key]["color"] = (
+            "primary" if key == "ton_buy_again" else "default"
+        )
+    old["buttons"]["ton_copy_address"] = old["buttons"]["ton_back"].copy()
+    original = Appearance.model_validate(old)
+    assert "ton_copy_address" not in original.buttons
+    for key in BACK_ACTIONS:
+        b = original.buttons[key]
+        assert b.color == "danger"
+        v = View("فاکتور", keys=[[choice(b, key)]])
+        for simple in (False, True):
+            assert _key(b, simple).style == "danger"
+            assert inline(v, "id", simple).inline_keyboard[0][0].style == "danger"
+        blocks = rich(v, "id").blocks
+        assert blocks and isinstance(blocks[-1], InputRichBlockButtons)
+        assert blocks[-1].buttons[0].style == "danger"
+    assert original.buttons["cancel"].color == "default"
+    assert original.buttons["ton_confirm"].color == "success"
+    assert original.buttons["ton_cancel"].color == "danger"
+    d = Dialog(page="color", target="back", draft=original)
+    d._edit("paint", "default")
+    original.buttons["ta_back"].color = "success"
+    saved = Appearance.model_validate_json(original.model_dump_json())
+    assert saved.buttons["back"].color == "default"
+    assert saved.buttons["ta_back"].color == "success"

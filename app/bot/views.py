@@ -49,7 +49,6 @@ class Option:
     custom: str = ""
     fallback: str = ""
     url: str = ""
-    copy_text: str = ""
 
 
 @dataclass(slots=True)
@@ -84,9 +83,7 @@ class View:
 
     def accepts(self, action: str) -> bool:
         return any(
-            item.action == action and not item.url and not item.copy_text
-            for row in self.keys
-            for item in row
+            item.action == action and not item.url for row in self.keys for item in row
         )
 
 

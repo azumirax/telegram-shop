@@ -2084,3 +2084,38 @@ def test_trial_account_is_labeled_and_cannot_pay_live() -> None:
         assert "gateway" in c.actions()
 
     asyncio.run(scenario())
+
+
+def test_mixed_direction_and_raw_copy_entities() -> None:
+    from aiogram.types import RichTextCode
+
+    from app.bot.formatting import code_entities, plain_text, rtl_prose
+    from app.bot.payment_views import table
+    from app.bot.views import View
+
+    v = View("💎 TON آزمایشی")
+    v.plain = v.text
+    app = Appearance()
+    note = "a💎<raw>&۱۲"
+    table(v, app, ("acct_uid", "10245"), ("acct_level", "آزمایشی"), ("ton_memo", note))
+    page = rich(v, "t")
+    assert page.is_rtl and page.blocks
+    grid = next(
+        block for block in page.blocks if isinstance(block, InputRichBlockTable)
+    )
+    label, value = grid.cells[0]
+    assert label.text == "شناسه کاربری" and label.align == "right"
+    assert value.align == "left" and isinstance(value.text, RichTextCode)
+    assert value.text.text == "10245" and label.valign == value.valign == "middle"
+    raw = rtl_prose(v.plain)
+    assert raw.startswith("\u200f") and note in raw
+    assert [x.extract_from(raw) for x in code_entities(v.text, raw)] == ["10245", note]
+    card = "0123456789012345"
+    html = (
+        "💳 شماره کارت\n"
+        + app.messages["pay_copy"].render("", "", card_number=card).html
+    )
+    simple = plain_text(html)
+    assert code_entities(html, simple)[0].extract_from(simple) == card
+    repeated = "💎 12:00\n<code>12</code>"
+    assert code_entities(repeated, plain_text(repeated))[0].offset == 9

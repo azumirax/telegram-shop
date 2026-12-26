@@ -142,7 +142,6 @@ def _buttons(
     v: View,
     app: Appearance,
     *keys: str,
-    copies: dict[str, str] | None = None,
     suffix: str = "",
 ) -> View:
     visible = [
@@ -162,8 +161,6 @@ def _buttons(
         row = []
         for key in group:
             b = choice(app.buttons[key], key)
-            if copies and key in copies:
-                b = replace(b, copy_text=copies[key])
             if suffix:
                 b = replace(b, title=b.title + suffix, fallback=b.fallback + suffix)
             row.append(b)
@@ -187,8 +184,8 @@ class _Flow:
     runtime: TonRuntime
     funds: int
 
-    def buttons(self, v: View, *keys: str, **copies: str) -> View:
-        return _buttons(v, self.app, *keys, *copies, copies=copies)
+    def buttons(self, v: View, *keys: str) -> View:
+        return _buttons(v, self.app, *keys)
 
     def coins(self, nano: int) -> str:
         return phrase(self.app, "ton_unit", number=_quantity(nano)).plain
@@ -223,10 +220,8 @@ class _Flow:
             ("ton_target", sale.address),
             ("ton_memo", sale.memo or phrase(self.app, "ton_no_memo").plain),
         )
-        copies = {"ton_copy_address": sale.address}
         if sale.memo:
-            copies["ton_copy_memo"] = sale.memo
-        self.buttons(v, **copies)
+            line(v, self.app, "ton_copy_hint", footer=True)
 
     def _short(self, total: int) -> View:
         self.d.ton_step = "short"
@@ -349,7 +344,6 @@ class _Flow:
         v = heading(app, "ton_memo", "ton_memo_help")
         address = self._draft_address()
         table(v, app, ("ton_target", address))
-        self.buttons(v, ton_copy_address=address)
         return self.buttons(v, "ton_skip", "ton_back", "ton_cancel")
 
     async def _issue(self, address: str, memo: str) -> View:
@@ -598,13 +592,11 @@ class _Flow:
                     "unknown": "ton_no_repeat",
                 }[stage],
             )
-            self.buttons(v, ton_copy_order=ref)
             self.buttons(v, "ton_track" if saved else "ton_check")
             return self.buttons(v, "orders")
         if info.state == Stage.FAILED:
             line(v, app, "ton_released")
             table(v, app, ("ton_available", money(self.funds, app)))
-            self.buttons(v, ton_copy_order=ref)
         else:
             if (
                 not info.receipt
@@ -617,14 +609,11 @@ class _Flow:
             table(
                 v,
                 app,
-                ("ton_paid", money(info.total, app)),
+                ("ton_paid", str(info.total)),
                 ("ton_tx_id", tx),
                 ("ton_after", money(info.balance_after, app)),
             )
             line(v, app, "ton_fee_note")
-            self.buttons(
-                v, ton_copy_order=ref, ton_copy_tx=tx, ton_copy_paid=str(info.total)
-            )
             self._destination(v, sale)
             table(
                 v,
@@ -681,7 +670,8 @@ class _Flow:
         d, app = self.d, self.app
         destination = self.runtime.receiver
         if (
-            record.user_id != self.a.profile.user_id
+            record.id != d.ton_id
+            or record.user_id != self.a.profile.user_id
             or record.wallet != destination.id
             or record.account != ton_deposits._account(destination.address)
             or record.state
@@ -694,8 +684,7 @@ class _Flow:
         ):
             raise PermissionError
         note = ""
-        pairs = [("ton_exact", self.coins(record.nano)), ("ton_code", record.memo)]
-        copies = {"ton_copy_code": record.memo}
+        pairs = [("ton_exact", _quantity(record.nano))]
         follow = ["ton_follow", "ton_back"]
         if record.state == wallet.State.SETTLED:
             d.ton_step = "credited"
@@ -724,21 +713,19 @@ class _Flow:
                     ("ton_receiver", destination.address),
                 ]
             )
-            copies.update(
-                ton_copy_quantity=_quantity(record.nano),
-                ton_copy_address=destination.address,
-            )
             follow = ["ton_check_deposit", "ton_back"]
         v = heading(
             app, "ton_pending" if d.ton_step == "checking" else "ton_" + d.ton_step
         )
         if d.ton_step == "credited":
             line(v, app, "ton_added", amount=money(record.amount, app))
-        table(v, app, *pairs)
+        table(v, app, *pairs, ("ton_code", record.memo))
+        if d.ton_step == "invoice":
+            line(v, app, "ton_copy_hint")
         if note:
             line(v, app, note)
-        line(v, app, "ton_test", footer=True)
-        self.buttons(v, **copies)
+        if d.ton_step != "invoice":
+            line(v, app, "ton_test", footer=True)
         return self.buttons(v, *follow)
 
     async def render(self, cmd: str, raw: str | None) -> View:
@@ -757,6 +744,12 @@ class _Flow:
         if d.ton_step in FORMS | {"summary", "short", "buy"}:
             return await self.buy(cmd, raw)
         raise PermissionError
+
+
+def read_error(app: Appearance, cmd: str) -> View:
+    return _buttons(
+        heading(app, "ton_read_error", "ton_read_retry"), app, cmd, "ton_back"
+    )
 
 
 def _error(d: Dialog, app: Appearance, error: Exception) -> View:

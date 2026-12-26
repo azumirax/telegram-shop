@@ -1,7 +1,6 @@
 """عملیات روزانه مالک. بررسی وضعیت فقط از دفتر ثبت می‌خواند."""
 
 import re
-from dataclasses import replace
 
 from aiogram.types import Message
 
@@ -27,16 +26,10 @@ _STATUS = {
 }
 
 
-def _keys(v: View, app: Appearance, *keys: str, url: str = "", **copies: str) -> View:
-    for group in rows(app, [k for k in (*keys, *copies) if app.buttons[k].visible]):
+def _keys(v: View, app: Appearance, *keys: str, url: str = "") -> View:
+    for group in rows(app, [k for k in keys if app.buttons[k].visible]):
         v.keys.append(
-            [
-                replace(
-                    choice(app.buttons[k], k, url=url if k == "ta_web" else ""),
-                    copy_text=copies.get(k, ""),
-                )
-                for k in group
-            ]
+            [choice(app.buttons[k], k, url=url if k == "ta_web" else "") for k in group]
         )
     return v
 
@@ -166,7 +159,7 @@ async def _overview(
     return _keys(v, app, *keys, "ta_back")
 
 
-def _order(v: View, app: Appearance, item: ton_admin.OrderRow) -> dict[str, str]:
+def _order(v: View, app: Appearance, item: ton_admin.OrderRow) -> str:
     table(
         v,
         app,
@@ -176,11 +169,10 @@ def _order(v: View, app: Appearance, item: ton_admin.OrderRow) -> dict[str, str]
         ("ton_receive", _coins(app, item.nano)),
         ("ta_amount", money(item.total, app)),
     )
-    copies = {"ta_copy": str(item.id)}
     if item.state == "unknown":
         line(v, app, "ta_no_send")
     if item.paid is not None:
-        table(v, app, ("ton_paid", money(item.paid, app)))
+        table(v, app, ("ton_paid", str(item.paid)))
     if item.cost is not None and item.fee is not None and item.profit is not None:
         table(
             v,
@@ -192,19 +184,15 @@ def _order(v: View, app: Appearance, item: ton_admin.OrderRow) -> dict[str, str]
         )
     if item.receipt:
         table(v, app, ("ton_tx_id", item.receipt))
-        copies["ta_tx"] = item.receipt
-    return copies
+    return str(item.id)
 
 
-def _deposit(v: View, app: Appearance, item: ton_admin.DepositRow) -> dict[str, str]:
+def _deposit(v: View, app: Appearance, item: ton_admin.DepositRow) -> str:
     table(v, app, ("ta_status", _state(app, item.state)), ("ta_when", _time(item.at)))
-    copies = {}
     if item.invoice_id:
         table(v, app, ("ta_invoice", str(item.invoice_id)))
-        copies["ta_copy"] = str(item.invoice_id)
     if item.tx:
         table(v, app, ("ton_tx_id", item.tx))
-        copies["ta_tx"] = item.tx
     if item.expected_nano is not None:
         table(v, app, ("ta_expect", _coins(app, item.expected_nano)))
     if item.nano is not None:
@@ -213,7 +201,7 @@ def _deposit(v: View, app: Appearance, item: ton_admin.DepositRow) -> dict[str, 
         table(v, app, ("gw_credit", money(item.amount, app)))
     elif item.state not in {"open", "expired"}:
         line(v, app, "ta_no_credit")
-    return copies
+    return item.tx or (str(item.invoice_id) if item.invoice_id else "")
 
 
 async def _list(
@@ -256,7 +244,7 @@ async def _list(
         group = "ta_all" if order else "ta_invoices"
     v = heading(app, group, "ta_demo")
     keys = ["ta_pending", "ta_all"] if order else ["ta_review", "ta_invoices"]
-    copies = {}
+    current = ""
     if order:
         orders = await ton_admin.orders(
             shop,
@@ -268,7 +256,7 @@ async def _list(
         )
         total = orders.total
         if orders.items:
-            copies = _order(v, app, orders.items[0])
+            current = _order(v, app, orders.items[0])
     else:
         deposits = await ton_admin.deposits(
             shop,
@@ -280,13 +268,9 @@ async def _list(
         )
         total = deposits.total
         if deposits.items:
-            copies = _deposit(v, app, deposits.items[0])
-    d.ton_admin_current = (
-        copies.get("ta_copy", "")
-        if order
-        else copies.get("ta_tx") or copies.get("ta_copy", "")
-    )
-    if not copies:
+            current = _deposit(v, app, deposits.items[0])
+    d.ton_admin_current = current
+    if not current:
         line(v, app, "ta_empty")
     else:
         if action == "ta_check":
@@ -298,7 +282,7 @@ async def _list(
         keys.append("ta_prev")
     if page < total:
         keys.append("ta_next")
-    return _keys(v, app, *keys, "ta_find", "ta_back", url=url, **copies)
+    return _keys(v, app, *keys, "ta_find", "ta_back", url=url)
 
 
 async def render(

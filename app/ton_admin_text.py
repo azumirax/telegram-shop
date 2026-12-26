@@ -8,7 +8,7 @@ ADMIN_BUTTONS: list[list[tuple[str, str, str]]] = [
     [("ta_review", "مغایرت‌ها", ""), ("ta_invoices", "همه واریزها", "")],
     [("ta_find", "جستجو با شناسه", "🔍")],
     [("ta_check", "بررسی دوباره وضعیت", "🔎")],
-    [("ta_copy", "کپی شناسه", "📋"), ("ta_tx", "کپی شناسه انتقال", "")],
+    [],  # Keep subsequent row positions stable.
     [("ta_web", "دیدن پرونده‌ها توی وب", "")],
     [("ta_prev", "قبلی", ""), ("ta_next", "بعدی", "")],
     [("ta_stop", "تایید توقف", ""), ("ta_cancel", "انصراف", "")],

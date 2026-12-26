@@ -4,10 +4,21 @@ import asyncio
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID, uuid4
 
 import pytest
+from aiogram.exceptions import TelegramRetryAfter
+from aiogram.methods import EditMessageText
+from aiogram.types import (
+    InputRichBlockButtons,
+    InputRichBlockParagraph,
+    InputRichMessage,
+    Message,
+    RichMessage,
+    Update,
+)
 from pydantic import SecretStr
 from test_bot import OWNER, ChatApp, customer_store
 
@@ -15,7 +26,7 @@ from app import orders, ton_deposits, ton_history, ton_reports, wallet
 from app.appearance import BUTTONS
 from app.bot import ton_customer
 from app.bot.dialog import Dialog
-from app.bot.telegram import inline, rich
+from app.bot.telegram import rich
 from app.bot.ton_customer import parse_nano
 from app.bot.views import View
 from app.customers import CustomerAction
@@ -221,13 +232,22 @@ class Trial:
 
     @property
     def copied(self) -> set[str]:
-        markup = self.chat.bot.inline
-        assert markup
-        return {
-            button.copy_text.text
-            for row in markup.inline_keyboard
+        bot = self.chat.bot
+        assert bot.inline and all(
+            button.copy_text is None
+            for row in bot.inline.inline_keyboard
             for button in row
-            if button.copy_text
+        )
+        current = self.chat.dialog.active
+        message = (
+            bot.edits[-1]
+            if bot.edits and bot.edits[-1].message_id == current
+            else bot.sent[-1]
+        )
+        return {
+            entity.extract_from(message.text or "")
+            for entity in message.entities or []
+            if entity.type == "code"
         }
 
     async def begin(self, *, budget: bool = False) -> None:
@@ -453,20 +473,22 @@ def test_revalidate_before_confirmation(trial: Trial, cause: str) -> None:
     asyncio.run(scenario())
 
 
-def test_copy_buttons_are_not_server_actions(trial: Trial) -> None:
+def test_copy_targets_are_raw_not_callbacks(trial: Trial) -> None:
+    from app.bot.payment_views import table
+
     app = trial.chat.store.snap.appearance
-    app.buttons["ton_copy_memo"].custom_emoji_id = "12345"
-    app.buttons["ton_copy_memo"].emoji = "📋"
-    v = ton_customer._buttons(
-        View("OK"), app, "ton_copy_memo", copies={"ton_copy_memo": "foo"}
-    )
-    assert not v.accepts("ton_copy_memo")
-    for simple in (True, False):
-        key = inline(v, "nonce", simple).inline_keyboard[0][0]
-        assert key.copy_text and key.copy_text.text == "foo" and not key.callback_data
-    assert rich(v, "nonce").is_rtl
-    data = rich(v, "nonce").model_dump_json(exclude_none=True)
-    assert "copy_text" in data and "callback_data" not in data and "12345" in data
+    assert not any(k.startswith("ton_copy_") for k in app.buttons)
+    v = View("OK")
+    memo = "09💎<&>۱۲a"
+    table(v, app, ("ton_memo", memo), ("ton_target", _TEST))
+    page = rich(v, "nonce")
+    assert page.is_rtl
+    data = page.model_dump(mode="json", exclude_none=True)
+    assert [b["text"][-1] for b in data["blocks"][-2:]] == [
+        {"type": "code", "text": memo},
+        {"type": "code", "text": _TEST},
+    ]
+    assert "copy_text" not in str(data)
     d = Dialog(
         page="ton", ton_address="ciphertext", ton_id=uuid4(), ton_admin_query="private"
     )
@@ -579,5 +601,168 @@ def test_existing_invoices_remain_trackable_but_never_cross_accounts(
         assert c.dialog.ton_step == "blocked" and not trial.copied
         assert issued != c.dialog.active and issued not in c.bot.deleted
         assert foreign_memo not in (c.bot.sent[-1].text or "")
+
+    asyncio.run(scenario())
+
+
+async def rich_check(trial: Trial) -> Update:
+    c = trial.chat
+    await c.say(BUTTONS["topup"].label)
+    await c.clicks("ton_deposit")
+    await c.say("0.1")
+    update = c.tap("ton_check_deposit")
+    cb = update.callback_query
+    assert cb and isinstance(cb.message, Message)
+    page = c.bot.rich_edits[-1].rich_message
+    assert page and page.blocks
+    rich_msg = RichMessage.model_validate(
+        {
+            "is_rtl": True,
+            "blocks": [
+                b.model_dump(mode="json", exclude_none=True) for b in page.blocks
+            ],
+        }
+    )
+    message = cb.message.model_copy(
+        update={"rich_message": rich_msg, "reply_markup": None}
+    )
+    return update.model_copy(
+        update={"callback_query": cb.model_copy(update={"message": message})}
+    )
+
+
+def test_check_rich_progress_same_message_and_one_read(
+    trial: Trial, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def scenario() -> None:
+        c = trial.chat
+        u = await rich_check(trial)
+        duplicate = c.tap("ton_check_deposit")
+        previous = c.dialog
+        sent = len(c.bot.sent)
+        answers = len(c.bot.answered)
+        calls: list[InputRichMessage] = []
+
+        async def accept(**kwargs: Any) -> bool:
+            assert (
+                kwargs["message_id"] == previous.active and kwargs["chat_id"] == OWNER
+            )
+            calls.append(kwargs["rich_message"])
+            return True
+
+        monkeypatch.setattr(c.bot, "edit_message_text", accept)
+
+        async def lookup(a: CustomerAction, key: UUID) -> Invoice:
+            assert len(c.bot.answered) == answers + 1
+            assert len(calls) == 1
+            await asyncio.wait_for(c.feed(duplicate), 1)
+            return await trial.get_invoice(a, key)
+
+        read = AsyncMock(side_effect=lookup)
+        monkeypatch.setattr(ton_deposits, "get_invoice", read)
+        await c.feed(u)
+        read.assert_awaited_once()
+        assert len(c.bot.answered) == answers + 2
+        assert len(c.bot.sent) == sent and previous.active == c.dialog.active
+        assert previous.nonce != c.dialog.nonce and c.dialog.ton_step == "checking"
+        progress, result = calls
+        assert progress.is_rtl and progress.blocks and result.blocks
+        idx = next(
+            i
+            for i, b in enumerate(progress.blocks)
+            if isinstance(b, InputRichBlockButtons)
+            and b.buttons[0].callback_data == previous.nonce + ":ton_check_deposit"
+        )
+        bar = progress.blocks[idx + 1]
+        assert isinstance(bar, InputRichBlockParagraph) and isinstance(bar.text, list)
+        assert bar.text[0] == "در حال بررسی واریزی" and "━━" in str(bar.text[1])
+        assert "برای کپی، کافیه یک بار روی آدرس یا ممو بزنی." in str(progress.blocks)
+        assert "هنوز واریزی ثبت نشده" in str(result.blocks)
+        assert "━━" not in str(result.blocks) and "در حال بررسی واریزی" not in str(
+            result.blocks
+        )
+        assert "copy_text" not in progress.model_dump_json(exclude_none=True)
+        await c.feed(u)
+        read.assert_awaited_once()
+        assert len(calls) == 2
+
+    asyncio.run(scenario())
+
+
+def test_check_does_not_overwrite_navigation(
+    trial: Trial, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def scenario() -> None:
+        c = trial.chat
+        u = await rich_check(trial)
+        back = c.tap("ton_back")
+
+        async def navigate(a: CustomerAction, key: UUID) -> Invoice:
+            await asyncio.wait_for(c.feed(back), 1)
+            assert c.dialog.ton_step == "invoices"
+            return await trial.get_invoice(a, key)
+
+        monkeypatch.setattr(ton_deposits, "get_invoice", navigate)
+        await c.feed(u)
+        assert c.dialog.ton_step == "invoices"
+        assert "هنوز واریزی ثبت نشده" not in str(c.bot.edits[-1].text)
+
+    asyncio.run(scenario())
+
+
+def test_check_read_error_throttle_and_recovery(
+    trial: Trial, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def scenario() -> None:
+        c = trial.chat
+        u = await rich_check(trial)
+        original = c.dialog
+        read = AsyncMock(side_effect=TimeoutError)
+        monkeypatch.setattr(ton_deposits, "get_invoice", read)
+        await c.feed(u)
+        assert "نشد وضعیت واریز رو بخونیم" in (c.bot.edits[-1].text or "")
+        assert original.active == c.dialog.active and "ton_check_deposit" in c.actions()
+        read.side_effect = trial.get_invoice
+        await c.clicks("ton_check_deposit", "ton_check_deposit", "ton_check_deposit")
+        assert read.await_count == 3 and c.dialog.ton_step == "checking"
+        assert len(trial.invoices) == 1 and not trial.sales.confirm.called
+
+    asyncio.run(scenario())
+
+
+def test_retry_after_only_retries_edit(
+    trial: Trial, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def scenario() -> None:
+        c = trial.chat
+        u = await rich_check(trial)
+        key = c.dialog.ton_id
+        assert key
+        trial.invoices[key] = replace(trial.invoices[key], state=State.SETTLED)
+        read = AsyncMock(side_effect=trial.get_invoice)
+        monkeypatch.setattr(ton_deposits, "get_invoice", read)
+        wait = AsyncMock()
+        monkeypatch.setattr(asyncio, "sleep", wait)
+        editor = AsyncMock(
+            side_effect=[
+                True,
+                TelegramRetryAfter(
+                    method=EditMessageText(), message="retry", retry_after=2
+                ),
+                True,
+            ]
+        )
+        monkeypatch.setattr(c.bot, "edit_message_text", editor)
+        await c.feed(u)
+        read.assert_awaited_once()
+        wait.assert_awaited_once_with(2)
+        assert editor.await_count == 3 and c.dialog.ton_step == "credited"
+        assert all(
+            call.kwargs["message_id"] == c.dialog.active
+            for call in editor.await_args_list
+        )
+        assert editor.await_args and "شارژ شد" in str(
+            editor.await_args.kwargs["rich_message"]
+        )
 
     asyncio.run(scenario())

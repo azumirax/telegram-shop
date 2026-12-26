@@ -81,11 +81,40 @@ class Model(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
 
 
+BACK_ACTIONS = frozenset(
+    {
+        "home",
+        "back",
+        "gw_history",
+        "gw_back",
+        "kyc_account",
+        "f_queue",
+        "return_manage",
+        "return_edit",
+        "ton_back",
+        "ton_buy_again",
+        "ta_back",
+    }
+)
+_RETIRED_COPY = {
+    "ton_copy_address",
+    "ton_copy_memo",
+    "ton_copy_quantity",
+    "ton_copy_code",
+    "ton_copy_order",
+    "ton_copy_tx",
+    "ton_copy_paid",
+    "ta_copy",
+    "ta_tx",
+}
+
+
 class Button(Model):
     title: str = Field(min_length=1, max_length=32)
     emoji: str = Field(default="", max_length=24)
     custom_emoji_id: str = Field(default="", pattern=r"^([1-9][0-9]{0,19})?$")
     color: Color = "default"
+    custom_color: bool = Field(default=False, exclude_if=lambda value: not value)
     group: str
     row: int = Field(ge=1, le=99)
     position: int = Field(ge=1, le=8)
@@ -350,7 +379,7 @@ def _buttons() -> dict[str, Button]:
             group=group,
             row=r,
             position=i,
-            color=colors.get(key, "default"),
+            color="danger" if key in BACK_ACTIONS else colors.get(key, "default"),
         )
         for group, rows in groups.items()
         for r, row in enumerate(rows, 1)
@@ -681,6 +710,13 @@ class Appearance(Model):
                 value[name] = value[name].model_copy(
                     update={"title": BUTTONS[name].title}
                 )
+        for key in _RETIRED_COPY:
+            value.pop(key, None)
+        for key in BACK_ACTIONS & value.keys():
+            button = value[key]
+            old_color = "primary" if key == "ton_buy_again" else "default"
+            if not button.custom_color and button.color == old_color:
+                value[key] = button.model_copy(update={"color": "danger"})
         occupied = {(b.group, b.row, b.position) for b in value.values()}
         for key, default in BUTTONS.items():
             if key in value or not (
@@ -716,6 +752,15 @@ class Appearance(Model):
         old = _message("فقط اگه پولی نفرستادی، درخواست رو لغو کن.")
         if value.get("pay_cancel") == old:
             value["pay_cancel"] = MESSAGES["pay_cancel"].model_copy()
+        previous = {
+            "ton_pending": "⏳ منتظر تایید واریزیم",
+            "ton_waiting": "هنوز دریافت نهایی تایید نشده. اگه واریز کردی، دوباره چیزی نفرست.",
+            "ton_review": "🔎 داریم واریزت رو بررسی می‌کنیم",
+            "ton_memo_warning": "فقط TON آزمایشی بفرست و شناسه پرداخت رو دقیقا توی قسمت Comment بذار. بدون این شناسه، کیف پولت خودکار شارژ نمی‌شه.",
+        }
+        for key, original in previous.items():
+            if value.get(key) == _message(original):
+                value[key] = MESSAGES[key].model_copy()
         for key, group in MESSAGE_GROUP.items():
             if group != "main" and key not in value:
                 value[key] = MESSAGES[key].model_copy()

@@ -57,11 +57,24 @@ class Invoice:
     state: State
 
 
+# The reader already resolved the exact memo into invoice_id. A customer
+# receipt also requires the matching final amount, wallet and journal credit.
+CUSTOMER_CREDIT = """
+    SELECT 1 FROM shop.ton_incoming t
+    JOIN shop.journal j ON j.ton_invoice_id=t.invoice_id
+    WHERE t.invoice_id=i.id AND t.wallet=i.wallet AND t.nano=i.nano
+      AND t.outcome='credited' AND j.user_id=i.user_id AND j.sandbox=i.sandbox
+      AND j.amount=i.amount
+"""
+# The importer must continue to reject a duplicate even under ledger drift.
+_ANY_CREDIT = (
+    "SELECT 1 FROM shop.ton_incoming t WHERE t.invoice_id=i.id AND t.outcome='credited'"
+)
+
 _READ = """
     SELECT i.id,i.wallet,i.account,i.user_id,i.memo,i.nano,i.amount,
            i.created_at,i.expires_at,
-           CASE WHEN EXISTS (SELECT 1 FROM shop.ton_incoming t
-                              WHERE t.invoice_id=i.id AND t.outcome='credited')
+           CASE WHEN EXISTS ({credit})
                 THEN 'settled'
                 WHEN EXISTS (SELECT 1 FROM shop.ton_incoming t WHERE t.invoice_id=i.id)
                 THEN 'review'
@@ -80,7 +93,7 @@ async def _lookup(
 ) -> Invoice | None:
     result = await db.execute(
         text(
-            _READ
+            _READ.format(credit=_ANY_CREDIT if memo is not None else CUSTOMER_CREDIT)
             + (
                 " AND i.memo=:memo"
                 if memo is not None

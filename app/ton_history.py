@@ -7,7 +7,7 @@ from uuid import UUID
 from sqlalchemy import text
 
 from app.customers import CustomerAction
-from app.ton_deposits import Outcome
+from app.ton_deposits import CUSTOMER_CREDIT, Outcome
 
 
 @dataclass(frozen=True)
@@ -26,10 +26,9 @@ _ORDERS = """
           AND o.state IN ('reserved','unknown','delivered','failed')
     ORDER BY o.created_at DESC,o.id DESC LIMIT :size OFFSET :offset
 """
-_INVOICES = """
+_INVOICES = f"""
     SELECT i.id,i.created_at,i.nano,i.amount,
-           CASE WHEN EXISTS (SELECT FROM shop.ton_incoming t
-                             WHERE t.invoice_id=i.id AND t.outcome='credited') THEN 'settled'
+           CASE WHEN EXISTS ({CUSTOMER_CREDIT}) THEN 'settled'
                 WHEN EXISTS (SELECT FROM shop.ton_incoming t WHERE t.invoice_id=i.id) THEN 'review'
                 WHEN i.expires_at<=statement_timestamp() THEN 'expired' ELSE 'open' END AS state
     FROM shop.ton_invoices i WHERE i.sandbox AND i.user_id=:uid AND i.wallet=:wallet

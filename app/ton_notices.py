@@ -1,6 +1,6 @@
 """صف پایدار اعلان. نتیجه نامعلوم تلگرام هیچ عملیات مالی را تکرار نمی‌کند."""
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from uuid import UUID
 
 from aiogram import Bot
@@ -147,14 +147,6 @@ def render(app: Appearance, n: Notice, panel_url: str) -> View:
                 n.reference,
             ),
         )
-        if app.buttons["ta_copy"].visible:
-            v.keys.append(
-                [
-                    replace(
-                        choice(app.buttons["ta_copy"], "ta_copy"), copy_text=n.reference
-                    )
-                ]
-            )
     if panel_url.startswith("https://") and app.buttons["ta_web"].visible:
         v.keys.append([choice(app.buttons["ta_web"], "ta_web", url=panel_url + "#ton")])
     return v

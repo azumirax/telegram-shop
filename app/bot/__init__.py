@@ -6,7 +6,7 @@ import secrets
 from contextlib import suppress
 
 from aiogram import Bot, Dispatcher
-from aiogram.exceptions import TelegramAPIError
+from aiogram.exceptions import TelegramAPIError, TelegramRetryAfter
 from aiogram.types import CallbackQuery, Message, Update
 from pydantic import SecretStr, ValidationError
 from redis.asyncio import Redis
@@ -14,11 +14,11 @@ from redis.exceptions import RedisError
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.appearance import CUSTOMER, Appearance, system
-from app.bot import finance, ton_management
+from app.bot import finance, ton_customer, ton_management
 from app.bot.customer import CustomerFlow, is_form, step
 from app.bot.dialog import CUSTOMER_PAGES, Dialog, can_edit, can_open_web, labels, staff
-from app.bot.telegram import display, remove, same_channel_buttons
-from app.bot.views import render, unavailable
+from app.bot.telegram import deposit_progress, display, remove, same_channel_buttons
+from app.bot.views import View, render, unavailable
 from app.cards import EMPTY, Card
 from app.channels import serve_checks
 from app.gateway import BezanCard
@@ -142,6 +142,8 @@ class Worker:
         self.panel_url = panel_url
         # One poller. Bounded lock striping preserves order without per-user growth.
         self._locks = [asyncio.Lock() for _ in range(256)]
+        self._deposit_reads: set[int] = set()
+        self._indicators: set[tuple[int, int]] = set()
 
     async def handle(
         self, event: Message | CallbackQuery, bot: Bot, event_update: Update
@@ -159,6 +161,30 @@ class Worker:
             return
         actor = user.id
         prefix = f"tg:{bot.id}:"
+        if isinstance(event, CallbackQuery) and (event.data or "").partition(":")[
+            2
+        ] in {"ton_check_deposit", "ton_follow"}:
+            # Answer the tap even if another operation already owns the chat lock.
+            with suppress(TimeoutError):
+                async with asyncio.timeout(2):
+                    await _answer(bot, event)
+            if actor in self._deposit_reads:
+                return
+            self._deposit_reads.add(actor)
+            try:
+                await self._deposit_read(bot, event, prefix, event_update.update_id)
+            except (
+                RedisError,
+                SQLAlchemyError,
+                TelegramAPIError,
+                OSError,
+                ValidationError,
+            ):
+                logger.warning("Deposit status unavailable")
+            finally:
+                self._deposit_reads.discard(actor)
+                self._indicators.discard((actor, msg.message_id))
+            return
         async with self._locks[actor % len(self._locks)]:
             try:
                 if not await self.cache.set(
@@ -190,6 +216,104 @@ class Worker:
             except (ValueError, KeyError, TypeError) as exc:
                 # Avoid framework tracebacks containing private request data.
                 logger.error("Bot update failed (%s)", type(exc).__name__)
+
+    async def _deposit_read(
+        self, bot: Bot, cb: CallbackQuery, prefix: str, update_id: int
+    ) -> None:
+        actor = cb.from_user.id
+        key = prefix + "chat:" + str(actor)
+        lock = self._locks[actor % len(self._locks)]
+        nonce, _, cmd = (cb.data or "").partition(":")
+        async with lock:
+            if not await self.cache.set(
+                prefix + "seen:" + str(update_id), "1", nx=True, ex=86400
+            ):
+                return
+            raw = await self.cache.get(key)
+            if not raw:
+                return
+            previous = Dialog.model_validate_json(raw)
+            if not (
+                cb.message
+                and previous.active
+                and cb.message.message_id == previous.active
+                and nonce
+                and nonce == previous.nonce
+                and cmd in previous.issued
+                and previous.page == "ton"
+                and previous.ton_id
+                and previous.ton_step in {"invoice", "checking", "late", "review"}
+            ):
+                return
+            if previous.ton_step == "checking" and not await self.cache.set(
+                key + ":ton:retry:" + previous.ton_id.hex, "1", nx=True, ex=3
+            ):
+                return
+            try:
+                async with asyncio.timeout(4):
+                    snap = await self.shop.snapshot()
+            except (SQLAlchemyError, OSError):
+                # This generic message discloses no cached balance or address.
+                app = self._last_appearance or Appearance()
+                previous.active = await display(
+                    bot, actor, ton_customer.read_error(app, cmd), previous
+                )
+                previous.issued = [k for k in previous.issued if k in {cmd, "ton_back"}]
+                await self._remember(key, previous)
+                return
+            if previous.revision != snap.revision:
+                d = previous.model_copy(deep=True)
+                d.start("home")
+                d.hint = "stale"
+                await self._show(
+                    bot, actor, cb.from_user.first_name, key, d, previous, snap
+                )
+                return
+            delay = 0
+            try:
+                progress = deposit_progress(cb, snap.appearance)
+                if progress:
+                    self._indicators.add((actor, previous.active))
+                    async with asyncio.timeout(2):
+                        await bot.edit_message_text(
+                            chat_id=actor,
+                            message_id=previous.active,
+                            rich_message=progress,
+                            parse_mode=None,
+                        )
+            except TelegramRetryAfter as err:
+                delay = err.retry_after
+            except (ValidationError, TelegramAPIError, OSError):
+                # Best effort only. Never send a separate progress message.
+                logger.info("Skipped deposit indicator")
+
+        # No Telegram edits inside a customer transaction. Navigation stays available.
+        d = previous.model_copy(deep=True)
+        name = cb.from_user.first_name
+        try:
+            async with asyncio.timeout(8):
+                view = await self.customer.render(bot, actor, name, d, snap, cmd, None)
+        except (SQLAlchemyError, OSError):
+            d = previous.model_copy(deep=True)
+            view = ton_customer.read_error(snap.appearance, cmd)
+        if view is None:
+            return
+        for attempt in range(2):
+            if delay:
+                # Only an explicit Telegram retry_after can postpone publication.
+                await asyncio.sleep(delay)
+            async with lock:
+                if await self.cache.get(key) != raw:
+                    return
+                try:
+                    await self._show(
+                        bot, actor, name, key, d, previous, snap, cmd, prepared=view
+                    )
+                    return
+                except TelegramRetryAfter as err:
+                    if attempt:
+                        raise
+                    delay = err.retry_after
 
     async def _remember(self, key: str, d: Dialog) -> None:
         await self.cache.set(key, d.model_dump_json(exclude_defaults=True), ex=3600)
@@ -416,6 +540,8 @@ class Worker:
         action: str = "",
         incoming: Message | None = None,
         recheck: CallbackQuery | None = None,
+        *,
+        prepared: View | None = None,
     ) -> None:
         d.nonce = secrets.token_urlsafe(9)
         d.revision = snap.revision
@@ -430,7 +556,7 @@ class Worker:
         ):
             await self.customer.phone.cancel(actor, previous.challenge)
             d.challenge = 0
-        view = None
+        view = prepared
         if d.page == "ton_admin":
             view = await ton_management.render(
                 self.shop,
@@ -446,7 +572,7 @@ class Worker:
             view = await finance.render(
                 self.shop, bot, actor, d, snap, action, incoming, self.customer.data_key
             )
-        elif d.page in CUSTOMER_PAGES or not manager:
+        elif prepared is None and (d.page in CUSTOMER_PAGES or not manager):
             try:
                 # Leave time for Telegram to receive the one callback answer.
                 async with asyncio.timeout(8 if recheck else None):
@@ -474,16 +600,18 @@ class Worker:
             view = render(d, snap, actor, name, self.panel_url)
         elif d.hint:
             view.notice(d.hint, snap.appearance, d.hint_fields)
-        d.issued = [
-            item.action
-            for row in view.keys
-            for item in row
-            if not item.url and not item.copy_text
-        ]
+        d.issued = [item.action for row in view.keys for item in row if not item.url]
         retained = (
             previous.active
             if previous.page == "ton"
             and previous.ton_step in {"receipt", "credited", "invoice"}
+            and (actor, previous.active) not in self._indicators
+            and not (
+                prepared is not None
+                and d.page == "ton"
+                and d.ton_step in {"checking", "late", "review", "credited", "invoice"}
+                and previous.ton_id == d.ton_id
+            )
             and (d.page, d.ton_step, d.ton_id)
             != (previous.page, previous.ton_step, previous.ton_id)
             else 0
@@ -532,7 +660,9 @@ class Worker:
                 )
                 d.active = 0
             if not home:
-                d.active = await display(bot, actor, view, d)
+                d.active = await display(
+                    bot, actor, view, d, retry_delay=prepared is None
+                )
         # Publish the new message IDs before retiring only our old menu messages.
         # A failed delivery leaves the previous page usable and a save consumed.
         await self._remember(key, d)
