@@ -187,6 +187,8 @@ class Dialog(BaseModel):
     ton_admin_page: int = 1
     ton_admin_reason: str = ""
     ton_admin_revision: int = 0
+    ton_expires: float = 0
+    ton_refresh: float = 0
     ton_step: str = ""
     ton_mode: str = ""
     ton_page: int = 1
@@ -242,6 +244,7 @@ class Dialog(BaseModel):
         self.ton_admin_revision = 0
         self.ton_admin_page = self.ton_page = 1
         self.ton_step = self.ton_mode = self.ton_address = ""
+        self.ton_expires = self.ton_refresh = 0
         self.ton_id = self.ton_previous = None
         self.ton_value = 0
         self.finance_step = self.finance_data = ""

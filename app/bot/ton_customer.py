@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal, localcontext
 from fractions import Fraction
 from html import escape
+from math import ceil
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
@@ -35,6 +36,7 @@ from app.ton_deposits import Outcome
 from app.ton_pricing import NANO, Pricing, Quote, Rates, quote
 from app.ton_sales import Sale
 from app.ton_settings import load_settings
+from app.ton_wallets import destination_for, invoice_address
 
 if TYPE_CHECKING:
     from app.ton_runtime import TonRuntime
@@ -138,6 +140,23 @@ def navigate(d: Dialog, command: str) -> None:
             )
 
 
+def countdown(record: ton_deposits.Invoice, now: datetime) -> tuple[int, float]:
+    """Round minutes up. Anchor updates to issuance even after a late wake or restart."""
+    interval = timedelta(minutes=5)
+    elapsed = max(now - record.created_at, timedelta(0))
+    tick = record.created_at + (elapsed // interval + 1) * interval
+    return (
+        max(0, ceil((record.expires_at - now).total_seconds() / 60)),
+        min(tick, record.expires_at).timestamp(),
+    )
+
+
+def _copies(v: View, app: Appearance, **values: str) -> None:
+    buttons = [k for k, value in values.items() if value and app.buttons[k].visible]
+    for row in rows(app, buttons):
+        v.keys.append([choice(app.buttons[k], k, copy_value=values[k]) for k in row])
+
+
 def _buttons(
     v: View,
     app: Appearance,
@@ -220,8 +239,7 @@ class _Flow:
             ("ton_target", sale.address),
             ("ton_memo", sale.memo or phrase(self.app, "ton_no_memo").plain),
         )
-        if sale.memo:
-            line(v, self.app, "ton_copy_hint", footer=True)
+        _copies(v, self.app, ton_copy_address=sale.address, ton_copy_memo=sale.memo)
 
     def _short(self, total: int) -> View:
         self.d.ton_step = "short"
@@ -578,6 +596,7 @@ class _Flow:
         d.ton_id = sale.order.id
         v = heading(app, "ton_in_queue" if stage == "sending" else "ton_" + stage)
         ref = str(info.order)
+        _copies(v, app, ton_copy_order=ref)
         table(v, app, ("ton_order_id", ref), ("ton_receive", self.coins(info.nano)))
         if info.state in {Stage.RESERVED, Stage.UNKNOWN}:
             table(v, app, ("ton_hold", money(info.total, app)))
@@ -605,6 +624,7 @@ class _Flow:
             ):
                 raise ConflictError
             tx = info.receipt.hex()
+            _copies(v, app, ton_copy_tx=tx)
             line(v, app, "ton_delivered", amount=self.coins(info.nano))
             table(
                 v,
@@ -655,7 +675,7 @@ class _Flow:
                 record = await ton_deposits.invoice(
                     self.a,
                     d.ton_id,
-                    self.runtime.receiver,
+                    await destination_for(self.a, self.runtime.receiver),
                     nano=nano,
                     market=self.runtime.sales.rates,
                 )
@@ -664,16 +684,16 @@ class _Flow:
         table(v, app, ("ton_unit_credit", self.rate(rates.base)))
         line(v, app, "ton_bounds", minimum=self.coins(low), maximum=self.coins(high))
         line(v, app, "ton_test", footer=True)
-        return self.buttons(v, "ton_back", "ton_cancel")
+        return self.buttons(
+            v, "ton_cancel" if app.buttons["ton_cancel"].visible else "ton_back"
+        )
 
     async def invoice(self, record: ton_deposits.Invoice, cmd: str) -> View:
         d, app = self.d, self.app
-        destination = self.runtime.receiver
+        d.ton_refresh = 0
         if (
             record.id != d.ton_id
             or record.user_id != self.a.profile.user_id
-            or record.wallet != destination.id
-            or record.account != ton_deposits._account(destination.address)
             or record.state
             not in {
                 wallet.State.SETTLED,
@@ -683,6 +703,7 @@ class _Flow:
             }
         ):
             raise PermissionError
+        address = await invoice_address(self.a, record, self.runtime.receiver)
         note = ""
         pairs = [("ton_exact", _quantity(record.nano))]
         follow = ["ton_follow", "ton_back"]
@@ -698,21 +719,28 @@ class _Flow:
                 pairs.append(("ton_received", self.coins(review[1])))
             elif review and review[0] == Outcome.LATE:
                 note = "ton_late_review"
-        elif record.state == wallet.State.EXPIRED:
-            d.ton_step, note = "late", "ton_late_note"
-            follow.insert(1, "ton_new")
-        elif cmd in {"ton_check_deposit", "ton_follow"}:
-            d.ton_step, note = "checking", "ton_waiting"
-            follow = ["ton_check_deposit", "ton_back"]
         else:
-            d.ton_step, note = "invoice", "ton_memo_warning"
-            pairs.extend(
-                [
-                    ("ton_invoice_credit", money(record.amount, app)),
-                    ("ton_payment_deadline", _time(record.expires_at)),
-                    ("ton_receiver", destination.address),
-                ]
+            minutes, tick = countdown(record, await wallet._now(self.a.db))
+            if not minutes or record.state == wallet.State.EXPIRED:
+                d.ton_step = "late"
+                return self.buttons(heading(app, "ton_timeout"), "ton_new", "ton_back")
+            d.ton_expires = record.expires_at.timestamp()
+            d.ton_refresh = tick
+            remaining = phrase(
+                app, "ton_minutes", number=str(minutes).translate(DIGITS)
             )
+            if cmd in {"ton_check_deposit", "ton_follow"}:
+                d.ton_step, note = "checking", "ton_waiting"
+                pairs.append(("ton_remaining", remaining.plain))
+            else:
+                d.ton_step, note = "invoice", "ton_memo_warning"
+                pairs.extend(
+                    [
+                        ("ton_invoice_credit", money(record.amount, app)),
+                        ("ton_remaining", remaining.plain),
+                        ("ton_receiver", address),
+                    ]
+                )
             follow = ["ton_check_deposit", "ton_back"]
         v = heading(
             app, "ton_pending" if d.ton_step == "checking" else "ton_" + d.ton_step
@@ -721,7 +749,9 @@ class _Flow:
             line(v, app, "ton_added", amount=money(record.amount, app))
         table(v, app, *pairs, ("ton_code", record.memo))
         if d.ton_step == "invoice":
-            line(v, app, "ton_copy_hint")
+            _copies(v, app, ton_copy_address=address, ton_copy_memo=record.memo)
+        else:
+            _copies(v, app, ton_copy_code=record.memo)
         if note:
             line(v, app, note)
         if d.ton_step != "invoice":

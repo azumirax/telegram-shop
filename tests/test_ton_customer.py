@@ -102,6 +102,12 @@ class Trial:
         self.sales.issue.side_effect = self.issue
         self.sales.confirm.side_effect = self.confirm
         self.sales.read.side_effect = self.read
+        monkeypatch.setattr(
+            ton_customer, "destination_for", AsyncMock(return_value=self.receiver)
+        )
+        monkeypatch.setattr(
+            ton_customer, "invoice_address", AsyncMock(return_value=_TEST)
+        )
         monkeypatch.setattr(ton_customer, "load_settings", self.config)
         monkeypatch.setattr(wallet, "_now", self.now)
         monkeypatch.setattr(wallet, "statement", self.funds)
@@ -234,7 +240,7 @@ class Trial:
     def copied(self) -> set[str]:
         bot = self.chat.bot
         assert bot.inline and all(
-            button.copy_text is None
+            not button.copy_text or not (button.callback_data or button.url)
             for row in bot.inline.inline_keyboard
             for button in row
         )
@@ -407,10 +413,13 @@ def test_shortfall_topup_deposit_history_and_reconciliation(trial: Trial) -> Non
         assert c.dialog.ton_step == "invoice"
         trial.invoices[key] = replace(invoice, state=State.EXPIRED)
         await c.clicks("ton_check_deposit")
-        assert c.dialog.ton_step == "late"
+        assert c.dialog.ton_step == "late" and set(c.actions()) == {
+            "ton_new",
+            "ton_back",
+        }
         trial.invoices[key] = replace(invoice, state=State.REVIEW)
         trial.review.return_value = (Outcome.AMOUNT, 2 * NANO)
-        await c.clicks("ton_follow")
+        await c.clicks("ton_back", "ti." + key.hex)
         assert c.dialog.ton_step == "review" and "2 TON" in (c.bot.edits[-1].text or "")
         trial.review.return_value = (Outcome.LATE, NANO)
         await c.clicks("ton_follow")
@@ -477,7 +486,7 @@ def test_copy_targets_are_raw_not_callbacks(trial: Trial) -> None:
     from app.bot.payment_views import table
 
     app = trial.chat.store.snap.appearance
-    assert not any(k.startswith("ton_copy_") for k in app.buttons)
+    assert {"ton_copy_address", "ton_copy_memo"} <= app.buttons.keys()
     v = View("OK")
     memo = "09💎<&>۱۲a"
     table(v, app, ("ton_memo", memo), ("ton_target", _TEST))
@@ -676,12 +685,18 @@ def test_check_rich_progress_same_message_and_one_read(
         bar = progress.blocks[idx + 1]
         assert isinstance(bar, InputRichBlockParagraph) and isinstance(bar.text, list)
         assert bar.text[0] == "در حال بررسی واریزی" and "━━" in str(bar.text[1])
-        assert "برای کپی، کافیه یک بار روی آدرس یا ممو بزنی." in str(progress.blocks)
+        assert "برای کپی، کافیه" not in str(progress.blocks)
         assert "هنوز واریزی ثبت نشده" in str(result.blocks)
         assert "━━" not in str(result.blocks) and "در حال بررسی واریزی" not in str(
             result.blocks
         )
-        assert "copy_text" not in progress.model_dump_json(exclude_none=True)
+        assert {
+            b.copy_text.text
+            for block in progress.blocks
+            if isinstance(block, InputRichBlockButtons)
+            for b in block.buttons
+            if b.copy_text and not b.callback_data
+        } == {_TEST, "CE" * 16}
         await c.feed(u)
         read.assert_awaited_once()
         assert len(calls) == 2
@@ -755,7 +770,8 @@ def test_retry_after_only_retries_edit(
         monkeypatch.setattr(c.bot, "edit_message_text", editor)
         await c.feed(u)
         read.assert_awaited_once()
-        wait.assert_awaited_once_with(2)
+        assert 0 < wait.await_args_list[0].args[0] <= 1.5
+        assert wait.await_args_list[1].args == (2,)
         assert editor.await_count == 3 and c.dialog.ton_step == "credited"
         assert all(
             call.kwargs["message_id"] == c.dialog.active
@@ -764,5 +780,132 @@ def test_retry_after_only_retries_edit(
         assert editor.await_args and "شارژ شد" in str(
             editor.await_args.kwargs["rich_message"]
         )
+
+    asyncio.run(scenario())
+
+
+def test_invoice_minutes_exact_boundaries_and_one_action(trial: Trial) -> None:
+    async def scenario() -> None:
+        c = trial.chat
+        await c.say(BUTTONS["topup"].label)
+        await c.clicks("ton_deposit")
+        assert set(c.actions()) == {"ton_cancel"}
+        assert c.bot.inline and c.bot.inline.inline_keyboard[0][0].style == "danger"
+        await c.say("1")
+        key = c.dialog.ton_id
+        assert key
+        record = trial.invoices[key]
+        assert "۵ دقیقه" in (c.bot.edits[-1].text or "")
+        assert "تهران" not in (c.bot.edits[-1].text or "")
+        assert c.bot.inline
+        assert {
+            b.copy_text.text
+            for row in c.bot.inline.inline_keyboard
+            for b in row
+            if b.copy_text and not b.callback_data
+        } == {record.memo, _TEST}
+        for span, elapsed, minutes, due in [
+            (600, 0, 10, 300),
+            (600, 300, 5, 600),
+            (727, 302, 8, 600),
+            (727, 650, 2, 727),
+            (110, 109, 1, 110),
+            (110, 110, 0, 110),
+        ]:
+            item = replace(record, expires_at=_WHEN + timedelta(seconds=span))
+            assert ton_customer.countdown(item, _WHEN + timedelta(seconds=elapsed)) == (
+                minutes,
+                (_WHEN + timedelta(seconds=due)).timestamp(),
+            )
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "state,step",
+    [(State.OPEN, "late"), (State.SETTLED, "credited"), (State.REVIEW, "review")],
+)
+def test_countdown_recovery_and_expiration_race(
+    trial: Trial, monkeypatch: pytest.MonkeyPatch, state: State, step: str
+) -> None:
+    async def scenario() -> None:
+        c = trial.chat
+        monkeypatch.setattr(c.store, "trial_owner_id", OWNER, raising=False)
+        u = await rich_check(trial)
+        key = c.dialog.ton_id
+        assert key
+        original = c.dialog.active
+        runtime = c.worker.customer.ton
+        c.restart()
+        c.worker.customer.ton = runtime
+        trial.now.return_value = _WHEN + timedelta(minutes=4, seconds=2)
+        tick = c.worker._tick
+        await tick(c.bot, OWNER, restarting=True)
+        assert c.dialog.active == original and "۱ دقیقه" in (c.bot.edits[-1].text or "")
+        trial.now.return_value = _END
+        trial.invoices[key] = replace(trial.invoices[key], state=state)
+        await tick(c.bot, OWNER)
+        assert c.dialog.active == original and c.dialog.ton_step == step
+        edits = len(c.bot.edits)
+        await c.feed(u)
+        await tick(c.bot, OWNER)
+        assert edits == len(c.bot.edits)
+        if step == "late":
+            assert set(c.actions()) == {"ton_back", "ton_new"}
+            assert "مهلت واریزت تموم شد. برای ادامه، یه درخواست جدید ثبت کن." in (
+                c.bot.edits[-1].text or ""
+            )
+            assert c.bot.inline and any(
+                b.style == "danger" and b.text == "بازگشت"
+                for row in c.bot.inline.inline_keyboard
+                for b in row
+            )
+            trial.sales.rates.current.return_value = _RATES.model_copy(
+                update={
+                    k: getattr(_RATES, k).model_copy(
+                        update={
+                            "as_of": _END,
+                            "received_at": _END,
+                            "valid_until": _END + timedelta(minutes=5),
+                        }
+                    )
+                    for k in ("wallet", "swap")
+                }
+            )
+            await asyncio.gather(c.feed(c.tap("ton_new")), c.feed(c.tap("ton_new")))
+            assert c.dialog.ton_step == "deposit" and c.dialog.ton_id != key
+        else:
+            assert "مهلت واریزت تموم شد" not in (c.bot.edits[-1].text or "")
+        assert len(trial.invoices) == 1 and not trial.sales.confirm.called
+
+    asyncio.run(scenario())
+
+
+def test_loading_is_nonblocking_and_expiry_wins(
+    trial: Trial, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def scenario() -> None:
+        c = trial.chat
+        u = await rich_check(trial)
+        key = c.dialog.ton_id
+        assert key
+        monkeypatch.setattr(c.store, "trial_owner_id", OWNER, raising=False)
+        monkeypatch.setattr(c.bot, "edit_message_text", AsyncMock(return_value=True))
+        monkeypatch.setattr("app.bot.secrets.randbelow", lambda bound: bound - 1)
+        monkeypatch.setattr(
+            "app.bot.time.time", lambda: trial.now.return_value.timestamp()
+        )
+
+        async def pause(seconds: float) -> None:
+            assert 1.3 < seconds <= 1.5
+            trial.now.return_value = _END
+            assert await c.worker._tick(c.bot, OWNER) == 0.25
+
+        monkeypatch.setattr(asyncio, "sleep", pause)
+        await c.feed(u)
+        assert c.dialog.ton_step == "late" and len(trial.invoices) == 1
+        await c.say("/back")
+        assert await c.worker._tick(c.bot, OWNER) is None
+        assert c.dialog.ton_step == "invoices"
 
     asyncio.run(scenario())

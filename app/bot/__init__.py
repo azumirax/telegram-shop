@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import secrets
+import time
 from contextlib import suppress
 
 from aiogram import Bot, Dispatcher
@@ -113,6 +114,15 @@ async def _answer(bot: Bot, cb: CallbackQuery, text: str = "") -> None:
         await bot.answer_callback_query(cb.id, text=text[:200] or None)
 
 
+def _issued(view: View) -> list[str]:
+    return [
+        item.action
+        for row in view.keys
+        for item in row
+        if not item.url and not item.copy_value
+    ]
+
+
 class Worker:
     def __init__(
         self,
@@ -143,6 +153,7 @@ class Worker:
         # One poller. Bounded lock striping preserves order without per-user growth.
         self._locks = [asyncio.Lock() for _ in range(256)]
         self._deposit_reads: set[int] = set()
+        self._invoice_changed = asyncio.Event()
         self._indicators: set[tuple[int, int]] = set()
 
     async def handle(
@@ -270,6 +281,8 @@ class Worker:
                 )
                 return
             delay = 0
+            visible_until = 0.0
+            started = time.time()
             try:
                 progress = deposit_progress(cb, snap.appearance)
                 if progress:
@@ -281,6 +294,7 @@ class Worker:
                             rich_message=progress,
                             parse_mode=None,
                         )
+                    visible_until = time.monotonic() + 1 + secrets.randbelow(501) / 1000
             except TelegramRetryAfter as err:
                 delay = err.retry_after
             except (ValidationError, TelegramAPIError, OSError):
@@ -298,13 +312,21 @@ class Worker:
             view = ton_customer.read_error(snap.appearance, cmd)
         if view is None:
             return
+        if (remaining := visible_until - time.monotonic()) > 0:
+            await asyncio.sleep(remaining)
         for attempt in range(2):
             if delay:
-                # Only an explicit Telegram retry_after can postpone publication.
                 await asyncio.sleep(delay)
             async with lock:
                 if await self.cache.get(key) != raw:
                     return
+                # The deadline may have passed during loading or a Telegram retry.
+                if started < d.ton_refresh <= time.time():
+                    view = await self.customer.render(
+                        bot, actor, name, d, snap, cmd, None
+                    )
+                    if view is None:
+                        return
                 try:
                     await self._show(
                         bot, actor, name, key, d, previous, snap, cmd, prepared=view
@@ -316,7 +338,74 @@ class Worker:
                     delay = err.retry_after
 
     async def _remember(self, key: str, d: Dialog) -> None:
-        await self.cache.set(key, d.model_dump_json(exclude_defaults=True), ex=3600)
+        active = d.page == "ton" and d.ton_step in {"invoice", "checking"}
+        if not active:
+            d.ton_expires = d.ton_refresh = 0
+        lifetime = 3600 + max(0, int(d.ton_expires - time.time()))
+        await self.cache.set(key, d.model_dump_json(exclude_defaults=True), ex=lifetime)
+        if active:
+            self._invoice_changed.set()
+
+    async def _tick(
+        self, bot: Bot, actor: int, *, restarting: bool = False
+    ) -> float | None:
+        """One active private trial page, persisted with the existing Redis AOF dialog."""
+        key = f"tg:{bot.id}:chat:{actor}"
+        async with self._locks[actor % len(self._locks)]:
+            raw = await self.cache.get(key)
+            if not raw:
+                return None
+            d = Dialog.model_validate_json(raw)
+            if not (
+                d.active
+                and d.page == "ton"
+                and d.ton_id
+                and d.ton_step in {"invoice", "checking"}
+            ):
+                return None
+            if not restarting and (delay := d.ton_refresh - time.time()) > 0:
+                return delay
+            if actor in self._deposit_reads:
+                return 0.25
+            snap = await self.shop.snapshot()
+            if actor != snap.policy.owner_id or actor != self.shop.trial_owner_id:
+                return None
+            # Never create a new message, reissue a payment or change the keyboard anchor.
+            cmd = "ton_check_deposit" if d.ton_step == "checking" else ""
+            view = await self.customer.render(bot, actor, "", d, snap, cmd, None)
+            if (
+                not view
+                or d.page != "ton"
+                or d.ton_step
+                not in {"invoice", "checking", "late", "review", "credited"}
+                or not d.active
+                or await self.cache.get(key) != raw
+            ):
+                return 15
+            d.revision = snap.revision
+            d.issued = _issued(view)
+            # Keep the nonce for the same actions, including recovery of an interrupted edit.
+            await display(bot, actor, view, d, retry_delay=False, edit_only=True)
+            await self._remember(key, d)
+            return max(0.05, d.ton_refresh - time.time()) if d.ton_refresh else None
+
+    async def countdown(self, bot: Bot) -> None:
+        # Only the trial owner can issue TON invoices. No scans or per-invoice timers.
+        actor = self.shop.trial_owner_id
+        restarting = True
+        while actor:
+            self._invoice_changed.clear()
+            try:
+                delay = await self._tick(bot, actor, restarting=restarting)
+                restarting = False
+            except TelegramRetryAfter as error:
+                await asyncio.sleep(max(1, error.retry_after))
+                continue
+            except (TelegramAPIError, SQLAlchemyError, RedisError, ValueError, OSError):
+                logger.warning("Invoice display refresh unavailable")
+                delay = 10
+            with suppress(TimeoutError):
+                await asyncio.wait_for(self._invoice_changed.wait(), delay)
 
     async def _commit(
         self, key: str, d: Dialog, actor: int, snap: Snapshot
@@ -600,11 +689,14 @@ class Worker:
             view = render(d, snap, actor, name, self.panel_url)
         elif d.hint:
             view.notice(d.hint, snap.appearance, d.hint_fields)
-        d.issued = [item.action for row in view.keys for item in row if not item.url]
+        d.issued = _issued(view)
         retained = (
             previous.active
             if previous.page == "ton"
-            and previous.ton_step in {"receipt", "credited", "invoice"}
+            and (
+                previous.ton_step in {"receipt", "credited"}
+                or (previous.ton_step == "invoice" and d.ton_step == "blocked")
+            )
             and (actor, previous.active) not in self._indicators
             and not (
                 prepared is not None
@@ -708,6 +800,7 @@ async def run(
         channel_checks = group.create_task(serve_checks(cache, bot))
         notifications = group.create_task(deliver(shop, bot, data_key))
         trial = group.create_task(serve(shop, ton, bot, panel_url)) if ton else None
+        countdown = group.create_task(worker.countdown(bot)) if ton else None
         try:
             await dp.start_polling(
                 bot,
@@ -718,5 +811,7 @@ async def run(
         finally:
             channel_checks.cancel()
             notifications.cancel()
+            if countdown:
+                countdown.cancel()
             if trial:
                 trial.cancel()

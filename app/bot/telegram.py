@@ -12,6 +12,7 @@ from aiogram.exceptions import (
 )
 from aiogram.types import (
     CallbackQuery,
+    CopyTextButton,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     InputRichBlockButtons,
@@ -95,10 +96,17 @@ def inline(
         [
             InlineKeyboardButton(
                 text=(item.fallback or item.title) if simple else item.title,
-                callback_data=None if item.url else nonce + ":" + item.action,
+                callback_data=None
+                if item.url or item.copy_value
+                else nonce + ":" + item.action,
+                copy_text=CopyTextButton(text=item.copy_value)
+                if item.copy_value
+                else None,
                 url=item.url or None,
                 style=None
-                if no_styles or item.color == "default" or (simple and not item.is_back)
+                if no_styles
+                or item.color == "default"
+                or (simple and not item.is_back and item.action != "ton_cancel")
                 else item.color,
                 icon_custom_emoji_id=None if simple else item.custom or None,
             )
@@ -121,7 +129,10 @@ def _rich_button(item: Option, nonce: str) -> RichMessageButton:
         ]
     return RichMessageButton(
         text=title,
-        callback_data=None if item.url else nonce + ":" + item.action,
+        callback_data=None
+        if item.url or item.copy_value
+        else nonce + ":" + item.action,
+        copy_text=CopyTextButton(text=item.copy_value) if item.copy_value else None,
         url=item.url or None,
         style=None if item.color == "default" else item.color,
     )
@@ -154,11 +165,6 @@ def deposit_progress(query: CallbackQuery, app: Appearance) -> InputRichMessage 
         ):
             continue
         # A callback during recovery may already contain this indicator.
-        if any(
-            isinstance(b, RichBlockButtons) and any(k.copy_text for k in b.buttons)
-            for b in source.blocks
-        ):
-            return None
         page = InputRichMessage.model_validate(
             {
                 "blocks": [
@@ -276,6 +282,7 @@ async def display(
     manager: bool = False,
     editor: bool = False,
     retry_delay: bool = True,
+    edit_only: bool = False,
 ) -> int:
     """Retry only explicit rejections. Timeouts and unknown results propagate."""
     message = d.active if anchor is None else 0
@@ -355,6 +362,8 @@ async def display(
                     "message_id_invalid",
                 )
             ):
+                if edit_only:
+                    raise
                 message = 0
             elif not no_styles and "button style" in reason.replace("_", " "):
                 simple = no_styles = True
