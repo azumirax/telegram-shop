@@ -168,8 +168,15 @@ def test_wallet() -> None:
     run_probe("wallet")
     query = "SELECT jsonb_agg(j ORDER BY id) FROM {}.journal j"
     before = sql(query.format("shop"))
+    # The legacy schema has no references to phase four. Compare every
+    # legacy field there and the complete row again after upgrading.
+    legacy = sql(
+        query.replace("agg(j ", "agg(to_jsonb(j)-'order_id'-'ton_invoice_id' ").format(
+            "shop"
+        )
+    )
     with downgraded("0003"):
-        assert sql(query.format("phase3_saved")) == before
+        assert sql(query.format("phase3_saved")) == legacy
     assert sql(query.format("shop")) == before
     assert sql("SELECT count(*) FROM shop.deposit_events WHERE state='settled'") == "6"
 
@@ -232,3 +239,10 @@ def test_receipt_flow() -> None:
 
 def test_channel_activation() -> None:
     run_probe("channel")
+
+
+def test_ton_trade() -> None:
+    with downgraded("0013"):
+        assert sql("SELECT to_regclass('shop.orders') IS NULL") == "t"
+    run_probe("ton_deposit")
+    run_probe("ton_sale")
