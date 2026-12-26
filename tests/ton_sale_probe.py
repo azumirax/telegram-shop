@@ -22,6 +22,7 @@ from app.private_data import PrivateData
 from app.rules import Method, change_policy, load_policy
 from app.shop import ConflictError, Shop
 from app.ton_dispatch import Dispatcher, Evidence, Prepared
+from app.ton_history import history
 from app.ton_pricing import NANO, Pricing, Rate, RateBook
 from app.ton_reports import summary, tracking
 from app.ton_sales import Sale, TrialSales, inventory, record_stock
@@ -296,6 +297,8 @@ async def trade(engine: AsyncEngine, shop: Shop) -> None:
     async with user(uid) as a:
         pending = await statement(a)
         assert pending == w
+        entries, _ = await history(a, sales.wallet, invoices=False, page=1)
+        assert (entries[0].id, entries[0].state) == (key, Stage.UNKNOWN)
     network.result = good
     await asyncio.gather(fresh.process(key), worker.process(key))
     assert await worker.process(key) == Stage.DELIVERED and network.calls == 1
@@ -345,6 +348,14 @@ async def trade(engine: AsyncEngine, shop: Shop) -> None:
             )
             == 1
         )
+    for owner in (_A, _B):
+        async with user(owner) as a:
+            entries, more = await history(a, sales.wallet, invoices=False, page=1)
+            expected = {high: Stage.FAILED} if owner == _A else {}
+            if owner == uid:
+                expected.update({key: Stage.DELIVERED, retry: Stage.FAILED})
+            assert not more and {row.id: row.state for row in entries} == expected
+            assert await history(a, uuid4(), invoices=False, page=1) == ([], False)
     totals = await summary(shop, _A, sales.wallet)
     assert totals.matches and not totals.pending and totals.held_toman == 0
     assert (totals.revenue, totals.cost, totals.fee, totals.profit) == (

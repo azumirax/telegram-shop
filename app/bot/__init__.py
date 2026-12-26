@@ -14,7 +14,7 @@ from redis.exceptions import RedisError
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.appearance import CUSTOMER, Appearance, system
-from app.bot import finance
+from app.bot import finance, ton_management
 from app.bot.customer import CustomerFlow, is_form, step
 from app.bot.dialog import CUSTOMER_PAGES, Dialog, can_edit, can_open_web, labels, staff
 from app.bot.telegram import display, remove, same_channel_buttons
@@ -25,6 +25,7 @@ from app.gateway import BezanCard
 from app.identity import Identity
 from app.phone import PhoneVerification
 from app.shop import ConflictError, Shop, Snapshot, pledge_changed
+from app.ton_runtime import TonRuntime
 
 logger = logging.getLogger(__name__)
 _NO_KEY = SecretStr("")
@@ -100,6 +101,7 @@ def _message(d: Dialog, msg: Message, snap: Snapshot) -> bool:
 def _revoked(d: Dialog, snap: Snapshot, actor: int) -> bool:
     return (
         (d.editing and not can_edit(snap, actor))
+        or (d.page == "ton_admin" and actor != snap.policy.owner_id)
         or (d.page in {"manage", "settings"} and not staff(snap, actor))
         or (d.page == "panel" and not can_open_web(snap, actor))
     )
@@ -123,6 +125,7 @@ class Worker:
         identity: Identity | None = None,
         data_key: SecretStr = _NO_KEY,
         gateway: BezanCard | None = None,
+        ton: TonRuntime | None = None,
     ) -> None:
         self.customer = CustomerFlow(
             shop,
@@ -131,6 +134,7 @@ class Worker:
             identity,
             data_key,
             gateway,
+            ton,
         )
         self._last_appearance: Appearance | None = None
         self.shop = shop
@@ -245,7 +249,14 @@ class Worker:
                     await self._remember(key, d)
                     await remove(bot, actor, old_menu, inline_menu=True)
                 else:
-                    if d.page in {"kyc", "contact", "otp", "finance"}:
+                    if d.page in {
+                        "kyc",
+                        "contact",
+                        "otp",
+                        "finance",
+                        "ton",
+                        "ton_admin",
+                    }:
                         await remove(bot, actor, event.message_id)
                     await bot.send_message(
                         actor, system(self._last_appearance, "unavailable")
@@ -289,7 +300,7 @@ class Worker:
                 and nonce == d.nonce
                 and (
                     candidate in d.issued
-                    if d.page in CUSTOMER_PAGES or d.page == "finance"
+                    if d.page in CUSTOMER_PAGES or d.page in {"finance", "ton_admin"}
                     else render(d, snap, actor, name, self.panel_url).accepts(candidate)
                 )
             ):
@@ -315,7 +326,16 @@ class Worker:
             if action == "save":
                 snap = await self._commit(key, d, actor, snap)
             elif action:
-                if action in {"receipt_queue", "manual_credit"}:
+                if action == "ton_admin":
+                    d.start("ton_admin")
+                elif d.page == "ton_admin":
+                    if action == "ta_editor" and can_edit(snap, actor):
+                        d.start("manage")
+                        d.goto("settings")
+                        d.goto("appearance")
+                    elif action in {"ta_back", "ta_cancel"}:
+                        d.start("ton_admin" if d.ton_admin else "manage")
+                elif action in {"receipt_queue", "manual_credit"}:
                     d.start("finance")
                 elif d.page == "finance":
                     if action in {"back", "cancel", "manage"}:
@@ -331,7 +351,13 @@ class Worker:
             ):
                 text = (event.text or "").strip()
                 cancel = snap.appearance.buttons["cancel"]
-                if d.page == "finance":
+                if d.page == "ton_admin":
+                    if text in {"/back", "/cancel"}:
+                        d.start("ton_admin" if d.ton_admin else "manage")
+                    elif d.ton_admin == "reason" or d.ton_admin.startswith("find:"):
+                        incoming = event
+                        temporary = True
+                elif d.page == "finance":
                     if text in {"/back", "/cancel"}:
                         d.start("manage")
                     else:
@@ -340,7 +366,8 @@ class Worker:
                 elif (
                     event.photo
                     and d.page in CUSTOMER_PAGES
-                    and d.page not in {"kyc", "payment", "join", "otp", "contact"}
+                    and d.page
+                    not in {"kyc", "payment", "join", "otp", "contact", "ton"}
                 ):
                     d.start("account")
                     d.goto("history")
@@ -349,12 +376,16 @@ class Worker:
                     text in {"/cancel", "/back"}
                     or (d.page == "contact" and text in {cancel.label, cancel.title})
                 ):
-                    action = "back" if d.page == "kyc" and text == "/back" else "cancel"
+                    action = (
+                        "back"
+                        if d.page in {"kyc", "ton"} and text == "/back"
+                        else "cancel"
+                    )
                     step(d, action, snap.appearance)
                 elif is_form(d):
                     d.hint = ""
                     incoming = event
-                    temporary = d.page in {"contact", "otp", "amount", "kyc"}
+                    temporary = d.page in {"contact", "otp", "amount", "kyc", "ton"}
                 else:
                     temporary = _message(d, event, snap)
             if d.draft:
@@ -400,7 +431,18 @@ class Worker:
             await self.customer.phone.cancel(actor, previous.challenge)
             d.challenge = 0
         view = None
-        if d.page == "finance":
+        if d.page == "ton_admin":
+            view = await ton_management.render(
+                self.shop,
+                actor,
+                d,
+                snap,
+                action,
+                incoming,
+                self.customer.ton,
+                self.panel_url,
+            )
+        elif d.page == "finance":
             view = await finance.render(
                 self.shop, bot, actor, d, snap, action, incoming, self.customer.data_key
             )
@@ -432,7 +474,22 @@ class Worker:
             view = render(d, snap, actor, name, self.panel_url)
         elif d.hint:
             view.notice(d.hint, snap.appearance, d.hint_fields)
-        d.issued = [item.action for row in view.keys for item in row if not item.url]
+        d.issued = [
+            item.action
+            for row in view.keys
+            for item in row
+            if not item.url and not item.copy_text
+        ]
+        retained = (
+            previous.active
+            if previous.page == "ton"
+            and previous.ton_step in {"receipt", "credited", "invoice"}
+            and (d.page, d.ton_step, d.ton_id)
+            != (previous.page, previous.ton_step, previous.ton_id)
+            else 0
+        )
+        if retained:
+            d.active = 0
         home = d.page == "home"
         d.keyboard_shown = not (view.hide_keyboard or view.contact)
         if not d.keyboard_shown:
@@ -480,7 +537,7 @@ class Worker:
         # A failed delivery leaves the previous page usable and a save consumed.
         await self._remember(key, d)
         for message_id in (previous.active, previous.anchor):
-            if message_id and message_id not in (d.active, d.anchor):
+            if message_id and message_id not in (d.active, d.anchor, retained):
                 await remove(
                     bot, actor, message_id, inline_menu=message_id == previous.active
                 )
@@ -496,6 +553,7 @@ async def run(
     identity: Identity | None = None,
     data_key: SecretStr = _NO_KEY,
     gateway: BezanCard | None = None,
+    ton: TonRuntime | None = None,
 ) -> None:
     from app.notifications import deliver
 
@@ -507,6 +565,7 @@ async def run(
         identity=identity,
         data_key=data_key,
         gateway=gateway,
+        ton=ton,
     )
     dp = Dispatcher(disable_fsm=True)
     dp.message.register(worker.handle)

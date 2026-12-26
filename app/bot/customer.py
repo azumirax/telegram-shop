@@ -1,8 +1,8 @@
 """Private customer navigation. Store operation IDs, never codes or payment data, in Redis."""
 
-import re
 from dataclasses import dataclass
 from html import escape
+from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
@@ -18,7 +18,7 @@ from pydantic import SecretStr
 
 from app import cards, identity, wallet
 from app.appearance import CUSTOMER, MESSAGES, Appearance
-from app.bot import checkout, verification
+from app.bot import checkout, ton_customer, verification
 from app.bot.dialog import Dialog, rows
 from app.bot.formatting import rich_text
 from app.bot.payment_views import DIGITS as _DIGITS
@@ -29,6 +29,7 @@ from app.bot.payment_views import (
     line,
     money,
     paginate,
+    parse_amount,
     phrase,
     table,
 )
@@ -44,18 +45,14 @@ from app.rules import Method, Rules
 from app.shop import ConflictError, Shop, Snapshot
 from app.wallet import Deposit, State, Statement
 
+if TYPE_CHECKING:
+    from app.ton_runtime import TonRuntime
+
+__all__ = ["CustomerFlow", "Screen", "is_form", "membership", "parse_amount", "step"]
+
 _TEHRAN = ZoneInfo("Asia/Tehran")
 _NO_KEY = SecretStr("")
 _FORMS = {"contact", "otp", "amount", "payment", "kyc"}
-
-
-def parse_amount(value: str) -> int:
-    value = value.strip().translate(
-        str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩٬", "01234567890123456789,")
-    )
-    if not re.fullmatch(r"(?:[0-9]{1,16}|[0-9]{1,3}(?:,[0-9]{3}){1,5})", value):
-        return 0
-    return int(value.replace(",", ""))
 
 
 def _start_clock(rules: Rules) -> str:
@@ -64,7 +61,7 @@ def _start_clock(rules: Rules) -> str:
 
 
 def is_form(d: Dialog) -> bool:
-    return d.page in _FORMS
+    return d.page in _FORMS or (d.page == "ton" and d.ton_step in ton_customer.FORMS)
 
 
 def can_close(r: Deposit) -> bool:
@@ -80,7 +77,9 @@ def can_close(r: Deposit) -> bool:
 def step(d: Dialog, command: str, app: Appearance) -> None:
     """Only invoked after matching the issued callback, message and nonce."""
     d.hint = ""
-    if command in {"upgrade", "kyc_status"}:
+    if d.page == "ton" or command.startswith(("ton_", "to.", "ti.")):
+        ton_customer.navigate(d, command)
+    elif command in {"upgrade", "kyc_status"}:
         d.goto("kyc")
         d.case_step = d.case_return = ""
     elif d.page == "kyc":
@@ -228,6 +227,13 @@ class Screen:
         funds = [
             ("acct_trial_balance" if p.trial else "acct_funds", money(s.balance, app))
         ]
+        if s.purchase_hold:
+            funds.extend(
+                [
+                    ("ton_hold", money(s.purchase_hold, app)),
+                    ("ton_available", money(s.available, app)),
+                ]
+            )
         limit = (
             TRIAL_LIMIT
             if p.trial
@@ -506,6 +512,7 @@ class CustomerFlow:
     verification_service: Identity | None = None
     data_key: SecretStr = _NO_KEY
     gateway: BezanCard | None = None
+    ton: "TonRuntime | None" = None
 
     async def render(
         self,
@@ -578,6 +585,8 @@ class CustomerFlow:
                 screen.rules = action.policy.rules
                 d.policy_revision = action.policy.revision
                 return await self._page(action, screen, snap, name, "", None, False)
+        except ton_customer.Interrupted as error:
+            return error.view
         except MembershipRequired as error:
             if d.page != "join":
                 # Only remember a public entry point. Never replay a payment or form on rejoin.
@@ -797,6 +806,15 @@ class CustomerFlow:
         photo: Photo | None = None,
     ) -> View | None:
         d, app, rules = screen.dialog, screen.app, screen.rules
+        # A verified staging owner can inspect navigation without becoming a trial
+        # customer. The service still requires a genuine trial profile on every call.
+        show_ton = a.profile.trial or (
+            a.profile.user_id
+            == snap.policy.owner_id
+            == getattr(self.shop, "trial_owner_id", 0)
+        )
+        if d.page == "ton" or (show_ton and d.page in {"services", "orders"}):
+            return await ton_customer.process(a, d, snap, name, self.ton, cmd, msg)
         if d.page == "support":
             body = app.messages["support"].render(snap.shop_name, name)
             if (
@@ -905,6 +923,8 @@ class CustomerFlow:
                 screen.add(v, "track")
             if gateway:
                 screen.add(v, gateway_button)
+            if show_ton:
+                screen.add(v, "ton_deposit", "ton_invoices")
             return screen.back(v)
         destination = (
             await self._card(a) if Method.CARD in rules.methods else cards.EMPTY
@@ -916,6 +936,11 @@ class CustomerFlow:
             and bool(a.profile.eligible or sms)
         )
         if not card and not (gateway and d.page == "topup"):
+            if show_ton and d.page == "topup":
+                v = heading(app, "pay_method")
+                table(v, app, ("ton_available", money(s.available, app)))
+                screen.add(v, "ton_deposit", "ton_invoices")
+                return screen.back(v)
             d.start("topup")
             return None
         if not a.profile.eligible:
@@ -927,7 +952,7 @@ class CustomerFlow:
             d.start("topup")
             d.hint = "pay_change"
         if d.page == "topup":
-            if s.remaining < (rules.minimum or 0) and not gateway:
+            if s.remaining < (rules.minimum or 0) and not gateway and not show_ton:
                 return screen.limit(s.remaining)
             v = heading(app, "pay_method")
             if card:
@@ -937,6 +962,9 @@ class CustomerFlow:
                 table(v, app, ("acct_left", money(sandbox.remaining, app)))
             methods = (["card"] if card else []) + ([gateway_button] if gateway else [])
             screen.add(v, *methods)
+            if show_ton:
+                table(v, app, ("ton_available", money(s.available, app)))
+                screen.add(v, "ton_deposit", "ton_invoices")
             return screen.back(v)
         if cmd == "get_card" and d.deposit:
             try:

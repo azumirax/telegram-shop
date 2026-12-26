@@ -49,6 +49,7 @@ class Option:
     custom: str = ""
     fallback: str = ""
     url: str = ""
+    copy_text: str = ""
 
 
 @dataclass(slots=True)
@@ -83,7 +84,9 @@ class View:
 
     def accepts(self, action: str) -> bool:
         return any(
-            item.action == action and not item.url for row in self.keys for item in row
+            item.action == action and not item.url and not item.copy_text
+            for row in self.keys
+            for item in row
         )
 
 
@@ -448,6 +451,7 @@ def _management(shop: "Snapshot", actor: int, page: str, panel_url: str) -> View
                 "receipt_queue": shop.policy.allows(actor, Permission.REVIEW_RECEIPT),
                 "manual_credit": shop.policy.allows(actor, Permission.MANUAL_CREDIT),
                 "settings": editor or web,
+                "ton_admin": actor == shop.policy.owner_id,
                 "panel": web,
             }
             ids = [k for k in group_keys(app, "admin") if allowed.get(k, k in CUSTOMER)]

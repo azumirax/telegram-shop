@@ -1,5 +1,6 @@
 """Shared rendering for financial menus, review messages and delivery."""
 
+import re
 from dataclasses import replace
 from html import escape
 
@@ -18,6 +19,15 @@ from app.appearance import MESSAGES, Appearance, Message
 from app.bot.views import View, choice, rich_text
 
 DIGITS = str.maketrans("0123456789,", "۰۱۲۳۴۵۶۷۸۹٬")
+
+
+def parse_amount(value: str) -> int:
+    value = value.strip().translate(
+        str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩٬", "01234567890123456789,")
+    )
+    if not re.fullmatch(r"(?:[0-9]{1,16}|[0-9]{1,3}(?:,[0-9]{3}){1,5})", value):
+        return 0
+    return int(value.replace(",", ""))
 
 
 def money(value: int, app: Appearance | None = None) -> str:
@@ -90,7 +100,17 @@ def table(v: View, app: Appearance, *pairs: tuple[str, str], details: str = "") 
         append(v, label.html, label.plain)
     for key, value in pairs:
         m = phrase(app, key)
-        code = key in {"acct_uid", "pay_trace"}
+        code = key in {
+            "acct_uid",
+            "pay_trace",
+            "ton_target",
+            "ton_receiver",
+            "ton_order_id",
+            "ton_tx_id",
+            "ton_code",
+            "ton_memo",
+            "ton_exact",
+        }
         tag = "code" if code else "b"
         append(v, f"{m.html}  <{tag}>{escape(value)}</{tag}>", m.plain + "  " + value)
         cells.append(

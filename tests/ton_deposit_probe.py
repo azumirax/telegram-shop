@@ -4,6 +4,7 @@ import asyncio
 import base64
 import binascii
 import secrets
+from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 from unittest.mock import AsyncMock
@@ -29,6 +30,7 @@ from app.ton_deposits import (
     replay,
     review_queue,
 )
+from app.ton_history import history, latest_review
 from app.ton_pricing import NANO, Pricing, Rate, RateBook, Rates
 from app.ton_settings import TonSettings, change_settings, settings_for
 from app.wallet import State, statement
@@ -273,11 +275,25 @@ async def exercise(engine: AsyncEngine) -> None:
             unresolved = await get_invoice(action, late.id)
             assert settled and settled.state == State.SETTLED
             assert unresolved and unresolved.state == State.REVIEW
+            entries, more = await history(action, wallet.id, invoices=True, page=1)
+            assert not more and {row.id: row.state for row in entries} == {
+                first.id: State.SETTLED,
+                late.id: State.REVIEW,
+                delayed.id: State.SETTLED,
+            }
+            assert await latest_review(action, late.id) == (Outcome.LATE, _NANO)
+            other = replace(action, profile=replace(action.profile, user_id=_UID + 1))
+            assert await history(other, wallet.id, invoices=True, page=1) == ([], False)
+            assert await latest_review(other, late.id) is None
         totals = await reconcile(shop, _UID, wallet)
         assert totals.matches and totals.credited_toman == 1_416_000
         assert totals.credited_nano == 2 * _NANO
         assert totals.review_nano == 4 * _NANO - 1 and totals.excluded_nano == _NANO
-        assert len(await review_queue(shop, _UID, wallet)) == 5
+        queue = await review_queue(shop, _UID, wallet)
+        assert len(queue) == 5 and any(
+            (r.invoice_id, r.outcome, r.nano) == (late.id, Outcome.AMOUNT, _NANO - 1)
+            for r in queue
+        )
         async with engine.connect() as db:
             assert not await db.scalar(
                 text("SELECT count(*) FROM shop.ton_stock WHERE wallet=:id"),

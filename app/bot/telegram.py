@@ -12,6 +12,7 @@ from aiogram.exceptions import (
 )
 from aiogram.types import (
     CallbackQuery,
+    CopyTextButton,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     InputRichBlockButtons,
@@ -76,7 +77,12 @@ def inline(view: View, nonce: str, simple: bool) -> InlineKeyboardMarkup:
         [
             InlineKeyboardButton(
                 text=(item.fallback or item.title) if simple else item.title,
-                callback_data=None if item.url else nonce + ":" + item.action,
+                callback_data=None
+                if item.url or item.copy_text
+                else nonce + ":" + item.action,
+                copy_text=CopyTextButton(text=item.copy_text)
+                if item.copy_text
+                else None,
                 url=item.url or None,
                 style=None if simple or item.color == "default" else item.color,
                 icon_custom_emoji_id=None if simple else item.custom or None,
@@ -100,7 +106,8 @@ def _rich_button(item: Option, nonce: str) -> RichMessageButton:
         ]
     return RichMessageButton(
         text=title,
-        callback_data=None if item.url else nonce + ":" + item.action,
+        callback_data=None if item.url or item.copy_text else nonce + ":" + item.action,
+        copy_text=CopyTextButton(text=item.copy_text) if item.copy_text else None,
         url=item.url or None,
         style=None if item.color == "default" else item.color,
     )

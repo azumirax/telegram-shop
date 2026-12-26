@@ -210,6 +210,8 @@ BUTTON_GROUPS = {
     "editor_tools": "ابزار ویرایش",
     "menus": "گروه‌های ظاهر",
     "labels": "عنوان پیام‌ها",
+    "ton": "خرید و واریز TON",
+    "ton_admin": "مدیریت TON",
 }
 MESSAGE_GROUPS = {
     "main": "منوی اصلی",
@@ -226,4 +228,6 @@ MESSAGE_GROUPS = {
     "system": "پیام‌های سیستم",
     "editor": "ویرایشگر",
     "captions": "کپشن رسید",
+    "ton": "خرید و واریز TON",
+    "ton_admin": "مدیریت TON",
 }
