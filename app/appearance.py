@@ -14,6 +14,7 @@ from app.appearance_text import (
     MANAGEMENT_TEXT,
     MESSAGE_GROUPS,
     SYSTEM_TEXT,
+    WELCOME_TEXT,
 )
 from app.payment_text import PAYMENT_BUTTONS, PAYMENT_TEXT
 from app.ton_admin_text import ADMIN_BUTTONS, ADMIN_TEXT
@@ -97,12 +98,7 @@ BACK_ACTIONS = frozenset(
     }
 )
 _RETIRED_COPY = {
-    "ton_copy_address",
-    "ton_copy_memo",
     "ton_copy_quantity",
-    "ton_copy_code",
-    "ton_copy_order",
-    "ton_copy_tx",
     "ton_copy_paid",
     "ta_copy",
     "ta_tx",
@@ -285,6 +281,9 @@ def _buttons() -> dict[str, Button]:
             [("gw_history", "بازگشت به سوابق", "")],
             [("gw_back", "بازگشت به افزایش موجودی", "")],
             [("gw_production", "بزن به کارت", "🏦")],
+            [("copy_card", "کپی شماره کارت", "")],
+            [("copy_trace", "کپی شناسه پیگیری", "")],
+            [("copy_uid", "کپی شناسه کاربری", "")],
         ],
         "kyc": [
             [("kyc_start", "شروع احراز", "")],
@@ -398,7 +397,8 @@ def _message(rich: str) -> Message:
 
 MESSAGES = {
     "welcome": _message(
-        "<b>سلام {first_name}، به فروشگاه {shop_name} خوش اومدی!</b> 👋\nیکی از گزینه‌های پایین رو انتخاب کن."
+        "<b>✨ سلام {first_name} عزیز، خوش اومدی!</b>\n"
+        "به {shop_name}، فروشگاه خدمات تلگرام، خوش اومدی."
     ),
     "services": _message("هنوز خدمتی برای سفارش در دسترس نیست."),
     "account": _message("👤 حساب کاربری"),
@@ -577,6 +577,7 @@ for _group, _catalog in (
     ("", PAYMENT_TEXT),
     ("ton", TON_TEXT),
     ("ton_admin", ADMIN_TEXT),
+    ("main", WELCOME_TEXT),
 ):
     for _id, (_label, _body) in _catalog.items():
         if _id in MESSAGES:
@@ -601,6 +602,7 @@ for _index, (_id, _label) in enumerate(MESSAGE_LABELS.items()):
 def optional_fields(key: str) -> set[str]:
     if (
         key in SYSTEM_TEXT
+        or key in WELCOME_TEXT
         or key in EDITOR_TEXT
         or key in ERROR_TEXT
         or key in PAYMENT_TEXT
@@ -700,6 +702,7 @@ class Appearance(Model):
     def extend_legacy_buttons(cls, value: dict[str, Button]) -> dict[str, Button]:
         # تنظیمات ذخیره شده و پیش‌نویس باز فاز دوم گروه‌های تازه را ندارند.
         legacy = {
+            "ton_new": "ساخت فاکتور تازه",
             "unpaid": "هنوز پرداخت نکردم",
             "cancel_invoice": "لغو فاکتور",
             "gateway": "بزن به کارت",
@@ -737,10 +740,19 @@ class Appearance(Model):
             ):
                 continue
             button = default.model_copy()
-            # Existing phase-two customer controls can occupy any admin position.
-            while (button.group, button.row, button.position) in occupied:
-                button.row += 1
-                if button.row > 99:
+            # Older catalogs fill all 99 rows of a label column. Keep saved
+            # coordinates and find another free cell for the new label only.
+            if (button.group, button.row, button.position) in occupied:
+                slots = (
+                    ((r, c) for r in range(1, 100) for c in range(1, 9))
+                    if button.group == "labels"
+                    else ((r, button.position) for r in range(button.row + 1, 100))
+                )
+                for r, c in slots:
+                    if (button.group, r, c) not in occupied:
+                        button.row, button.position = r, c
+                        break
+                else:
                     raise ValueError("No free menu row")
             occupied.add((button.group, button.row, button.position))
             value[key] = button
@@ -753,6 +765,8 @@ class Appearance(Model):
         if value.get("pay_cancel") == old:
             value["pay_cancel"] = MESSAGES["pay_cancel"].model_copy()
         previous = {
+            "welcome": "<b>سلام {first_name}، به فروشگاه {shop_name} خوش اومدی!</b> 👋\nیکی از گزینه‌های پایین رو انتخاب کن.",
+            "ton_copy_hint": "برای کپی، کافیه یک بار روی آدرس یا ممو بزنی.",
             "ton_pending": "⏳ منتظر تایید واریزیم",
             "ton_waiting": "هنوز دریافت نهایی تایید نشده. اگه واریز کردی، دوباره چیزی نفرست.",
             "ton_review": "🔎 داریم واریزت رو بررسی می‌کنیم",
@@ -762,7 +776,7 @@ class Appearance(Model):
             if value.get(key) == _message(original):
                 value[key] = MESSAGES[key].model_copy()
         for key, group in MESSAGE_GROUP.items():
-            if group != "main" and key not in value:
+            if (group != "main" or key in WELCOME_TEXT) and key not in value:
                 value[key] = MESSAGES[key].model_copy()
         for key, message in value.items():
             validate_message(key, message)

@@ -1182,12 +1182,32 @@ def test_invoice_replay_receipt_and_tracking(monkeypatch: pytest.MonkeyPatch) ->
         assert all(call.args[1] == key for call in issue.await_args_list)
         assert c.dialog.page == "payment" and "unpaid" in c.actions()
         assert issue.await_args_list[-1].kwargs["destination"] == record.destination
+        assert c.bot.inline
+        shown = c.bot.rich_edits[-1].rich_message
+        assert shown and shown.blocks
+        for rows in (
+            c.bot.inline.inline_keyboard,
+            [b.buttons for b in shown.blocks if isinstance(b, InputRichBlockButtons)],
+        ):
+            assert {
+                k.copy_text.text
+                for row in rows
+                for k in row
+                if k.copy_text and not k.callback_data
+            } == {"0" * 16, str(key)}
+        assert "0" * 16 not in str(c.cache.data)
         c.worker.customer.card = replace(
             c.worker.customer.card, number=SecretStr("1" * 16)
         )
         await c.clicks("unpaid", "back")
         body = c.bot.edits[-1].text or ""
         assert "1" * 16 not in body and "واریز نکن" in body
+        assert {
+            k.copy_text.text
+            for row in c.bot.inline.inline_keyboard
+            for k in row
+            if k.copy_text
+        } == {str(key)}
         await c.say("not a photo")
         post.assert_not_awaited()
         update = c.update("")
@@ -2119,3 +2139,94 @@ def test_mixed_direction_and_raw_copy_entities() -> None:
     assert code_entities(html, simple)[0].extract_from(simple) == card
     repeated = "💎 12:00\n<code>12</code>"
     assert code_entities(repeated, plain_text(repeated))[0].offset == 9
+
+
+def test_home_uses_verified_ledger_and_escapes_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def scenario() -> None:
+        c = ChatApp(CUSTOMER_ID)
+        c.store.verified = True
+        c.user = c.user.model_copy(update={"first_name": "\u202e<A>&\n{shop_name}"})
+        statement = AsyncMock(return_value=wallet.Statement(35600, 35600, 35600, 0, 0))
+        monkeypatch.setattr(wallet, "statement", statement)
+        await c.say("/start")
+        statement.assert_awaited_once()
+        assert statement.await_args and statement.await_args.kwargs["sandbox"] is False
+        msg = c.bot.rich_sent[-1].rich_message
+        assert msg and msg.is_rtl and msg.blocks
+        table = next(b for b in msg.blocks if isinstance(b, InputRichBlockTable))
+        assert [row[0].text for row in table.cells] == ["موجودی کیف پول", "وضعیت حساب"]
+        assert all(l.align == "right" and r.align == "left" for l, r in table.cells)
+        text = c.bot.sent[-1].text
+        assert "\u202e" not in text and "<A>& {shop_name}" in text
+        assert "۳۵٬۶۰۰ تومان" in text and "سطح اول" in text and "خرید کنی" not in text
+        assert "<A>& {shop_name}" in msg.model_dump_json()
+        c.user = c.user.model_copy(update={"first_name": "  \u200c\u200f "})
+        statement.return_value = wallet.Statement(35600, 0, 0, 0, 0)
+        await c.say("/start")
+        text = c.bot.sent[-1].text
+        assert "سلام دوست عزیز" in text and "موجودی در حال بررسیه" in text
+        assert "۳۵٬۶۰۰" not in text and "۰ تومان" not in text
+        c.store.joined = False
+        await c.say("/start")
+        assert c.dialog.page == "join" and statement.await_count == 2
+
+    asyncio.run(scenario())
+
+
+def test_trial_greeting_respects_service_flags_and_hidden_routes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.ton_runtime import TonRuntime
+    from app.ton_settings import Versioned, trial_defaults
+
+    async def scenario() -> None:
+        c = ChatApp()
+        c.store.trial = True
+        c.worker.customer.ton = cast(TonRuntime, object())
+        config = trial_defaults().model_copy(
+            update={"sale_enabled": True, "deposit_enabled": True}
+        )
+        settings = AsyncMock(return_value=Versioned(1, config))
+        monkeypatch.setattr("app.bot.customer.load_settings", settings)
+        statement = AsyncMock(return_value=wallet.Statement(1234, 1234, 1234, 0, 0))
+        monkeypatch.setattr(wallet, "statement", statement)
+        await c.say("/start")
+        text = c.bot.sent[-1].text
+        assert statement.await_args and statement.await_args.kwargs["sandbox"] is True
+        assert (
+            "سلام سارا عزیز، خوش اومدی!" in text
+            and "به هما، فروشگاه خدمات تلگرام" in text
+        )
+        assert "۱٬۲۳۴ تومان" in text and "سطح اول · آزمایشی" in text
+        assert "پول واقعی نفرست" in text and "خرید کنی" in text
+        settings.return_value = Versioned(
+            2, config.model_copy(update={"sale_enabled": False})
+        )
+        await c.say("/start")
+        assert "خرید کنی" not in c.bot.sent[-1].text
+        settings.return_value = Versioned(3, config)
+        c.store.snap.appearance.buttons["topup"].visible = False
+        await c.say("/start")
+        assert "خرید کنی" not in c.bot.sent[-1].text
+
+    asyncio.run(scenario())
+
+
+def test_editor_only_duplicates_removed() -> None:
+    async def scenario() -> None:
+        c = ChatApp()
+        await c.edit()
+        await c.clicks("reset")
+        assert "cancel" in c.actions() and "back" not in c.actions()
+        await c.clicks("cancel", "icon")
+        assert "cancel" in c.actions() and "back" not in c.actions()
+        await c.say("🍀")
+        assert {"cancel", "back"} <= c.actions().keys()
+        await c.clicks("back")
+        assert c.dialog.page == "icon"
+        await c.clicks("cancel")
+        assert c.dialog.page == "button"
+
+    asyncio.run(scenario())

@@ -192,9 +192,11 @@ def test_back_defaults_survive_old_settings_and_personal_colors() -> None:
         old["buttons"][key]["color"] = (
             "primary" if key == "ton_buy_again" else "default"
         )
-    old["buttons"]["ton_copy_address"] = old["buttons"]["ton_back"].copy()
+    old["buttons"].pop("ton_copy_address")
+    old["buttons"]["ton_copy_quantity"] = old["buttons"]["ton_back"].copy()
     original = Appearance.model_validate(old)
-    assert "ton_copy_address" not in original.buttons
+    assert original.buttons["ton_copy_address"].title == "کپی آدرس"
+    assert "ton_copy_quantity" not in original.buttons
     for key in BACK_ACTIONS:
         b = original.buttons[key]
         assert b.color == "danger"
@@ -214,3 +216,43 @@ def test_back_defaults_survive_old_settings_and_personal_colors() -> None:
     saved = Appearance.model_validate_json(original.model_dump_json())
     assert saved.buttons["back"].color == "default"
     assert saved.buttons["ta_back"].color == "success"
+
+
+def test_refresh_only_default_greeting_and_invoice_action() -> None:
+    original = Appearance().model_dump()
+    old = "<b>سلام {first_name}، به فروشگاه {shop_name} خوش اومدی!</b> 👋\nیکی از گزینه‌های پایین رو انتخاب کن."
+    original["messages"]["welcome"] = {
+        "html": old,
+        "plain": old.replace("<b>", "").replace("</b>", ""),
+    }
+    original["messages"].pop("welcome_guest")
+    original["buttons"].pop("label_welcome_guest")
+    original["buttons"]["ton_new"]["title"] = "ساخت فاکتور تازه"
+    app = Appearance.model_validate(original)
+    assert app.messages["welcome"] == Appearance().messages["welcome"]
+    assert app.buttons["ton_new"].title == "واریز مجدد"
+    app.messages["welcome"] = Message(html="سلام", plain="سلام")
+    app.buttons["ton_new"].title = "فاکتور جدید من"
+    assert Appearance.model_validate_json(app.model_dump_json()) == app
+
+
+def test_upgrade_packed_label_columns_preserves_previous_layout() -> None:
+    # Rebuild the saved phase-four label coordinates from before the countdown.
+    data = Appearance().model_dump()
+    buttons = data["buttons"]
+    for key in list(data["messages"]):
+        if key in {"ton_remaining", "ton_minutes", "ton_timeout"} or key.startswith(
+            "welcome_"
+        ):
+            del data["messages"][key]
+            del buttons["label_" + key]
+    for i, key in enumerate(data["messages"]):
+        row, col = divmod(i % 396, 4)
+        buttons["label_" + key].update(row=row + 1, position=col + 1 + 4 * (i // 396))
+    buttons["label_ton_progress"]["title"] = "عنوان سفارشی"
+    updated = Appearance.model_validate(data)
+    for key, spec in buttons.items():
+        if key.startswith("label_"):
+            assert updated.buttons[key].model_dump() == spec
+    assert "label_ton_timeout" in updated.buttons
+    assert Appearance.model_validate_json(updated.model_dump_json()) == updated

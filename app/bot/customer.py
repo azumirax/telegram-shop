@@ -33,9 +33,15 @@ from app.bot.payment_views import (
     phrase,
     table,
 )
-from app.bot.views import View, choice
+from app.bot.views import View, choice, greeting
 from app.cards import Card
-from app.customers import TRIAL_LIMIT, CustomerAction, Customers, MembershipRequired
+from app.customers import (
+    TRIAL_LIMIT,
+    CustomerAction,
+    Customers,
+    MembershipRequired,
+    Profile,
+)
 from app.gateway import BezanCard
 from app.identity import Identity
 from app.phone import PhoneResult, PhoneVerification, own_mobile
@@ -43,6 +49,7 @@ from app.providers import sms_enabled
 from app.receipts import Photo
 from app.rules import Method, Rules
 from app.shop import ConflictError, Shop, Snapshot
+from app.ton_settings import load_settings
 from app.wallet import Deposit, State, Statement
 
 if TYPE_CHECKING:
@@ -53,6 +60,14 @@ __all__ = ["CustomerFlow", "Screen", "is_form", "membership", "parse_amount", "s
 _TEHRAN = ZoneInfo("Asia/Tehran")
 _NO_KEY = SecretStr("")
 _FORMS = {"contact", "otp", "amount", "payment", "kyc"}
+
+
+def _level(p: Profile) -> str:
+    if p.trial:
+        return "acct_trial"
+    if p.full_at:
+        return "acct_full"
+    return "acct_verified" if p.eligible else "acct_unverified"
 
 
 def _start_clock(rules: Rules) -> str:
@@ -190,6 +205,48 @@ class Screen:
             return v
         return self.back(v)
 
+    async def home(
+        self, a: CustomerAction, snap: Snapshot, name: str, trial_services: bool
+    ) -> View:
+        app, p = self.app, a.profile
+        view = greeting(snap, p.user_id, name)
+        funds = await wallet.statement(a, sandbox=p.trial)
+        if not funds.matches:
+            line(view, app, "pay_mismatch")
+            line(view, app, "pay_later")
+            return view
+        table(
+            view,
+            app,
+            ("acct_funds", money(funds.balance, app)),
+            ("welcome_status", phrase(app, _level(p)).plain),
+        )
+        actions = False
+        if trial_services:
+            settings = (await load_settings(a.db)).value
+            actions = (
+                settings.sale_enabled
+                and settings.deposit_enabled
+                and all(
+                    app.buttons[key].visible and app.buttons[key].group == "main"
+                    for key in ("services", "topup", "orders")
+                )
+                and all(app.buttons[key].visible for key in ("ton_buy", "ton_deposit"))
+                and (
+                    app.buttons["ton_budget"].visible
+                    or app.buttons["ton_amount"].visible
+                )
+            )
+            if settings.sale_enabled or settings.deposit_enabled:
+                line(view, app, "welcome_trial")
+        line(view, app, "welcome_actions" if actions else "welcome_menu")
+        return view
+
+    def copy(self, v: View, key: str, value: str) -> None:
+        b = self.app.buttons[key]
+        if b.visible:
+            v.keys.append([choice(b, key, copy_value=value)])
+
     def account(
         self,
         action: CustomerAction,
@@ -209,16 +266,10 @@ class Screen:
             plain=m.plain + suffix,
             blocks=[InputRichBlockSectionHeading(text=rich_text(title), size=3)],
         )
-        level = (
-            "acct_trial"
-            if p.trial
-            else "acct_full"
-            if p.full_at
-            else "acct_verified"
-            if p.eligible
-            else "acct_unverified"
-        )
-        info = [("acct_uid", str(p.user_id)), ("acct_level", phrase(app, level).plain)]
+        info = [
+            ("acct_uid", str(p.user_id)),
+            ("acct_level", phrase(app, _level(p)).plain),
+        ]
         if p.phone_suffix:
             info.append(("acct_phone", f"09•• ••• {p.phone_suffix}"))
         table(v, app, *info)
@@ -258,6 +309,7 @@ class Screen:
         if pending:
             self.add(v, "track")
         self.add(v, "history")
+        self.copy(v, "copy_uid", str(p.user_id))
         if self.has_case:
             self.add(v, "kyc_status")
         elif self.upgrade:
@@ -330,9 +382,9 @@ class Screen:
                 and r.destination == card.fingerprint
                 and Method.CARD in self.rules.methods
             ):
-                number = phrase(
-                    app, "pay_copy", card_number=card.number.get_secret_value()
-                )
+                raw = card.number.get_secret_value()
+                number = phrase(app, "pay_copy", card_number=raw)
+                self.copy(v, "copy_card", raw)
                 holder = phrase(
                     app, "pay_holder", holder=card.holder.get_secret_value()
                 )
@@ -401,6 +453,7 @@ class Screen:
             elif r.method == Method.CARD and not r.followed:
                 self.add(v, "f_claim")
             self.support(v)
+        self.copy(v, "copy_trace", str(r.id))
         if d.trail and d.trail[-1] == "topup":
             self.add(v, "home")
             return v
@@ -813,6 +866,8 @@ class CustomerFlow:
             == snap.policy.owner_id
             == getattr(self.shop, "trial_owner_id", 0)
         )
+        if d.page == "home":
+            return await screen.home(a, snap, name, show_ton and self.ton is not None)
         if d.page == "ton" or (show_ton and d.page in {"services", "orders"}):
             if show_ton and self.ton is not None and not a.profile.trial:
                 a = replace(a, profile=replace(a.profile, trial=True))
