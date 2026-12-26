@@ -20,7 +20,7 @@ function confirm() {
     <h2 id="confirmation">{{ title }}</h2>
     <div class="mt-4 rounded-xl border border-line px-4 bg-[#f8faf9]">
       <slot />
-      <div class="detail"><span>دلیل تغییر</span><b>{{ reason }}</b></div>
+      <div v-if="reason" class="detail"><span>دلیل تغییر</span><b>{{ reason }}</b></div>
     </div>
     <div class="actions">
       <button type="button" class="btn grow" :disabled="pending" @click="confirm">{{ action }}</button>

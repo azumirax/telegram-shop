@@ -30,7 +30,7 @@ def test_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.parametrize(
     "variable,value",
-    [("ENVIRONMENT", "production"), ("TIMEOUT", "0"), ("DB_PASSWORD", "short")],
+    [("ENVIRONMENT", "unknown"), ("TIMEOUT", "0"), ("DB_PASSWORD", "short")],
 )
 def test_invalid(monkeypatch: pytest.MonkeyPatch, variable: str, value: str) -> None:
     monkeypatch.setenv("SHOP_" + variable, value)

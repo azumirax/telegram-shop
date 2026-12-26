@@ -170,6 +170,7 @@ class Dialog(BaseModel):
     catalog_page: int = 1
     previous_input: int = 0
     recovery: str = ""
+    join_unavailable: bool = False
     issued: list[str] = Field(default_factory=list)
     policy_revision: int = -1
     challenge: int = 0
@@ -177,6 +178,7 @@ class Dialog(BaseModel):
     case_revision: int = -1
     case_step: str = ""
     case_return: str = ""
+    case_editing: bool = False
     finance_step: str = ""
     finance_id: UUID | None = None
     finance_page: int = 1
@@ -188,6 +190,8 @@ class Dialog(BaseModel):
     history_page: int = 1
     deposit: UUID | None = None
     amount: int = 0
+    gateway: bool = False
+    live_checkout: bool = False
     undo: dict[str, Button] | None = None
 
     @property
@@ -228,13 +232,17 @@ class Dialog(BaseModel):
         self.case_id = 0
         self.case_revision = -1
         self.case_step = self.case_return = ""
+        self.case_editing = False
         self.amount = self.challenge = 0
+        self.gateway = False
+        self.live_checkout = False
         self.trail = [] if page == "home" else ["home"]
         self.draft = None
         self.undo = None
         self.target = self.reason = ""
         self.reset = False
         self.hint = ""
+        self.join_unavailable = False
 
     def saved(self) -> None:
         self.page = "saved"
@@ -383,8 +391,6 @@ class Dialog(BaseModel):
             "use_icon",
         }:
             self._edit(command, value)
-        elif command == "sample":
-            self.hint = "sample_button"
         elif command == "reason":
             self.hint = "edit_reason"
         elif command == "edit_again":

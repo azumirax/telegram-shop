@@ -63,7 +63,7 @@ async def _photo(
         row = (
             await db.execute(
                 text("""
-                SELECT d.user_id,d.amount,d.state,r.issue,r.revision,r.received_at,
+                SELECT d.user_id,d.amount,d.state,d.sandbox,r.issue,r.revision,r.received_at,
                        c.verified_at,c.full_at
                 FROM shop.receipts r JOIN shop.deposits d ON d.id=r.deposit_id
                 JOIN shop.customers c ON c.user_id=d.user_id
@@ -75,6 +75,8 @@ async def _photo(
         if not row or (automatic and row.state != "review" and not row.issue):
             raise LookupError
     level = "full" if row.full_at else "verified" if row.verified_at else "unverified"
+    if row.sandbox:
+        level = "trial"
     status = "issue" if row.issue else row.state
     at = row.received_at.astimezone(ZoneInfo("Asia/Tehran"))
     message = app.messages["notice_photo"].render(

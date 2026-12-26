@@ -9,6 +9,7 @@ export const stateNames = {
 }
 export type DepositState = keyof typeof stateNames
 export interface Customer {
+  trial: boolean
   user_id: number
   created_at: string
   verified_at: string | null
@@ -31,6 +32,10 @@ export interface Deposit {
   issue: boolean
   reason: string
   issue_reason: string
+  sandbox: boolean
+  gateway_status: string | null
+  expected_rial: number | null
+  received_rial: number | null
   related_id?: string | null
   history?: {
     actor_id: number | null
@@ -41,6 +46,35 @@ export interface Deposit {
     bank_amount: number | null
   }[] | null
 }
+export const gatewayLabels = {
+  requires_payment: 'در انتظار پرداخت', processing: 'در حال بررسی', partially_paid: 'پرداخت ناقص',
+  requires_review: 'نیاز به بررسی', succeeded: 'تایید شده', canceled: 'لغو شده', expired: 'منقضی شده',
+  overpaid: 'اضافه‌واریز', late: 'واریز دیرهنگام', duplicate_transfer: 'انتقال تکراری', mismatch: 'مغایرت',
+  unknown: 'در حال بررسی',
+}
+export function gatewayStatus(record: Pick<Deposit, 'gateway_status' | 'state' | 'sandbox' | 'issue'>) {
+  const code = record.gateway_status
+  const label = code && Object.hasOwn(gatewayLabels, code)
+    ? gatewayLabels[code as keyof typeof gatewayLabels] : gatewayLabels.unknown
+  const status = (style: string, hint: string) => ({ label, style, hint })
+  switch (code) {
+    case 'partially_paid': return status('review', 'هنوز مبلغ کامل دریافت نشده است.')
+    case 'overpaid': return status('rejected', 'نیاز به بررسی درگاه')
+    case 'late': return status('review', 'پس از بسته شدن پرداخت')
+    case 'mismatch': return status('rejected', 'مبلغ یا مشخصات پرداخت تطبیق ندارد.')
+    case 'duplicate_transfer': return status('rejected', 'این انتقال برای واریز دیگری ثبت شده است.')
+    case 'requires_review': return status('review', 'نیاز به بررسی درگاه')
+    case 'expired':
+    case 'canceled': return status('unknown', record.state === 'settled' ? 'نیاز به بررسی' : 'بدون ثبت اعتبار')
+    case 'succeeded':
+      if (record.state === 'settled' && !record.issue)
+        return status('settled', record.sandbox ? 'ثبت اعتبار آزمایشی' : 'اعتبار ثبت شد')
+      return { label: gatewayLabels.requires_review, style: 'review', hint: 'وضعیت ثبت اعتبار را بررسی کنید.' }
+    case 'requires_payment': return status('open', '')
+    default: return status('unknown', 'منتظر پاسخ درگاه')
+  }
+}
+export const rial = (amount: number | null) => amount == null ? 'نامعلوم' : amount.toLocaleString('fa-IR') + ' ریال'
 const depositLabels: Record<string, string> = {
   received: 'دریافت رسید', receipt: 'تصویر رسید دریافت شد.', late: 'دریافت رسید پس از بسته شدن درخواست',
   late_payment: 'کاربر پس از بسته شدن درخواست رسید فرستاده است.', claim: 'درخواست پیگیری کاربر',
@@ -137,7 +171,7 @@ type Audited = Omit<Rules, 'channels' | 'support'> & {
 }
 export const money = (value: number | null) => value === null ? 'تعیین نشده' : value.toLocaleString('fa-IR') + ' تومان'
 export const stamp = (value: string) => date(new Date(value)) + '، ' + time(new Date(value))
-export const level = (user: Customer) => user.full_at ? 'احراز کامل' : user.verified_at ? 'تایید شماره' : 'تایید نشده'
+export const level = (user: Customer) => user.trial ? 'سطح اول آزمایشی' : user.full_at ? 'احراز کامل' : user.verified_at ? 'تایید شماره' : 'تایید نشده'
 export const latin = (v: string) => v.trim().replace(/[۰-۹]/g, c => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(c)))
   .replace(/[٠-٩]/g, c => String('٠١٢٣٤٥٦٧٨٩'.indexOf(c)))
 export const validTransfer = (v: string) => /^[A-Za-z0-9]{6,96}$/.test(latin(v))
@@ -163,6 +197,10 @@ export function operationError(error: unknown) {
 export const startTime = (minutes: number) => [Math.floor(minutes / 60), minutes % 60]
   .map(part => String(part).padStart(2, '0')).join(':')
 const telegram = /^https:\/\/t\.me\/(?:[A-Za-z][A-Za-z0-9_]{4,31}|\+[A-Za-z0-9_-]{8,100})$/
+export function sensitiveRules(old: Rules, next: Rules) {
+  const compare = (r: Rules) => ({ ...r, methods: [...r.methods].sort(), support: null, notify_reviewers: false })
+  return JSON.stringify(compare(old)) !== JSON.stringify(compare(next))
+}
 export function rulesIssue(r: Rules): string {
   if (r.kyc) {
     const issue = kycIssue(r.kyc)

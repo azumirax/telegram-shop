@@ -15,13 +15,16 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.appearance import CUSTOMER, Appearance, system
 from app.bot import finance
-from app.bot.customer import Card, CustomerFlow, is_form, step
+from app.bot.customer import CustomerFlow, is_form, step
 from app.bot.dialog import CUSTOMER_PAGES, Dialog, can_edit, can_open_web, labels, staff
-from app.bot.telegram import display, remove
+from app.bot.telegram import display, remove, same_channel_buttons
 from app.bot.views import render, unavailable
+from app.cards import EMPTY, Card
+from app.channels import serve_checks
+from app.gateway import BezanCard
 from app.identity import Identity
 from app.phone import PhoneVerification
-from app.shop import ConflictError, Shop, Snapshot
+from app.shop import ConflictError, Shop, Snapshot, pledge_changed
 
 logger = logging.getLogger(__name__)
 _NO_KEY = SecretStr("")
@@ -73,6 +76,10 @@ def _message(d: Dialog, msg: Message, snap: Snapshot) -> bool:
         d.hint = "stale"
     elif text in {"/back", "/cancel"} and d.page != "uncertain":
         d.act(text[1:], snap.appearance)
+    elif (
+        d.page == "preview" and d.draft and not pledge_changed(snap.appearance, d.draft)
+    ):
+        d.hint = "choose_menu"
     elif d.page in {
         "title",
         "icon",
@@ -99,8 +106,9 @@ def _revoked(d: Dialog, snap: Snapshot, actor: int) -> bool:
 
 
 async def _answer(bot: Bot, cb: CallbackQuery, text: str = "") -> None:
-    with suppress(TelegramAPIError, TimeoutError):
-        await bot.answer_callback_query(cb.id, text=text or None)
+    # Older editable notices could be longer than Telegram's toast limit.
+    with suppress(TelegramAPIError, OSError):
+        await bot.answer_callback_query(cb.id, text=text[:200] or None)
 
 
 class Worker:
@@ -114,13 +122,15 @@ class Worker:
         card: Card | None = None,
         identity: Identity | None = None,
         data_key: SecretStr = _NO_KEY,
+        gateway: BezanCard | None = None,
     ) -> None:
         self.customer = CustomerFlow(
             shop,
             phone,
-            card or Card(SecretStr(""), SecretStr(""), SecretStr("")),
+            card or EMPTY,
             identity,
             data_key,
+            gateway,
         )
         self._last_appearance: Appearance | None = None
         self.shop = shop
@@ -200,7 +210,7 @@ class Worker:
                 d.start("appearance")
                 d.hint = "edit_conflict"
         except ValueError:
-            d.page = "confirm"
+            d.page = "confirm" if d.reason else "preview"
             d.hint = "edit_failed"
         except (SQLAlchemyError, OSError, TimeoutError):
             logger.warning("Appearance commit result pending")
@@ -290,7 +300,13 @@ class Worker:
                     return
                 d.hint = "stale"
                 cb = None
-        if cb:
+        if cb and action in {"sample", "check"}:
+            # A committed change would already have advanced the snapshot above.
+            notice = "sample_button" if action == "sample" else "edit_wait"
+            await _answer(bot, cb, system(snap.appearance, notice))
+            return
+        recheck = cb if action == "check_join" else None
+        if cb and not recheck:
             await _answer(
                 bot, cb, system(snap.appearance, "saving") if action == "save" else ""
             )
@@ -298,8 +314,6 @@ class Worker:
         try:
             if action == "save":
                 snap = await self._commit(key, d, actor, snap)
-            elif action == "check":
-                d.hint = "edit_wait"
             elif action:
                 if action in {"receipt_queue", "manual_credit"}:
                     d.start("finance")
@@ -352,7 +366,9 @@ class Worker:
         if isinstance(event, Message):
             d.previous_input = event.message_id
         try:
-            await self._show(bot, actor, name, key, d, previous, snap, action, incoming)
+            await self._show(
+                bot, actor, name, key, d, previous, snap, action, incoming, recheck
+            )
         finally:
             if temporary and isinstance(event, Message):
                 await remove(bot, actor, event.message_id)
@@ -368,6 +384,7 @@ class Worker:
         snap: Snapshot,
         action: str = "",
         incoming: Message | None = None,
+        recheck: CallbackQuery | None = None,
     ) -> None:
         d.nonce = secrets.token_urlsafe(9)
         d.revision = snap.revision
@@ -388,9 +405,29 @@ class Worker:
                 self.shop, bot, actor, d, snap, action, incoming, self.customer.data_key
             )
         elif d.page in CUSTOMER_PAGES or not manager:
-            view = await self.customer.render(
-                bot, actor, name, d, snap, action, incoming
-            )
+            try:
+                # Leave time for Telegram to receive the one callback answer.
+                async with asyncio.timeout(8 if recheck else None):
+                    view = await self.customer.render(
+                        bot, actor, name, d, snap, action, incoming
+                    )
+            except TimeoutError:
+                if not recheck:
+                    raise
+                await _answer(bot, recheck, system(snap.appearance, "acct_join_retry"))
+                return
+        if recheck:
+            if d.page == "join" and view:
+                notice = "acct_join_retry" if d.join_unavailable else "acct_not_joined"
+                await _answer(bot, recheck, system(snap.appearance, notice))
+                if d.join_unavailable or (
+                    not previous.join_unavailable
+                    and same_channel_buttons(recheck, view)
+                ):
+                    # Preserve the issued nonce and the original recovery destination.
+                    return
+            else:
+                await _answer(bot, recheck)
         if view is None:
             view = render(d, snap, actor, name, self.panel_url)
         elif d.hint:
@@ -456,9 +493,9 @@ async def run(
     panel_url: str,
     *,
     phone: PhoneVerification | None,
-    card: Card,
     identity: Identity | None = None,
     data_key: SecretStr = _NO_KEY,
+    gateway: BezanCard | None = None,
 ) -> None:
     from app.notifications import deliver
 
@@ -467,9 +504,9 @@ async def run(
         cache,
         panel_url,
         phone=phone,
-        card=card,
         identity=identity,
         data_key=data_key,
+        gateway=gateway,
     )
     dp = Dispatcher(disable_fsm=True)
     dp.message.register(worker.handle)
@@ -478,6 +515,7 @@ async def run(
     for name in ("aiogram.dispatcher", "aiogram.event"):
         logging.getLogger(name).disabled = True
     async with Bot(token) as bot, asyncio.TaskGroup() as group:
+        channel_checks = group.create_task(serve_checks(cache, bot))
         notifications = group.create_task(deliver(shop, bot, data_key))
         try:
             await dp.start_polling(
@@ -487,4 +525,5 @@ async def run(
                 close_bot_session=False,
             )
         finally:
+            channel_checks.cancel()
             notifications.cancel()
