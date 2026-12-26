@@ -123,6 +123,7 @@ def _tables() -> None:
     op.execute("""
         CREATE TABLE shop.ton_incoming (
             tx bytea PRIMARY KEY CHECK(octet_length(tx)=32), wallet uuid NOT NULL,
+            position bigint NOT NULL CHECK(position>0), UNIQUE(wallet,position),
             invoice_id uuid REFERENCES shop.ton_invoices, nano bigint NOT NULL CHECK(nano>0),
             received_at timestamptz NOT NULL, at timestamptz NOT NULL DEFAULT clock_timestamp(),
             outcome text NOT NULL CHECK(outcome IN
@@ -133,8 +134,12 @@ def _tables() -> None:
     op.execute(
         "CREATE UNIQUE INDEX single_credit ON shop.ton_incoming(invoice_id) WHERE outcome='credited'"
     )
+    op.execute(
+        "CREATE INDEX ON shop.ton_incoming(invoice_id) WHERE invoice_id IS NOT NULL"
+    )
     op.execute("""
         CREATE TABLE shop.ton_cursors (
+            tx bytea NOT NULL REFERENCES shop.ton_incoming(tx),
             wallet uuid PRIMARY KEY, position bigint NOT NULL CHECK(position>0)
         )
     """)
