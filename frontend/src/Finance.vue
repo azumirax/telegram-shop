@@ -5,6 +5,7 @@ import ReceiptReview from './ReceiptReview.vue'
 import FinanceAction from './FinanceAction.vue'
 import Pager from './Pager.vue'
 import TonFinance from './TonFinance.vue'
+import TonSupply from './TonSupply.vue'
 import { gatewayStatus, latin, level, methodNames, rial, stamp, stateNames, validQuery, validUser, type Customer,
   type Deposit, type FinancialSummary, type Journal, type Reconciliation } from './business'
 import { digits } from './model'
@@ -25,7 +26,7 @@ const heading = {
 }
 const users = props.section === 'customers'
 const initialTon = props.owner && !users && location.hash === '#ton'
-const ton = ref<'orders' | 'deposits' | ''>(initialTon ? 'orders' : '')
+const ton = ref<'orders' | 'deposits' | 'supply' | ''>(initialTon ? 'orders' : '')
 if (initialTon) history.replaceState(history.state, '', location.pathname + location.search)
 const tab = ref<Tab>(users ? 'customers' : 'deposits')
 const detail = shallowRef<Detail>()
@@ -89,7 +90,8 @@ function close(msg = '') {
     <header class="split mb-5 flex-wrap">
       <div>
         <h1>{{ users && tab === 'customers' ? 'کاربران' : 'امور مالی' }}</h1>
-        <p v-if="ton" class="hidden md:block">برای دیدن رسید و وضعیت، روی جزئیات بزنین.</p>
+        <p v-if="ton === 'supply'">عددهای رسید خرید رو وارد کنین و قبل از ثبت، جمع هزینه رو بررسی کنین.</p>
+        <p v-else-if="ton" class="hidden md:block">برای دیدن رسید و وضعیت، روی جزئیات بزنین.</p>
         <p v-else-if="!users" class="hidden md:block">واریزها را بررسی کنید و تغییرات کیف پول را ببینید.</p>
       </div>
       <button v-if="returnTo" class="btn white" @click="backToDetails"><ArrowRight />بازگشت</button>
@@ -99,11 +101,14 @@ function close(msg = '') {
     <slot v-if="users && tab === 'customers'" />
     <div v-if="!users && owner" class="subnav">
       <button v-for="(label, key) in tabs" :key="key" :aria-current="!ton && tab === key ? 'page' : undefined"
-        @click="select(key)">{{ label }}</button>
-      <button :aria-current="ton === 'orders' ? 'page' : undefined" @click="ton = 'orders'">سفارش‌های TON</button>
-      <button :aria-current="ton === 'deposits' ? 'page' : undefined" @click="ton = 'deposits'">واریزهای TON</button>
+        :disabled="pending" @click="select(key)">{{ label }}</button>
+      <button :disabled="pending" :aria-current="ton === 'orders' ? 'page' : undefined" @click="ton = 'orders'">سفارش‌های TON</button>
+      <button :disabled="pending" :aria-current="ton === 'deposits' ? 'page' : undefined" @click="ton = 'deposits'">واریزهای TON</button>
+      <button :disabled="pending" :aria-current="ton === 'supply' ? 'page' : undefined" @click="ton = 'supply'">ثبت تامین TON</button>
     </div>
-    <TonFinance v-if="ton" :key="ton" :type="ton" @unauthorized="emit('unauthorized')" />
+    <TonSupply v-if="owner && ton === 'supply'" :csrf="csrf" v-model:pending="pending" @unauthorized="emit('unauthorized')" />
+    <TonFinance v-else-if="owner && ton && ton !== 'supply'" :key="ton" :type="ton" :csrf="csrf"
+      v-model:pending="pending" @unauthorized="emit('unauthorized')" />
     <template v-else>
     <div v-if="owner && tab === 'deposits' && data?.summary" class="stats">
       <div class="panel"><div class="icon peach"><Clock3 /></div><div><small>در انتظار بررسی</small>

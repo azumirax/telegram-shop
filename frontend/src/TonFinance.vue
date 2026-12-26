@@ -5,8 +5,10 @@ import { stamp } from './business'
 import { coins, failureText, toman } from './ton'
 import { useListing } from './useListing'
 import Pager from './Pager.vue'
+import TonReview from './TonReview.vue'
 
-const props = defineProps<{ type: 'orders' | 'deposits' }>()
+const props = defineProps<{ type: 'orders' | 'deposits'; csrf: string }>()
+const pending = defineModel<boolean>('pending', { required: true })
 const emit = defineEmits<{ unauthorized: [] }>()
 const stages: Record<string, string> = {
   quoted: 'پیش‌فاکتور', cancelled: 'لغو شده', expired: 'مهلت تموم شده', reserved: 'رزرو شده',
@@ -40,6 +42,12 @@ const { data, loading, failure, retry, page, size } = useListing<Order | Deposit
 const summary = computed(() => data.value?.summary)
 const key = (row: Order | Deposit) => 'id' in row ? row.id : row.tx || row.invoice_id || ''
 const detail = computed(() => data.value?.items.find(row => selected.value && key(row) === selected.value))
+const difference = computed(() => {
+  const row = detail.value
+  if (!row || !('expected_nano' in row) || !row.expected_nano || !row.nano) return
+  const delta = BigInt(row.nano) - BigInt(row.expected_nano)
+  if (delta !== 0n) return { label: delta > 0n ? 'اضافه واریز' : 'کسری واریز', amount: coins(String(delta > 0n ? delta : -delta)) }
+})
 const refs = computed(() => {
   const d = detail.value
   if (!d) return []
@@ -134,7 +142,7 @@ async function copy(value: string) {
   <section v-else class="panel">
     <div class="split mb-4 flex-wrap">
       <h2>{{ type === 'orders' ? 'جزئیات سفارش' : 'جزئیات واریز' }}</h2>
-      <button class="btn white" @click="open()"><ArrowRight />بازگشت</button>
+      <button class="btn white" :disabled="pending" @click="open()"><ArrowRight />بازگشت</button>
     </div>
     <p v-if="loading" role="status">داریم وضعیت رو می‌گیریم…</p>
     <p v-else-if="!detail" class="warning">{{ failure || 'این مورد دیگه توی این فهرست نیست. برگردین و وضعیت رو بررسی کنین.' }}</p>
@@ -160,12 +168,15 @@ async function copy(value: string) {
       <template v-else>
         <div class="detail"><span>مقدار فاکتور</span><bdi>{{ coins(detail.expected_nano) }}</bdi></div>
         <div class="detail"><span>مقدار دریافتی</span><bdi>{{ coins(detail.nano) }}</bdi></div>
+        <div v-if="difference" class="detail"><span>{{ difference.label }}</span><bdi>{{ difference.amount }}</bdi></div>
         <div class="detail"><span>مبلغ فاکتور</span><b>{{ toman(detail.amount) }}</b></div>
         <div class="detail"><span>اعتبار ثبت شده برای این واریز</span><b>{{ detail.state === 'credited' ? toman(detail.amount) : 'ثبت نشده' }}</b></div>
         <div v-if="detail.expires_at" class="detail"><span>پایان مهلت</span><b>{{ stamp(detail.expires_at) }}</b></div>
         <p v-if="!['credited','open','expired'].includes(detail.state)" class="warning mt-4">مالکیت و مبلغ واریز رو بررسی کنین. تا وقتی نتیجه مشخص نشده، اعتبار دستی ندین.</p>
       </template>
-      <button class="btn mt-4" @click="retry++">بررسی دوباره وضعیت</button>
+      <button class="btn mt-4" :disabled="pending" @click="retry++">بررسی دوباره وضعیت</button>
+      <TonReview v-if="'tx' in detail && detail.tx && !['credited', 'open', 'expired'].includes(detail.state)"
+        :key="detail.tx" :tx="detail.tx" :nano="detail.nano" :csrf="csrf" v-model:pending="pending" @unauthorized="emit('unauthorized')" />
     </template>
   </section>
 </template>

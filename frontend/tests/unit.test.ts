@@ -1,3 +1,4 @@
+import { inventory, keys, limits, parseSupply, riskDisplay, riskValue, supplyRows, validReference } from '../src/tonOperations'
 import { coins, draft, exact, validate } from '../src/ton'
 import { describe, expect, it } from 'vitest'
 import { cardDigits, cardError } from '../src/card'
@@ -214,5 +215,46 @@ describe('TON settings', () => {
     expect(validate(form, false).value?.pricing).toMatchObject({ markup_bps: '500', markup_toman: '0' })
     form.quote_seconds = '2147483648'
     expect(validate(form, false).error).toBeTruthy()
+  })
+})
+
+describe('TON operations', () => {
+  it('preserves the safety ceilings and accepts the smallest exact values', () => {
+    for (const key of keys) {
+      const cap = limits[key].cap
+      expect(riskValue(key, riskDisplay(key, 1))).toBe('1')
+      expect(riskValue(key, riskDisplay(key, cap))).toBe(String(cap))
+      expect(riskValue(key, riskDisplay(key, cap + 1))).toBeNull()
+      expect(riskValue(key, '0')).toBeNull()
+    }
+    expect(riskValue('slippage_pips', '۰٫۴۶۷۸')).toBe('4678')
+    expect(riskValue('max_age_ms', '۴٫۹۹۹')).toBe('4999')
+    expect(riskValue('spread_bps', '0.001')).toBeNull()
+    expect(riskValue('jump_bps', '2.01')).toBeNull()
+  })
+  const form = { source: 'SUP-4028', nano: '۴۰', usdt_micro: '۱۰۰', purchase_toman: '29100000',
+    reference_toman: '290000', trade_toman: '72750', withdrawal_toman: '100000', conversion_toman: '7250', reason: 'آزمون' }
+  it('counts each fee once and keeps reference difference out of the weighted cost', () => {
+    const result = parseSupply(form)
+    if ('error' in result) throw Error(result.error)
+    const saved = result.value
+    const costs = Object.fromEntries(supplyRows(saved))
+    expect(costs['اختلاف هر تتر']).toBe('۱٬۰۰۰ تومان بیشتر')
+    expect(costs['جمع بهای تامین']).toBe('۲۹٬۲۸۰٬۰۰۰ تومان')
+    expect(costs['بهای هر TON']).toBe('۷۳۲٬۰۰۰ تومان')
+    expect(Object.fromEntries(inventory({ nano: '10000000000', cost: '7000000', held: '0' }, saved)))
+      .toMatchObject({ 'موجودی بعد از ثبت': '50 TON', 'میانگین جدید هر TON': '۷۲۵٬۶۰۰ تومان' })
+    const dearer = Object.fromEntries(supplyRows({ ...saved, reference_toman: '292000' }))
+    expect(dearer['اختلاف هر تتر']).toBe('۱٬۰۰۰ تومان کمتر')
+    expect(dearer['جمع بهای تامین']).toBe(costs['جمع بهای تامین'])
+  })
+  it('rejects incomplete receipts and out-of-range amounts', () => {
+    for (const values of [{ nano: '0' }, { usdt_micro: '0.0000001' }, { trade_toman: '' },
+      { withdrawal_toman: '1.1' }, { reference_toman: '0' }, { purchase_toman: '9223372036854775807' }])
+      expect(parseSupply({ ...form, ...values })).toHaveProperty('error')
+    expect(parseSupply({ ...form, usdt_micro: '0.000001', nano: '0.000000001', trade_toman: '0' }))
+      .toMatchObject({ value: { usdt_micro: '1', nano: '1', trade_toman: '0' } })
+    for (const ref of ['XX', 'SUP 01', 'a'.repeat(65), 'تست', 'http://invalid']) expect(validReference(ref)).toBe(false)
+    expect(validReference('SUP-4028_01')).toBe(true)
   })
 })

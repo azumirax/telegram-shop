@@ -6,16 +6,20 @@ import { changes, denied, draft, failureText, limits, options, risk, validate, t
 import Confirmation from './Confirmation.vue'
 import TonConnection from './TonConnection.vue'
 import TonHistory from './TonHistory.vue'
+import TonRisk from './TonRisk.vue'
 
 const props = defineProps<{ state: Session }>()
 const pending = defineModel<boolean>('pending', { required: true })
 const emit = defineEmits<{ unauthorized: [] }>()
 const owner = computed(() => props.state.role === 'owner')
 const edit = computed(() => owner.value || props.state.permissions.includes('settings.edit') && !!saved.value?.value.pricing)
-const sections = { risk: 'قیمت‌گذاری و ریسک', limits: 'فروش و واریز', connection: 'اتصال سرویس‌ها', history: 'سابقه تغییرات TON' }
+const sections = { risk: 'قیمت‌گذاری و ریسک', limits: 'فروش و واریز', market: 'حدود ریسک', connection: 'اتصال سرویس‌ها', history: 'سابقه تغییرات TON' }
 const section = ref<keyof typeof sections>('risk')
-const available = computed(() => Object.keys(sections).filter(k => k === 'connection' ? owner.value :
-  k !== 'history' || props.state.permissions.includes('history.view')) as (keyof typeof sections)[])
+const available = computed(() => Object.keys(sections).filter(k => {
+  if (k === 'market') return owner.value && saved.value?.trial
+  if (k === 'connection') return owner.value
+  return k !== 'history' || props.state.permissions.includes('history.view')
+}) as (keyof typeof sections)[])
 const reason = ref(''), fixed = ref(false), notice = ref(''), success = ref(false)
 const saved = ref<Snapshot>(), form = ref<ReturnType<typeof draft>>(), stale = ref(false)
 const modal = ref<InstanceType<typeof Confirmation>>()
@@ -92,6 +96,7 @@ onMounted(load)
       :aria-current="section === key ? 'page' : undefined" @click="section = key">{{ sections[key] }}</button>
   </div>
   <TonConnection v-if="section === 'connection'" :csrf="state.csrf" v-model:pending="pending" @unauthorized="emit('unauthorized')" />
+  <TonRisk v-else-if="section === 'market' && owner && saved?.trial" :csrf="state.csrf" v-model:pending="pending" @unauthorized="emit('unauthorized')" />
   <TonHistory v-else-if="section === 'history'" @unauthorized="emit('unauthorized')" />
   <form v-else-if="form && saved" class="panel" @submit.prevent="review" @input="success = false; if (!stale) notice = ''">
     <div class="split flex-wrap">

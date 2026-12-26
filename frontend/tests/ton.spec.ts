@@ -30,7 +30,13 @@ const deposit = { tx: 'a'.repeat(64), invoice_id: id, state: 'amount', at, expir
 
 async function setup(page: Page) {
   const state = owner()
-  const mock = { state, snapshot: structuredClone(trial), writes: [] as Record<string, unknown>[], calls: [] as URL[], status: 200 }
+  const mock = { state, snapshot: structuredClone(trial), writes: [] as Record<string, unknown>[], calls: [] as URL[], status: 200,
+    supply: { items: [] as object[], stock: { nano: '10000000000', held: '0', cost: '7000000' } },
+    review: { revision: '0', items: [] as object[] },
+    risk: { revision: '0', history: [] as object[], value: {
+      max_age_ms: '5000', skew_ms: '1000', timeout_ms: '3000', spread_bps: '50', jump_bps: '200', slippage_pips: '5000',
+    } },
+  }
   await page.route('**/api/**', async route => {
     const request = route.request(), url = new URL(request.url())
     mock.calls.push(url)
@@ -43,11 +49,21 @@ async function setup(page: Page) {
       if (mock.status !== 200) return route.fulfill({ status: mock.status, json: {} })
       if (path === 'ton/settings') {
         mock.snapshot = { revision: String(BigInt(body.revision) + 1n), value: body.value, trial: true }
+      } else if (path === 'ton/risk') {
+        mock.risk = { revision: '1', value: body.value, history: [{ ...body, revision: '1', at }] }
+      } else if (path === 'ton/supply') {
+        mock.supply = { items: [{ ...body, at }], stock: { nano: '50000000000', held: '0', cost: '36280000' } }
+      } else if (path === 'ton/review') {
+        const revision = String(BigInt(body.revision) + 1n)
+        mock.review = { revision, items: [{ ...body, at, revision }, ...mock.review.items] }
       } else if (path === 'ton/status') {
         return route.fulfill({ json: { status: 'ok', available: true, price: '295000.000000001', received_at: at } })
       }
     }
     if (path === 'ton/settings') return route.fulfill({ json: mock.snapshot })
+    if (path === 'ton/risk') return route.fulfill({ json: mock.risk })
+    if (path === 'ton/supply') return route.fulfill({ json: mock.supply })
+    if (path === 'ton/review') return route.fulfill({ json: mock.review })
     if (path === 'ton/status') return route.fulfill({ json: { status: 'idle', available: false } })
     if (path === 'ton/orders') return route.fulfill({ json: { items: [sale], total: 1, summary: report } })
     if (path === 'ton/deposits') return route.fulfill({ json: { items: [deposit], total: 1 } })
@@ -91,6 +107,7 @@ test('owner opens orders from bot link and inspects exact costs and deposit mism
   expect(mock.calls.at(-1)?.searchParams.get('state')).toBe('review')
   await button(page, 'جزئیات').click()
   await expect(page.locator('main')).toContainText('0.999999999 TON')
+  await expect(page.locator('main')).toContainText('0.000000001 TON')
   await expect(page.locator('main')).toContainText('ثبت نشده')
   await fits(page)
   await button(page, 'بررسی دوباره وضعیت').click()
@@ -180,6 +197,7 @@ test('delegated editor only changes interval, stale save needs a new read', asyn
   mock.state.permissions = ['settings.view', 'settings.edit']
   await settings(page)
   await expect(page.getByLabel('سقف کارمزد')).toBeDisabled()
+  await expect(button(page, 'حدود ریسک')).toHaveCount(0)
   await expect(button(page, 'اتصال سرویس‌ها')).toHaveCount(0)
   await expect(button(page, 'سابقه تغییرات TON')).toHaveCount(0)
   await page.getByLabel('فاصله دریافت نرخ').fill('2')
@@ -191,4 +209,120 @@ test('delegated editor only changes interval, stale save needs a new read', asyn
   await button(page, 'دریافت آخرین نسخه').click()
   await expect(page.getByLabel('فاصله دریافت نرخ')).toHaveValue('5')
   expect(mock.writes).toHaveLength(1)
+})
+
+test('owner adjusts risk caps after reviewing units and checks the simulated sample', async ({ page }) => {
+  const mock = await setup(page)
+  await settings(page)
+  await button(page, 'حدود ریسک').click()
+  await expect(page.getByLabel('عمر دفتر سفارش')).toHaveValue('5')
+  await expect(page.getByLabel('لغزش تبدیل')).toHaveValue('0.5')
+  await button(page, 'نرخ کهنه').click()
+  await expect(page.getByText(/بررسی متوقف شد/)).toContainText('عمر دفتر سفارش')
+  await button(page, 'جهش قیمت').click()
+  await expect(page.getByText(/بررسی متوقف شد/)).toContainText('جهش قیمت')
+  await page.getByLabel('لغزش تبدیل').fill('0.5001')
+  await button(page, 'مرور تغییرات').click()
+  await expect(page.getByRole('alert')).toContainText('اصلاح')
+  await page.getByLabel('لغزش تبدیل').fill('۰٫۳۴۵۶')
+  await page.getByLabel('عمر دفتر سفارش').fill('۴٫۹۸۷')
+  await page.getByLabel('دلیل تغییر').fill('آزمون محدودیت نرخ')
+  await fits(page)
+  await button(page, 'مرور تغییرات').click()
+  await expect(page.getByRole('dialog')).toContainText('0.3456')
+  expect(mock.writes).toHaveLength(0)
+  await page.setViewportSize({ width: 360, height: 785 })
+  await fits(page)
+  await button(page, 'تایید و ذخیره').click()
+  await expect(page.getByRole('status')).toContainText('ذخیره شدن')
+  expect(mock.writes).toEqual([{ revision: '0', reason: 'آزمون محدودیت نرخ', confirmed: true, value: {
+    max_age_ms: '4987', skew_ms: '1000', timeout_ms: '3000', spread_bps: '50', jump_bps: '200', slippage_pips: '3456',
+  } }])
+  await page.locator('main summary').click()
+  await expect(page.locator('details')).toContainText('آزمون محدودیت نرخ')
+  await fits(page)
+})
+
+test('manual supply requires a unique reference and explicit confirmation, with fee breakdown', async ({ page }) => {
+  const mock = await setup(page)
+  await page.goto('./#ton')
+  await button(page, 'ثبت تامین TON').click()
+  await expect(page.getByLabel('شناسه یکتای سند')).toBeVisible()
+  await fits(page)
+  await page.setViewportSize({ width: 360, height: 785 })
+  for (const [label, value] of [
+    ['شناسه یکتای سند', 'SUP-4028'], ['مقدار خالص دریافتی', '۴۰'], ['مقدار تتر خریداری', '۱۰۰'],
+    ['مبلغ خرید تتر', '29100000'], ['نرخ مرجع هر تتر', '290000'], ['کارمزد معامله', '72750'],
+    ['هزینه برداشت', '100000'], ['معادل هزینه تبدیل', '7250'], ['دلیل ثبت', 'تامین نمونه'],
+  ]) await page.getByLabel(label).fill(value)
+  await expect(page.getByRole('main')).toContainText('۱٬۰۰۰ تومان بیشتر')
+  await expect(page.getByRole('main')).toContainText('۷۲۵٬۶۰۰ تومان')
+  await fits(page)
+  await button(page, 'مرور سند').click()
+  await expect(page.getByRole('dialog')).toContainText('۲۹٬۲۸۰٬۰۰۰ تومان')
+  await fits(page)
+  expect(mock.writes).toHaveLength(0)
+  await button(page, 'تایید و ثبت سند').click()
+  await expect(page.getByRole('status')).toContainText('سند ثبت شد')
+  expect(mock.writes).toEqual([{ source: 'SUP-4028', confirmed: true, reason: 'تامین نمونه',
+    nano: '40000000000', usdt_micro: '100000000', purchase_toman: '29100000', reference_toman: '290000',
+    trade_toman: '72750', withdrawal_toman: '100000', conversion_toman: '7250' }])
+  await page.getByLabel('شناسه یکتای سند').fill('sup-4028')
+  await button(page, 'مرور سند').click()
+  await expect(page.getByRole('alert')).toContainText('قبلا ثبت شده')
+  expect(mock.writes).toHaveLength(1)
+  await page.locator('main summary').click()
+  await expect(page.locator('details')).toContainText('۷۳۲٬۰۰۰ تومان')
+  await fits(page)
+})
+
+test('open reservation blocks supply and refreshing the balances only reads', async ({ page }) => {
+  const mock = await setup(page)
+  mock.supply.stock.held = '1000000000'
+  await page.goto('./#ton')
+  await button(page, 'ثبت تامین TON').click()
+  await expect(page.getByLabel('شناسه یکتای سند')).toBeDisabled()
+  await expect(button(page, 'مرور سند')).toHaveCount(0)
+  mock.supply.stock.held = '0'
+  await button(page, 'دریافت آخرین وضعیت').click()
+  await expect(page.getByLabel('شناسه یکتای سند')).toBeEnabled()
+  expect(mock.writes).toHaveLength(0)
+})
+
+test('review records evidence and version, rejects stale changes, never writes credit', async ({ page }) => {
+  const mock = await setup(page)
+  await page.goto('./#ton')
+  await button(page, 'واریزهای TON').click()
+  await button(page, 'جزئیات').click()
+  await expect(page.getByLabel('وضعیت پرونده')).toHaveValue('pending')
+  expect(mock.calls.at(-1)?.searchParams.get('tx')).toBe(deposit.tx)
+  await fits(page)
+  await page.setViewportSize({ width: 360, height: 785 })
+  await page.getByLabel('مرجع مدرک').fill('ID')
+  await button(page, 'مرور نتیجه').click()
+  await expect(page.getByRole('alert')).toContainText('مرجع')
+  await page.getByLabel('مرجع مدرک').fill('CASE-023')
+  await page.getByLabel('دلیل تصمیم').fill('مدرک ناقصه')
+  await button(page, 'مرور نتیجه').click()
+  await expect(page.getByRole('dialog')).toContainText('تسویه، برگشت وجه و تغییر اعتبار انجام نمی‌شه')
+  await fits(page)
+  expect(mock.writes).toHaveLength(0)
+  await button(page, 'تایید و ثبت نتیجه').click()
+  await expect(page.getByRole('status')).toContainText('هیچ مبلغی تغییر نکرد')
+  expect(mock.writes).toEqual([{ tx: deposit.tx, decision: 'pending', evidence: 'CASE-023', reason: 'مدرک ناقصه',
+    revision: '0', confirmed: true }])
+  await page.getByLabel('وضعیت پرونده').selectOption('rejected')
+  await page.getByLabel('مرجع مدرک').fill('CASE-024')
+  await page.getByLabel('دلیل تصمیم').fill('شناسه فرق داره')
+  mock.status = 409
+  await button(page, 'مرور نتیجه').click()
+  await button(page, 'تایید و ثبت نتیجه').click()
+  await expect(page.getByRole('alert')).toContainText('نسخه تغییر کرده')
+  await expect(button(page, 'مرور نتیجه')).toHaveCount(0)
+  await button(page, 'دریافت آخرین وضعیت').click()
+  await expect(page.locator('main')).toContainText('CASE-023')
+  expect(mock.writes[1]).toMatchObject({ decision: 'rejected', revision: '1', tx: deposit.tx })
+  expect(mock.writes).toHaveLength(2)
+  expect(mock.calls.every(url => url.pathname === '/api/session' || url.pathname.startsWith('/api/ton/'))).toBe(true)
+  await fits(page)
 })
