@@ -24,9 +24,9 @@ const differences = computed(() => saved.value && reviewed.value ? changes(saved
 
 function reset(snapshot: Snapshot) {
   saved.value = snapshot
-  form.value = draft(snapshot.value)
-  if (!snapshot.value.pricing) form.value.refresh_minutes = '5'
-  fixed.value = !!snapshot.value.pricing && snapshot.value.pricing.markup_toman !== '0'
+  const initial = snapshot.trial_defaults ?? snapshot.value
+  form.value = draft(initial)
+  fixed.value = !!initial.pricing && initial.pricing.markup_toman !== '0'
   reason.value = ''
   notice.value = ''
   stale.value = success.value = false
@@ -99,7 +99,8 @@ onMounted(load)
     </div>
     <p class="warning my-4">فقط برای آزمایشه. اینجا پول واقعی جابه‌جا نمی‌شه.</p>
     <p v-if="!owner" class="mb-4">{{ edit ? 'فقط می‌تونین فاصله دریافت نرخ رو عوض کنین.' : 'فعلا فقط می‌تونین تنظیمات رو ببینین.' }}</p>
-    <p v-if="!saved.value.pricing" class="mb-4">برای شروع، مقدارهای قیمت‌گذاری و بازه خرید در «فروش و واریز» رو کامل کنین.</p>
+    <p v-if="saved.trial_defaults" class="mb-4">این عددها برای آزمایشن و هنوز ذخیره نشدن. توی «فروش و واریز» گزینه دلخواه رو روشن کنین و تغییرها رو ذخیره کنین.</p>
+    <p v-else-if="edit && !saved.value.pricing" class="mb-4">برای شروع، قیمت‌گذاری و بازه خرید توی «فروش و واریز» رو کامل کنین.</p>
     <details v-if="section === 'risk'" class="mb-5 bg-pale rounded-xl p-4">
       <summary class="cursor-pointer font-bold">قیمت خرید چطور حساب می‌شه؟</summary>
       <p class="mt-2">توی آزمایش، نرخ‌ها ساختگی‌ان. قیمت پایه هر TON از ضرب قیمت تتری اون در قیمت تومانی تتر به دست میاد.</p>

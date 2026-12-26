@@ -51,7 +51,7 @@ export interface Terms {
   deposit_min_nano: string | null
   deposit_max_nano: string | null
 }
-export interface Snapshot { trial: boolean; revision: string; value: Terms }
+export interface Snapshot { trial: boolean; revision: string; value: Terms; trial_defaults?: Terms }
 export const risk = {
   refresh_minutes: 'فاصله دریافت نرخ (دقیقه)',
   max_age_seconds: 'حداکثر عمر نرخ (ثانیه)',

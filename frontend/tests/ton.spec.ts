@@ -42,7 +42,7 @@ async function setup(page: Page) {
       mock.writes.push(body)
       if (mock.status !== 200) return route.fulfill({ status: mock.status, json: {} })
       if (path === 'ton/settings') {
-        mock.snapshot = { revision: '2', value: body.value, trial: true }
+        mock.snapshot = { revision: String(BigInt(body.revision) + 1n), value: body.value, trial: true }
       } else if (path === 'ton/status') {
         return route.fulfill({ json: { status: 'ok', available: true, price: '295000.000000001', received_at: at } })
       }
@@ -66,7 +66,7 @@ async function fits(page: Page) {
 }
 async function settings(page: Page) {
   await page.goto('./')
-  await button(page, 'تنظیمات فروشگاه').click()
+  await page.getByRole('navigation').getByRole('button', { name: /^تنظیمات( فروشگاه)?$/ }).click()
   await button(page, 'خرید و واریز TON').click()
   await expect(page.getByLabel('فاصله دریافت نرخ')).toBeVisible()
 }
@@ -132,6 +132,46 @@ test('settings retain 64-bit precision, validate changes and require confirmatio
   await expect(page.locator('main')).toContainText('295000.000000001')
   expect(mock.writes[1]).toEqual({})
   await fits(page)
+})
+
+test('first owner trial previews the full draft, supports fixed profit and stays off until confirmed', async ({ page }) => {
+  const mock = await setup(page)
+  const empty = { pricing: null, sale_enabled: false, deposit_enabled: false, reserve_nano: '0',
+    low_stock_nano: '0', deposit_seconds: '600', deposit_min_nano: null, deposit_max_nano: null }
+  const defaults = {
+    ...empty, reserve_nano: '100000000', low_stock_nano: '500000000',
+    deposit_min_nano: '100000000', deposit_max_nano: '2000000000',
+    pricing: {
+      min_nano: '100000000', max_nano: '150000000000', markup_bps: '500', markup_toman: '0',
+      max_fee_toman: '1000', min_profit_toman: '1000', max_age_seconds: '300', quote_seconds: '180', refresh_minutes: '5',
+    },
+  }
+  mock.snapshot = { revision: '0', trial: true, value: empty, trial_defaults: defaults }
+  await page.setViewportSize({ width: 360, height: 785 })
+  await settings(page)
+  await expect(page.locator('main')).toContainText('هنوز ذخیره نشدن')
+  await expect(page.getByLabel('مهلت تایید خرید')).toHaveValue('180')
+  await expect(page.getByRole('textbox', { name: 'سود درصدی (٪)' })).toHaveValue('5')
+  await page.getByLabel('روش سود').selectOption({ label: 'مبلغ ثابت برای هر سفارش' })
+  await page.getByLabel('سود ثابت هر سفارش').fill('۵۰۰۰')
+  await button(page, 'فروش و واریز').click()
+  await expect(page.getByLabel('حداکثر خرید')).toHaveValue('150')
+  await expect(page.getByLabel('حداکثر واریز')).toHaveValue('2')
+  await expect(page.getByLabel('فروش آزمایشی')).not.toBeChecked()
+  await expect(page.getByLabel('واریز آزمایشی')).not.toBeChecked()
+  await page.getByLabel('فروش آزمایشی').check()
+  await page.getByLabel('دلیل تغییر').fill('ساخت نسخه آزمایش')
+  await button(page, 'مرور تغییرات').click()
+  await expect(page.getByRole('dialog')).toContainText('حداکثر خرید')
+  await expect(page.getByRole('dialog')).toContainText('5000')
+  await fits(page)
+  expect(mock.writes).toHaveLength(0)
+  await button(page, 'تایید و ذخیره').click()
+  await expect(page.getByRole('status')).toContainText('ذخیره شد')
+  await expect(page.locator('main')).not.toContainText('هنوز ذخیره نشدن')
+  expect(mock.writes).toEqual([{ revision: '0', reason: 'ساخت نسخه آزمایش', confirmed: true, value: {
+    ...defaults, sale_enabled: true, pricing: { ...defaults.pricing, markup_toman: '5000', markup_bps: '0' },
+  } }])
 })
 
 test('delegated editor only changes interval, stale save needs a new read', async ({ page }) => {

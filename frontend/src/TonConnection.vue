@@ -45,7 +45,7 @@ onMounted(() => check())
 <template>
   <section class="panel">
     <div class="split flex-wrap"><h2>کیف پول اختصاصی V5R1</h2><span class="pill neutral">وصل نیست</span></div>
-    <p class="mt-3">هنوز روش امضا و دریافت قیمت خرید TON تایید نشده. فعلا فقط از شبیه‌ساز استفاده کنین.</p>
+    <p class="mt-3">اینجا خرید و واریز رو با شبیه‌ساز امتحان کنین. پول واقعی جابه‌جا نمی‌شه.</p>
     <p class="warning mt-3">کلید خصوصی یا عبارت بازیابی رو توی پنل یا ربات وارد نکنین.</p>
   </section>
   <section class="panel mt-4">

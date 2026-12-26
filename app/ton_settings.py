@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from app.access import Permission, Role
 from app.rules import RuleModel
 from app.shop import ConflictError, Shop, _clean
-from app.ton_pricing import Nonnegative, Positive, Pricing, Seconds
+from app.ton_pricing import NANO, Nonnegative, Positive, Pricing, Seconds
 
 
 class TonSettings(RuleModel):
@@ -38,6 +38,27 @@ class TonSettings(RuleModel):
         ):
             raise ValueError("Deposit limits and deadline required")
         return self
+
+
+def trial_defaults() -> TonSettings:
+    """پیش‌نویس آزمایش مالک. تا ثبت نسخه، موتور همان تنظیمات خاموش را می‌خواند."""
+    return TonSettings(
+        pricing=Pricing(
+            min_nano=NANO // 10,
+            max_nano=150 * NANO,
+            markup_bps=500,
+            min_profit_toman=1_000,
+            max_fee_toman=1_000,
+            quote_seconds=180,
+            max_age_seconds=300,
+            refresh_minutes=5,
+        ),
+        reserve_nano=NANO // 10,
+        low_stock_nano=NANO // 2,
+        deposit_min_nano=NANO // 10,
+        deposit_max_nano=2 * NANO,
+        deposit_seconds=600,
+    )
 
 
 @dataclass(frozen=True)

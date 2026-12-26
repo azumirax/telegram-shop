@@ -84,6 +84,36 @@ def body() -> dict[str, object]:
     }
 
 
+def test_trial_draft_is_owner_only_and_does_not_override_saved_values(
+    db: AsyncMock,
+) -> None:
+    path = "/api/ton/settings"
+    client = browser()
+    assert "trial_defaults" not in client.get(path).json()
+    db.execute.return_value.one_or_none.return_value = None
+    assert "trial_defaults" not in browser(MANAGER).get(path).json()
+    client = browser()
+    snapshot = client.get(path).json()
+    assert snapshot["revision"] == "0"
+    assert snapshot["value"] == ton_api._wire(TonSettings().model_dump())
+    proposed = snapshot["trial_defaults"]
+    assert not proposed["sale_enabled"] and not proposed["deposit_enabled"]
+    assert proposed["pricing"]["max_nano"] == "150000000000"
+    assert proposed["deposit_max_nano"] == "2000000000"
+    assert all("INSERT" not in str(call.args[0]) for call in db.execute.await_args_list)
+    proposed.update(sale_enabled=True, deposit_enabled=True)
+    proposed["pricing"].update(markup_bps="0", markup_toman="5000")
+    request = {**body(), "revision": "0", "value": proposed}
+    result = client.post(path, json=request)
+    assert result.status_code == 200
+    assert result.json() == {"revision": "1", "trial": True, "value": proposed}
+    app.state.shop.trial_owner_id = 0
+    production = client.get(path).json()
+    assert "trial_defaults" not in production and not production["trial"]
+    assert production["value"]["pricing"] is None
+    assert client.post(path, json=request).status_code == 403
+
+
 def test_exact_settings_require_session_origin_csrf_and_fresh_revision(
     monkeypatch: pytest.MonkeyPatch, db: AsyncMock
 ) -> None:

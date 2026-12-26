@@ -22,6 +22,7 @@ from app.ton_settings import (
     load_settings,
     settings_for,
     settings_history,
+    trial_defaults,
 )
 
 router = APIRouter(prefix="/api/ton")
@@ -90,7 +91,10 @@ def _settings(settings: Versioned, trial: bool) -> dict[str, object]:
 async def settings(request: Request, user: Current) -> dict[str, object]:
     shop = _shop(request)
     saved = await settings_for(shop, user.actor_id)
-    return _settings(saved, bool(shop.trial_owner_id))
+    result = _settings(saved, bool(shop.trial_owner_id))
+    if saved.revision == 0 and shop.trial_owner_id == user.actor_id:
+        result["trial_defaults"] = _wire(trial_defaults().model_dump())
+    return result
 
 
 @router.post("/settings")

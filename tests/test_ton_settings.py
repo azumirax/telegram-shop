@@ -15,6 +15,7 @@ from app.ton_settings import (
     change_settings,
     settings_for,
     settings_history,
+    trial_defaults,
 )
 
 OWNER, MANAGER = 111, 222
@@ -106,6 +107,38 @@ def test_default_off_shared_lock_and_confirmed_owner_write() -> None:
     assert saved["actor_role"] == "owner"
     assert saved["reason"] == "آزمایش"
     assert TonSettings.model_validate_json(saved["value"]) == ACTIVE
+
+
+def test_trial_defaults_are_inactive_until_the_owner_confirms_a_version() -> None:
+    value = trial_defaults()
+    assert value == TonSettings(
+        pricing=Pricing(
+            min_nano=100_000_000,
+            max_nano=150_000_000_000,
+            markup_bps=500,
+            markup_toman=0,
+            max_fee_toman=1_000,
+            min_profit_toman=1_000,
+            quote_seconds=180,
+            max_age_seconds=300,
+            refresh_minutes=5,
+        ),
+        sale_enabled=False,
+        deposit_enabled=False,
+        reserve_nano=100_000_000,
+        low_stock_nano=500_000_000,
+        deposit_min_nano=100_000_000,
+        deposit_max_nano=2_000_000_000,
+        deposit_seconds=600,
+    )
+    shop, db = service()
+    assert asyncio.run(settings_for(shop, OWNER)) == Versioned(0, TonSettings())
+    with pytest.raises(PermissionError):
+        asyncio.run(change_settings(shop, MANAGER, 0, value, "تنظیمات", confirmed=True))
+    assert all("INSERT" not in str(call.args[0]) for call in db.execute.await_args_list)
+    assert asyncio.run(
+        change_settings(shop, OWNER, 0, value, "اولین نسخه", confirmed=True)
+    ) == Versioned(1, value)
 
 
 def test_trial_confirmation_reason_staleness_and_revalidation() -> None:
