@@ -1,0 +1,213 @@
+"""هسته سفارش و گردش اعتبار مشترک. هر سرویس مدرک تحویل خودش را تطبیق می‌دهد."""
+
+import json
+from dataclasses import dataclass
+from datetime import datetime
+from enum import StrEnum
+from uuid import UUID, uuid4
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncConnection
+
+from app.customers import CustomerAction, locked_profile
+from app.rules import load_policy
+from app.shop import ConflictError
+from app.wallet import _now, post_trade, statement
+
+
+class Stage(StrEnum):
+    QUOTED = "quoted"
+    CANCELLED = "cancelled"
+    EXPIRED = "expired"
+    RESERVED = "reserved"
+    UNKNOWN = "unknown"
+    DELIVERED = "delivered"
+    FAILED = "failed"
+
+
+@dataclass(frozen=True)
+class Order:
+    id: UUID
+    user_id: int
+    sandbox: bool
+    service: str
+    total: int
+    payment_id: UUID
+    created_at: datetime
+    expires_at: datetime
+    state: Stage
+
+
+async def get_order(action: CustomerAction, key: UUID) -> Order:
+    row = (
+        (
+            await action.db.execute(
+                text("""
+        SELECT * FROM shop.orders WHERE id=:id AND user_id=:uid FOR UPDATE
+    """),
+                {"id": key, "uid": action.profile.user_id},
+            )
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if row is None:
+        raise PermissionError
+    return Order(**{**row, "state": Stage(row["state"])})
+
+
+async def worker_account(db: AsyncConnection, key: UUID) -> CustomerAction:
+    user = await db.scalar(
+        text("SELECT user_id FROM shop.orders WHERE id=:id"), {"id": key}
+    )
+    if not user:
+        raise LookupError
+    policy = await load_policy(db)
+    return CustomerAction(db, await locked_profile(db, user), policy)
+
+
+async def _event(
+    db: AsyncConnection,
+    key: UUID,
+    state: Stage,
+    reason: str,
+    reference: bytes | None = None,
+    detail: dict[str, object] | None = None,
+) -> None:
+    await db.execute(
+        text("""
+        INSERT INTO shop.order_events(order_id,state,reason,reference,detail)
+        VALUES(:id,:state,:reason,:ref,CAST(:detail AS jsonb))
+    """),
+        {
+            "id": key,
+            "state": state.value,
+            "reason": reason,
+            "ref": reference,
+            "detail": json.dumps(detail or {}),
+        },
+    )
+
+
+async def create_order(
+    action: CustomerAction,
+    key: UUID,
+    service: str,
+    total: int,
+    created: datetime,
+    expires: datetime,
+    *,
+    sandbox: bool,
+) -> Order:
+    if type(total) is not int or total <= 0 or (action.profile.trial and not sandbox):
+        raise ValueError("Invalid terms")
+    await action.db.execute(
+        text("""
+        INSERT INTO shop.orders(id,user_id,service,total,payment_id,sandbox,created_at,expires_at)
+        VALUES (:id,:uid,:service,:total,:payment,:test,:created,:expires)
+    """),
+        {
+            "id": key,
+            "uid": action.profile.user_id,
+            "service": service,
+            "total": total,
+            "payment": uuid4(),
+            "test": sandbox,
+            "created": created,
+            "expires": expires,
+        },
+    )
+    await _event(action.db, key, Stage.QUOTED, "quote")
+    return await get_order(action, key)
+
+
+async def _transition(
+    db: AsyncConnection,
+    order: Order,
+    state: Stage,
+    reason: str,
+    reference: bytes | None = None,
+    detail: dict[str, object] | None = None,
+) -> Stage:
+    changed = await db.scalar(
+        text("""
+        UPDATE shop.orders SET state=:state WHERE id=:id AND state=:old RETURNING id
+    """),
+        {"state": state.value, "id": order.id, "old": order.state.value},
+    )
+    if not changed:
+        raise ConflictError
+    await _event(db, order.id, state, reason, reference, detail)
+    return state
+
+
+async def cancel(action: CustomerAction, key: UUID) -> Stage:
+    order = await get_order(action, key)
+    if order.state != Stage.QUOTED:
+        return order.state
+    return await _transition(action.db, order, Stage.CANCELLED, "customer_cancelled")
+
+
+async def reserve(action: CustomerAction, order: Order) -> Stage:
+    """زیر قفل حساب و موجودی سرویس، همان ردیف سفارش نقش کار پایدار را دارد."""
+    if order.user_id != action.profile.user_id or order.state != Stage.QUOTED:
+        raise ConflictError
+    wallet = await statement(action, sandbox=order.sandbox)
+    if await _now(action.db) >= order.expires_at:
+        return await _transition(action.db, order, Stage.EXPIRED, "quote_expired")
+    if not wallet.matches or wallet.available < order.total:
+        raise ConflictError
+    return await _transition(action.db, order, Stage.RESERVED, "confirmed")
+
+
+async def mark_dispatch(
+    db: AsyncConnection, order: Order, reference: bytes, detail: dict[str, object]
+) -> None:
+    if order.state != Stage.RESERVED or not reference:
+        raise ConflictError
+    await _transition(db, order, Stage.UNKNOWN, "dispatch", reference, detail)
+
+
+async def finish(
+    action: CustomerAction,
+    order: Order,
+    *,
+    delivered: bool,
+    reason: str,
+    receipt: bytes | None,
+    cost: int,
+    fee: int,
+    fee_units: int,
+) -> Stage:
+    if (
+        order.user_id != action.profile.user_id
+        or order.state not in {Stage.UNKNOWN, Stage.RESERVED}
+        or (delivered and (not receipt or order.state != Stage.UNKNOWN))
+        or (not delivered and cost != 0)
+        or any(type(v) is not int or v < 0 for v in (cost, fee, fee_units))
+    ):
+        raise ConflictError
+    wallet = await statement(action, sandbox=order.sandbox)
+    if not wallet.matches or wallet.purchase_hold < order.total:
+        raise ConflictError
+    stage = Stage.DELIVERED if delivered else Stage.FAILED
+    await action.db.execute(
+        text("""
+        INSERT INTO shop.order_results(order_id,receipt,cost,fee,profit,fee_units)
+        VALUES (:id,:receipt,:cost,:fee,:profit,:units)
+    """),
+        {
+            "id": order.id,
+            "receipt": receipt,
+            "cost": cost,
+            "fee": fee,
+            "profit": (order.total if delivered else 0) - cost - fee,
+            "units": fee_units,
+        },
+    )
+    await _transition(action.db, order, stage, reason)
+    if delivered:
+        await post_trade(
+            action, order.id, -order.total, wallet.balance, sandbox=order.sandbox
+        )
+    return stage

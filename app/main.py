@@ -153,7 +153,7 @@ async def live() -> dict[str, str]:
 async def check_database(engine: AsyncEngine) -> bool:
     async with engine.connect() as conn:
         return bool(
-            await conn.scalar(text("SELECT version_num FROM alembic_version")) == "0013"
+            await conn.scalar(text("SELECT version_num FROM alembic_version")) == "0014"
         )
 
 
