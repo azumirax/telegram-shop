@@ -11,14 +11,17 @@ from aiogram.exceptions import (
     TelegramRetryAfter,
 )
 from aiogram.types import (
+    CallbackQuery,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     InputRichBlockButtons,
     InputRichMessage,
     KeyboardButton,
     LinkPreviewOptions,
+    Message,
     ReplyKeyboardMarkup,
     ReplyKeyboardRemove,
+    RichBlockButtons,
     RichMessageButton,
     RichTextCustomEmoji,
     RichTextUnion,
@@ -114,6 +117,40 @@ def rich(view: View, nonce: str) -> InputRichMessage:
                 )
             )
     return InputRichMessage(blocks=blocks, is_rtl=True, skip_entity_detection=True)
+
+
+def same_channel_buttons(query: CallbackQuery, view: View) -> bool:
+    """Compare the visible links, including prompts sent before the upgrade."""
+    msg = query.message
+    if not isinstance(msg, Message):
+        return False
+    options = [item for row in view.keys for item in row if item.url]
+    if msg.rich_message:
+        # Ignore aiogram's private bot binding on incoming custom emoji.
+        def link(button: RichMessageButton) -> str:
+            return button.model_dump_json(include={"url", "text"})
+
+        shown = [
+            link(button)
+            for block in msg.rich_message.blocks
+            if isinstance(block, RichBlockButtons)
+            for button in block.buttons
+            if button.url
+        ]
+        return shown == [link(_rich_button(item, "")) for item in options]
+    if msg.reply_markup:
+        links = [
+            button
+            for row in msg.reply_markup.inline_keyboard
+            for button in row
+            if button.url
+        ]
+        return len(links) == len(options) and all(
+            button.url == item.url and button.text in {item.title, item.fallback}
+            for button, item in zip(links, options, strict=True)
+        )
+    # Some callback messages omit the keyboard. No evidence of a changed menu.
+    return True
 
 
 def _unsupported(reason: str, *, using_rich: bool) -> bool:

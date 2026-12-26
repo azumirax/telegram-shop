@@ -170,6 +170,7 @@ class Dialog(BaseModel):
     catalog_page: int = 1
     previous_input: int = 0
     recovery: str = ""
+    join_unavailable: bool = False
     issued: list[str] = Field(default_factory=list)
     policy_revision: int = -1
     challenge: int = 0
@@ -241,6 +242,7 @@ class Dialog(BaseModel):
         self.target = self.reason = ""
         self.reset = False
         self.hint = ""
+        self.join_unavailable = False
 
     def saved(self) -> None:
         self.page = "saved"
@@ -389,8 +391,6 @@ class Dialog(BaseModel):
             "use_icon",
         }:
             self._edit(command, value)
-        elif command == "sample":
-            self.hint = "sample_button"
         elif command == "reason":
             self.hint = "edit_reason"
         elif command == "edit_again":

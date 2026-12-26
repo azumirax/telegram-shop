@@ -566,7 +566,14 @@ def required_fields(key: str) -> set[str]:
 
 
 def message_limit(key: str) -> int:
-    if key in {"stale", "unavailable", "saving", "admin_denied"}:
+    if key in {
+        "stale",
+        "unavailable",
+        "saving",
+        "admin_denied",
+        "acct_not_joined",
+        "acct_join_retry",
+    }:
         return 200
     if key in {
         "acct_trial",

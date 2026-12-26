@@ -17,7 +17,7 @@ from app.appearance import CUSTOMER, Appearance, system
 from app.bot import finance
 from app.bot.customer import CustomerFlow, is_form, step
 from app.bot.dialog import CUSTOMER_PAGES, Dialog, can_edit, can_open_web, labels, staff
-from app.bot.telegram import display, remove
+from app.bot.telegram import display, remove, same_channel_buttons
 from app.bot.views import render, unavailable
 from app.cards import EMPTY, Card
 from app.channels import serve_checks
@@ -106,8 +106,9 @@ def _revoked(d: Dialog, snap: Snapshot, actor: int) -> bool:
 
 
 async def _answer(bot: Bot, cb: CallbackQuery, text: str = "") -> None:
-    with suppress(TelegramAPIError, TimeoutError):
-        await bot.answer_callback_query(cb.id, text=text or None)
+    # Older editable notices could be longer than Telegram's toast limit.
+    with suppress(TelegramAPIError, OSError):
+        await bot.answer_callback_query(cb.id, text=text[:200] or None)
 
 
 class Worker:
@@ -299,7 +300,13 @@ class Worker:
                     return
                 d.hint = "stale"
                 cb = None
-        if cb:
+        if cb and action in {"sample", "check"}:
+            # A committed change would already have advanced the snapshot above.
+            notice = "sample_button" if action == "sample" else "edit_wait"
+            await _answer(bot, cb, system(snap.appearance, notice))
+            return
+        recheck = cb if action == "check_join" else None
+        if cb and not recheck:
             await _answer(
                 bot, cb, system(snap.appearance, "saving") if action == "save" else ""
             )
@@ -307,8 +314,6 @@ class Worker:
         try:
             if action == "save":
                 snap = await self._commit(key, d, actor, snap)
-            elif action == "check":
-                d.hint = "edit_wait"
             elif action:
                 if action in {"receipt_queue", "manual_credit"}:
                     d.start("finance")
@@ -361,7 +366,9 @@ class Worker:
         if isinstance(event, Message):
             d.previous_input = event.message_id
         try:
-            await self._show(bot, actor, name, key, d, previous, snap, action, incoming)
+            await self._show(
+                bot, actor, name, key, d, previous, snap, action, incoming, recheck
+            )
         finally:
             if temporary and isinstance(event, Message):
                 await remove(bot, actor, event.message_id)
@@ -377,6 +384,7 @@ class Worker:
         snap: Snapshot,
         action: str = "",
         incoming: Message | None = None,
+        recheck: CallbackQuery | None = None,
     ) -> None:
         d.nonce = secrets.token_urlsafe(9)
         d.revision = snap.revision
@@ -397,9 +405,29 @@ class Worker:
                 self.shop, bot, actor, d, snap, action, incoming, self.customer.data_key
             )
         elif d.page in CUSTOMER_PAGES or not manager:
-            view = await self.customer.render(
-                bot, actor, name, d, snap, action, incoming
-            )
+            try:
+                # Leave time for Telegram to receive the one callback answer.
+                async with asyncio.timeout(8 if recheck else None):
+                    view = await self.customer.render(
+                        bot, actor, name, d, snap, action, incoming
+                    )
+            except TimeoutError:
+                if not recheck:
+                    raise
+                await _answer(bot, recheck, system(snap.appearance, "acct_join_retry"))
+                return
+        if recheck:
+            if d.page == "join" and view:
+                notice = "acct_join_retry" if d.join_unavailable else "acct_not_joined"
+                await _answer(bot, recheck, system(snap.appearance, notice))
+                if d.join_unavailable or (
+                    not previous.join_unavailable
+                    and same_channel_buttons(recheck, view)
+                ):
+                    # Preserve the issued nonce and the original recovery destination.
+                    return
+            else:
+                await _answer(bot, recheck)
         if view is None:
             view = render(d, snap, actor, name, self.panel_url)
         elif d.hint:

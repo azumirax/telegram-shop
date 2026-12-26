@@ -586,10 +586,12 @@ class CustomerFlow:
                 )
                 d.active = 0
             d.start("join")
+            d.join_unavailable = error.unavailable
             return membership(snap.appearance, error)
         except (ConflictError, PermissionError):
             # A rules conflict may also mean a new channel was added.
             d.start("join")
+            d.join_unavailable = True
             d.recovery = "account"
             d.active = 0
             d.hint = "acct_join_again"

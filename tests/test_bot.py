@@ -35,6 +35,7 @@ from aiogram.types import (
     MessageEntity,
     PhotoSize,
     ReplyKeyboardMarkup,
+    RichMessage,
     Update,
     User,
 )
@@ -95,6 +96,10 @@ class Store:
         self.offline = False
         self.policy = Policy(1, Rules())
         self.joined = True
+        self.missing: tuple[Channel, ...] = (
+            Channel(chat_id=-55, title="فروشگاه", url="https://t.me/example"),
+        )
+        self.join_unavailable = False
         self.checks = 0
         self.verified = False
         self.trial = False
@@ -132,11 +137,8 @@ def customer_store(monkeypatch: pytest.MonkeyPatch) -> None:
     async def action(self: Customers, uid: int) -> AsyncIterator[CustomerAction]:
         store = cast(Store, self.shop)
         store.checks += 1
-        if not store.joined:
-            raise MembershipRequired(
-                (Channel(chat_id=-55, title="فروشگاه", url="https://t.me/example"),),
-                unavailable=False,
-            )
+        if not store.joined or store.join_unavailable:
+            raise MembershipRequired(store.missing, unavailable=store.join_unavailable)
         now = datetime.now(UTC)
         profile = Profile(
             uid,
@@ -300,7 +302,10 @@ class ChatApp:
             chat_instance="chat",
             from_user=self.user,
             message=Message(
-                message_id=self.dialog.active, chat=self.chat, date=datetime.now(UTC)
+                message_id=self.dialog.active,
+                chat=self.chat,
+                date=datetime.now(UTC),
+                reply_markup=self.bot.inline,
             ),
             data=self.actions()[action],
         )
@@ -528,6 +533,38 @@ def test_uncertain_commit_checked_without_second_write() -> None:
         assert c.dialog.page == "uncertain"
         await c.clicks("check")
         assert c.dialog.page == "saved" and c.store.calls == 1
+
+    asyncio.run(scenario())
+
+
+def test_preview_sample_and_unchanged_save_only_answer_callback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def scenario() -> None:
+        c = ChatApp()
+        await c.edit()
+        await c.clicks("hide", "preview")
+        draft = c.dialog
+        edits = len(c.bot.edits)
+        await c.clicks("sample")
+        assert (
+            c.bot.answered[-1].text
+            == c.store.snap.appearance.messages["sample_button"].plain
+        )
+        assert c.dialog == draft and len(c.bot.edits) == edits
+        commit = AsyncMock(side_effect=TimeoutError)
+        monkeypatch.setattr(c.store, "change_appearance", commit)
+        await c.clicks("save")
+        pending = c.dialog
+        assert pending.page == "uncertain"
+        edits = len(c.bot.edits)
+        await c.clicks("check", "check")
+        assert (
+            c.bot.answered[-1].text
+            == c.store.snap.appearance.messages["edit_wait"].plain
+        )
+        assert c.dialog == pending and len(c.bot.edits) == edits
+        commit.assert_awaited_once()
 
     asyncio.run(scenario())
 
@@ -831,6 +868,107 @@ def test_membership_guard_rechecks_callbacks_and_hides_customer_keyboard() -> No
         await c.clicks("check_join")
         assert c.dialog.page == "home" and c.dialog.anchor
         assert c.store.checks == 7
+
+    asyncio.run(scenario())
+
+
+def test_membership_recheck_and_outage_preserve_prompt_and_nonce() -> None:
+    async def scenario() -> None:
+        c = ChatApp(CUSTOMER_ID)
+        c.store.joined = False
+        await c.say(BUTTONS["account"].label)
+        prompt = c.dialog
+        first, second = c.tap("check_join"), c.tap("check_join")
+        await asyncio.gather(c.feed(first), c.feed(second))
+        assert [a.text for a in c.bot.answered] == ["شما هنوز عضو نشدید"] * 2
+        c.store.join_unavailable = True
+        c.restart()
+        await c.clicks("check_join")
+        assert len(c.bot.answered) == 3 and all(
+            not a.show_alert for a in c.bot.answered
+        )
+        assert (
+            c.bot.answered[-1].text
+            == c.store.snap.appearance.messages["acct_join_retry"].plain
+        )
+        assert c.dialog == prompt and c.store.checks == 4
+        assert len(c.bot.sent) == len(c.bot.rich_sent) == 1
+        assert not c.bot.edits and not c.bot.rich_edits and not c.bot.deleted
+        c.store.join_unavailable = False
+        c.store.joined = True
+        await c.clicks("check_join")
+        assert c.dialog.page == "account" and c.dialog.keyboard_shown
+        assert len(c.bot.answered) == 4 and c.bot.answered[-1].text is None
+
+    asyncio.run(scenario())
+
+
+def test_partial_membership_updates_the_existing_prompt_with_custom_feedback() -> None:
+    async def scenario() -> None:
+        c = ChatApp(CUSTOMER_ID)
+        c.store.snap.appearance.messages["acct_not_joined"] = Template(
+            html="<b>عضویت ناقص</b>", plain="عضویت کامل نیست", custom_plain=True
+        )
+        c.store.joined = False
+        c.store.missing += (
+            Channel(chat_id=-56, title="دوم", url="https://t.me/second"),
+        )
+        await c.say("/start")
+        prompt = c.dialog
+        stale = c.tap("check_join")
+        c.store.missing = c.store.missing[1:]
+        await c.clicks("check_join")
+        assert c.bot.answered[-1].text == "عضویت کامل نیست"
+        assert c.dialog.active == prompt.active and c.dialog.nonce != prompt.nonce
+        assert len(c.bot.sent) == 1 and len(c.bot.edits) == 1 and not c.bot.deleted
+        assert (
+            c.bot.inline
+            and c.bot.inline.inline_keyboard[0][0].url == "https://t.me/second"
+        )
+        assert "https://t.me" not in str(c.cache.data)
+        await c.feed(stale)
+        assert (
+            c.store.checks == 2
+            and c.bot.answered[-1].text
+            == c.store.snap.appearance.messages["stale"].plain
+        )
+        await c.clicks("check_join")
+        assert c.store.checks == 3 and len(c.bot.edits) == 1
+
+    asyncio.run(scenario())
+
+
+def test_old_rich_membership_prompt_recheck_and_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def scenario() -> None:
+        c = ChatApp(CUSTOMER_ID)
+        c.store.joined = False
+        button = c.store.snap.appearance.buttons["channel"]
+        button.emoji, button.custom_emoji_id = "📣", "1234"
+        await c.say("/start")
+        prompt = c.dialog
+        assert "join_unavailable" not in prompt.model_dump(exclude_defaults=True)
+        markup = c.bot.rich_sent[-1].rich_message
+        page = RichMessage.model_validate(markup.model_dump(exclude_none=True))
+        tap = c.tap("check_join")
+        assert tap.callback_query and isinstance(tap.callback_query.message, Message)
+        msg = tap.callback_query.message.model_copy(
+            update={"reply_markup": None, "rich_message": page}
+        )
+        event = tap.callback_query.model_copy(update={"message": msg})
+        await c.feed(tap.model_copy(update={"callback_query": event}))
+        assert c.bot.answered[-1].text == "شما هنوز عضو نشدید"
+        monkeypatch.setattr(
+            c.worker.customer, "render", AsyncMock(side_effect=TimeoutError)
+        )
+        await c.clicks("check_join")
+        assert len(c.bot.answered) == 2
+        assert (
+            c.bot.answered[-1].text
+            == c.store.snap.appearance.messages["acct_join_retry"].plain
+        )
+        assert c.dialog == prompt and not c.bot.rich_edits and not c.bot.edits
 
     asyncio.run(scenario())
 
