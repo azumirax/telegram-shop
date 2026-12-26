@@ -95,7 +95,21 @@ def test_upgrade_menu_and_preserve_later_color_choice() -> None:
     old = Appearance()
     old.buttons["account"].color = old.buttons["topup"].color = "default"
     with downgraded("0002"):
-        sql(f"UPDATE shop.settings SET appearance=$json${old.model_dump_json()}$json$")
+        # The complete editable catalog exceeds the Linux per-argument limit.
+        execute(
+            "postgres",
+            "psql",
+            "-X",
+            "-U",
+            "shop",
+            "-d",
+            "shop",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-f",
+            "-",
+            script=f"UPDATE shop.settings SET appearance=$json${old.model_dump_json()}$json$;\n",
+        )
     stored = json.loads(sql("SELECT appearance FROM shop.settings"))
     assert Appearance.model_validate(stored) == Appearance()
     assert sql("SELECT count(*) FROM shop.activity WHERE source='system'") == "1"
