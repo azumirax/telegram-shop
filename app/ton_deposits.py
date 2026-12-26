@@ -352,7 +352,16 @@ async def apply_incoming(
             {"tx": event.tx.hex()},
         )
         cursor = await _cursor(db, wallet.id)
-        if advance and event.position > cursor.position and not cursor.follows(event):
+        advancing = advance and event.position > cursor.position
+        # A prior individual check may already have stored an intervening row.
+        if advancing and (
+            not cursor.follows(event)
+            or await db.scalar(
+                text("""SELECT EXISTS (SELECT 1 FROM shop.ton_incoming
+                          WHERE wallet=:wallet AND position>:start AND position<:end)"""),
+                {"wallet": wallet.id, "start": cursor.position, "end": event.position},
+            )
+        ):
             raise ConflictError
         if (
             event.received_at
@@ -361,13 +370,21 @@ async def apply_incoming(
             raise ConflictError
         stored = (
             await db.execute(
-                text("""SELECT wallet,position,nano,received_at,outcome
-                    FROM shop.ton_incoming WHERE tx=:tx"""),
-                {"tx": event.tx},
+                text("""SELECT tx,wallet,position,nano,received_at,outcome
+                    FROM shop.ton_incoming WHERE tx=:tx OR
+                    (wallet=:wallet AND position=:position) LIMIT 1"""),
+                {"tx": event.tx, "wallet": wallet.id, "position": event.position},
             )
         ).one_or_none()
         if stored is not None:
-            if (stored.wallet, stored.position, stored.nano, stored.received_at) != (
+            if (
+                stored.tx,
+                stored.wallet,
+                stored.position,
+                stored.nano,
+                stored.received_at,
+            ) != (
+                event.tx,
                 wallet.id,
                 event.position,
                 event.nano,
@@ -379,7 +396,7 @@ async def apply_incoming(
             if event.position <= cursor.position:
                 raise ConflictError
             outcome = await _record(db, shop, wallet, event)
-        if advance and event.position > cursor.position:
+        if advancing:
             await db.execute(
                 text("""INSERT INTO shop.ton_cursors(wallet,position,tx)
                         VALUES (:wallet,:position,:tx)

@@ -171,6 +171,25 @@ async def exercise(engine: AsyncEngine) -> None:
         )
         assert tuple(result) == (Outcome.CREDITED, Outcome.CREDITED)
         assert await checkpoint(shop, wallet) == Cursor()
+        for target, conflicting in (
+            (_wallet(), sent),
+            (wallet, sent.model_copy(update={"tx": secrets.token_bytes(32)})),
+            (
+                wallet,
+                events[1].model_copy(
+                    update={"previous_tx": bytes(32), "previous_position": 0}
+                ),
+            ),
+        ):
+            try:
+                await replay(shop, target, [conflicting])
+            except ConflictError:
+                pass
+            else:
+                raise AssertionError(
+                    "Conflicting transaction or skipped deposit accepted"
+                )
+            assert await checkpoint(shop, target) == Cursor()
         assert await replay(shop, wallet, events[:2]) == [
             Outcome.CREDITED,
             Outcome.DUPLICATE,
