@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from email.utils import format_datetime, parsedate_to_datetime
+from fractions import Fraction
 from math import ceil
 from typing import Literal, Never
 
@@ -40,6 +41,10 @@ class Observation:
     price: Decimal
     received_at: datetime
     response_date: datetime
+
+    def jumped(self, previous: Decimal, limit_bps: int) -> bool:
+        before = Fraction(previous)
+        return abs(Fraction(self.price) - before) * 10_000 > before * limit_bps
 
     def to_rate(
         self,
@@ -161,6 +166,7 @@ async def fetch_usdt_toman(
             httpx.AsyncClient(
                 transport=transport,
                 auth=None,
+                trust_env=False,
                 follow_redirects=False,
                 timeout=_TIMEOUT_SECONDS,
                 headers={
@@ -224,6 +230,7 @@ class SwapObserver:
         self._lock = asyncio.Lock()
         self._attempt: datetime | None = None
         self._last_success: Observation | None = None
+        self._previous_success: Observation | None = None
         self._status: Status = "idle"
         self._backoff = 1
         self._lifetime = 0
@@ -236,6 +243,10 @@ class SwapObserver:
     @property
     def last_success(self) -> Observation | None:
         return self._last_success
+
+    @property
+    def previous_success(self) -> Observation | None:
+        return self._previous_success
 
     @property
     def retry_not_before(self) -> datetime | None:
@@ -299,6 +310,7 @@ class SwapObserver:
             else:
                 self._backoff = 1
                 self._lifetime = refresh_minutes
+                self._previous_success = self._last_success
                 self._last_success = observed
                 self._status = "ok"
                 return self.current(refresh_minutes)

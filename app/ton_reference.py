@@ -3,10 +3,12 @@
 import asyncio
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from fractions import Fraction
 
-from app import nobitex
-from app.nobitex import Book
 from app.omniston import Offer, Omniston, gross_output
+from app.swapwallet import Observation as DisplayPrice
+from app.swapwallet import SwapObserver
 from app.ton_pricing import Pricing
 from app.ton_replacement import Estimate, ManualPurchase, estimate
 from app.ton_sales import Stock
@@ -44,9 +46,13 @@ class Observation:
     """فقط برای بازبینی تاریخی. اشتراک پیشنهاد دیگر معتبر نیست."""
 
     offer: Offer
-    book_timestamp_ms: int
-    book_received_ms: int
+    display: DisplayPrice
     estimate: Estimate
+
+    @property
+    def financial_ready(self) -> bool:
+        # The public last trade carries no execution time, depth or firm price.
+        return False
 
 
 class Reference:
@@ -55,13 +61,14 @@ class Reference:
         omni: Omniston,
         limits: Limits = Limits(),
         *,
-        previous: tuple[int, int] | None = None,
+        previous: tuple[int, Decimal] | None = None,
+        observer: SwapObserver | None = None,
     ):
         self._omni = omni
         self._limits = limits
         self._previous = previous
         self._halted = False
-        self._pending: asyncio.Task[Book] | None = None
+        self._observer = observer or SwapObserver()
         self._gate = asyncio.Lock()
 
     @property
@@ -69,49 +76,53 @@ class Reference:
         return self._halted
 
     @property
-    def previous(self) -> tuple[int, int] | None:
+    def previous(self) -> tuple[int, Decimal] | None:
         return self._previous
 
-    def _start_book(self) -> asyncio.Task[Book]:
-        # Cancellation cannot stop a running HTTPS request in a thread. Keep
-        # ownership through completion to prevent overlapping requests.
-        if self._pending is not None and not self._pending.done():
-            raise ValueError("book_busy")
-        self._pending = asyncio.create_task(asyncio.to_thread(nobitex.fetch))
-        self._pending.add_done_callback(
-            lambda t: None if t.cancelled() else t.exception()
-        )
-        return self._pending
-
-    def _check_book(self, book: Book, offer: Offer | None = None) -> None:
+    def _check(
+        self, display: DisplayPrice, minutes: int, offer: Offer | None = None
+    ) -> None:
         limits = self._limits
         now = _now()
-        try:
-            book.check(
-                (now - _EPOCH) // _MS,
-                previous=self._previous,
-                max_age_ms=limits.max_age_ms,
-                spread_bps=limits.spread_bps,
-                jump_bps=limits.jump_bps,
-            )
-        except ValueError as error:
-            if str(error) == "jump":
+        if not display.price.is_finite() or display.price <= 0:
+            raise ValueError("invalid_reference")
+        if (
+            display is not self._observer.current(minutes)
+            or not display.response_date
+            <= display.received_at
+            <= now
+            < display.received_at + timedelta(minutes=minutes)
+        ):
+            raise ValueError("stale_reference")
+        received_ms = (display.received_at - _EPOCH) // _MS
+        if self._previous:
+            last_ms, last_price = self._previous
+            if received_ms < last_ms or (
+                received_ms == last_ms and last_price != display.price
+            ):
+                raise ValueError("stale_reference")
+            if display.jumped(last_price, limits.jump_bps):
                 self._halted = True
-            raise
-        self._previous = (book.timestamp_ms, book.asks[0][0])
+                raise ValueError("jump")
+        prior = self._observer.previous_success
+        if prior and display.jumped(prior.price, limits.jump_bps):
+            self._halted = True
+            raise ValueError("jump")
+        self._previous = (received_ms, display.price)
+        # Only reception skew. Never infer market time from HTTP Date.
         if offer and (
             not offer.as_of
             <= offer.received_at
             <= now
             < offer.as_of + limits.max_age_ms * _MS
-            or abs(offer.received_at - (_EPOCH + book.received_ms * _MS))
-            > limits.skew_ms * _MS
+            or abs(offer.received_at - display.received_at) > limits.skew_ms * _MS
         ):
             raise ValueError("market_time")
 
     async def _target(
         self,
         manual: ManualPurchase,
+        display: DisplayPrice,
         policy: Pricing,
         fee_nano: int,
         target: int | None,
@@ -130,19 +141,19 @@ class Reference:
                 return target, initial.gas_nano, initial.quote_id
         if type(budget) is not int or not 0 < budget < 2**63:
             raise ValueError("budget")
-        book = await asyncio.shield(self._start_book())
-        self._check_book(book)
         available = (budget - policy.markup_toman) * 10_000 // (
             10_000 + policy.markup_bps
         ) - manual.cash_fees
-        upper = min(manual.gross_micro, available * 1_000_000 // book.asks[0][0])
+        upper = min(
+            manual.gross_micro, available * 1_000_000 // Fraction(display.price)
+        )
         gross = upper // manual.step_micro * manual.step_micro
         units = gross - manual.trade_fee_micro - manual.withdrawal_micro
         if units < max(1, manual.min_withdrawal_micro):
             raise ValueError("budget")
         async with self._omni.quote(input_micro=units) as live:
             q = live.current()
-            self._check_book(book, q)
+            self._check(display, policy.refresh_minutes, q)
             lower = min(
                 q.minimum_nano,
                 q.output_nano * (1_000_000 - self._omni.slippage_pips) // 1_000_000,
@@ -167,9 +178,7 @@ class Reference:
     ) -> Observation:
         if self._halted:
             raise ValueError("jump_review")
-        if self._gate.locked() or (
-            self._pending is not None and not self._pending.done()
-        ):
+        if self._gate.locked():
             raise ValueError("busy")
         if manual is None:
             raise ValueError("missing_supply")
@@ -187,21 +196,21 @@ class Reference:
         ):
             raise ValueError("unknown_cost")
         async with self._gate, asyncio.timeout(self._limits.timeout_ms / 1000):
+            display = await self._observer.refresh_if_due(policy.refresh_minutes)
+            self._check(display, policy.refresh_minutes)
             target, gas, first_id = await self._target(
-                manual, policy, fee_nano, target_nano, budget
+                manual, display, policy, fee_nano, target_nano, budget
             )
             gross = gross_output(target, fee_nano, gas, self._omni.slippage_pips)
-            pending = self._start_book()
             async with self._omni.quote(output_nano=gross) as live:
                 q = live.current()
                 if q.quote_id == first_id:
                     raise ValueError("reused_quote")
-                book = await asyncio.shield(pending)
                 live.check(q)
-                self._check_book(book, q)
+                self._check(display, policy.refresh_minutes, q)
                 result = estimate(
                     q,
-                    book,
+                    display,
                     manual,
                     policy,
                     target_nano=target,
@@ -214,5 +223,5 @@ class Reference:
                 )
                 await asyncio.sleep(0)
                 live.check(q)
-                self._check_book(book, q)
-                return Observation(q, book.timestamp_ms, book.received_ms, result)
+                self._check(display, policy.refresh_minutes, q)
+                return Observation(q, display, result)

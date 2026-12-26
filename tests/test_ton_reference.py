@@ -3,29 +3,26 @@
 import asyncio
 import json
 from dataclasses import replace
+from datetime import timedelta
 from decimal import Decimal, localcontext
 from fractions import Fraction
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock
 
 import pytest
 from test_omniston import _COVER, _SAMPLE, _TIME, Stream, _wire
 
-from app import nobitex, ton_reference
-from app.nobitex import Book
+from app import swapwallet, ton_reference
 from app.omniston import USDT_JETTON, Omniston
+from app.swapwallet import Observation as DisplayPrice
+from app.swapwallet import SwapObserver
 from app.ton_pricing import NANO, Pricing
 from app.ton_reference import Limits, Reference
 from app.ton_replacement import ManualPurchase, estimate, gross_micro
 from app.ton_sales import Stock
 
 _TIME_MS = int(_TIME.timestamp()) * 1000
-_BOOK = Book(
-    _TIME_MS - 200,
-    _TIME_MS + 200,
-    ((290789, Decimal("74.64")),),
-    ((290700, Decimal(10)),),
-)
+_DISPLAY = DisplayPrice(Decimal(290789), _TIME + timedelta(milliseconds=200), _TIME)
 _POLICY = Pricing(
     min_nano=NANO,
     max_nano=200 * NANO,
@@ -60,14 +57,17 @@ _ARGS: dict[str, Any] = {
 class Market:
     def __init__(self, patch: pytest.MonkeyPatch):
         self.ws = Stream(patch)
-        self.fetch = MagicMock(return_value=_BOOK)
-        patch.setattr(nobitex, "fetch", self.fetch)
+        self.fetch = AsyncMock(return_value=_DISPLAY)
+        patch.setattr(swapwallet, "fetch_usdt_toman", self.fetch)
+        self.observer = SwapObserver(
+            clock=lambda: self.ws.now - timedelta(milliseconds=100)
+        )
         patch.setattr(ton_reference, "_now", lambda: self.ws.now)
         self.ws.ws.send.side_effect = self.send
         self.requests: list[dict[str, Any]] = []
         self.final = _wire()
         self.final["quote_id"] = "independent"
-        self.ref = Reference(Omniston())
+        self.ref = Reference(Omniston(), observer=self.observer)
 
     async def send(self, raw: str) -> None:
         message = json.loads(raw)
@@ -108,7 +108,8 @@ def test_independent_final_volume_and_reference(
     else:
         assert first["output_units"] == str(100 * NANO)
     assert second["output_units"] == str(101 * NANO)
-    assert market.fetch.call_count == (2 if by_budget else 1)
+    assert market.fetch.call_count == 1
+    assert not observation.financial_ready and observation.display == _DISPLAY
     assert observation.offer.input_micro == _COVER[1]
     value = observation.estimate
     assert value.target_nano == 100 * NANO
@@ -118,10 +119,10 @@ def test_independent_final_volume_and_reference(
     assert value.actual_toman == value.replacement_toman == 21_759_950
     assert (value.goods_toman, value.fee_toman) == (21_708_935, 51_016)
     assert value.total_toman == 22_794_381 and value.profit_floor_toman == 1_034_430
-    assert market.ref.previous == (_TIME_MS - 200, 290789)
+    assert market.ref.previous == (_TIME_MS + 200, Decimal(290789))
 
 
-def test_cash_fee_withdrawal_weighted_depth_and_negative_delta(market: Market) -> None:
+def test_cash_fee_withdrawal_last_trade_and_negative_delta(market: Market) -> None:
     offer = asyncio.run(
         market.ref.observe(_MANUAL, _POLICY, target_nano=100 * NANO, **_ARGS)
     ).offer
@@ -133,18 +134,17 @@ def test_cash_fee_withdrawal_weighted_depth_and_negative_delta(market: Market) -
         withdrawal_micro=186_600,
         withdrawal_toman=0,
     )
-    book = replace(_BOOK, asks=((290789, Decimal("74.63")), (290800, Decimal("0.01"))))
-    value = estimate(offer, book, manual, _POLICY, target_nano=100 * NANO, **_ARGS)
+    value = estimate(offer, _DISPLAY, manual, _POLICY, target_nano=100 * NANO, **_ARGS)
     assert value.delta_per_usdt < 0
-    assert value.reference_toman == Decimal("21704491.07")
-    assert value.actual_toman == 21_610_090 and value.replacement_toman == 21_714_582
-    assert value.delta_per_usdt == Fraction(Decimal("-104491.07")) / Fraction(
+    assert value.reference_toman == Decimal("21704490.96")
+    assert value.actual_toman == 21_610_090 and value.replacement_toman == 21_714_581
+    assert value.delta_per_usdt == Fraction(Decimal("-104490.96")) / Fraction(
         Decimal("74.64")
     )
     high = replace(_STOCK, cost=48_000_000)
     fixed = _POLICY.model_copy(update={"markup_bps": 0, "markup_toman": 100_000})
     data = {**_ARGS, "stock": high}
-    value = estimate(offer, book, manual, fixed, target_nano=100 * NANO, **data)
+    value = estimate(offer, _DISPLAY, manual, fixed, target_nano=100 * NANO, **data)
     assert (value.goods_toman, value.total_toman, value.fee_toman) == (
         24_000_000,
         24_100_000,
@@ -232,22 +232,26 @@ def test_unsafe_cost_rejected(
         "jump",
         "stale",
         "market_time",
-        "insufficient_depth",
+        "invalid_reference",
         "insufficient_output",
         "reused_quote",
     ],
 )
 def test_unusable_final_market_blocks_report(market: Market, reason: str) -> None:
     if reason == "jump":
-        market.ref = Reference(Omniston(), previous=(_TIME_MS - 300, 280000))
-    elif reason == "stale":
-        market.fetch.return_value = replace(_BOOK, timestamp_ms=_TIME_MS - 4700)
-    elif reason == "market_time":
-        market.ref = Reference(Omniston(), Limits(skew_ms=99))
-    elif reason == "insufficient_depth":
-        market.fetch.return_value = replace(
-            _BOOK, asks=((290789, Decimal("74.639999")),)
+        market.ref = Reference(
+            Omniston(),
+            observer=market.observer,
+            previous=(_TIME_MS - 300, Decimal(280000)),
         )
+    elif reason == "stale":
+        market.fetch.return_value = replace(
+            _DISPLAY, response_date=_TIME + timedelta(seconds=1)
+        )
+    elif reason == "market_time":
+        market.ref = Reference(Omniston(), Limits(skew_ms=99), observer=market.observer)
+    elif reason == "invalid_reference":
+        market.fetch.return_value = replace(_DISPLAY, price=Decimal(0))
     elif reason == "insufficient_output":
         market.final["gas_budget"] = "260000836"
     elif reason == "reused_quote":
@@ -262,48 +266,47 @@ def test_unusable_final_market_blocks_report(market: Market, reason: str) -> Non
             asyncio.run(
                 market.ref.observe(_MANUAL, _POLICY, target_nano=100 * NANO, **_ARGS)
             )
-        assert len(market.requests) == 2
+        assert not market.requests
 
 
-def test_previous_offer_cannot_survive_during_book_request(
-    market: Market, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    async def delayed(fn: object) -> Book:
-        market.ws.queue.put_nowait(ConnectionResetError())
-        await asyncio.sleep(0)
-        return _BOOK
+def test_display_expiring_after_first_stream_stops_calculation(market: Market) -> None:
+    async def change(raw: str) -> None:
+        await market.send(raw)
+        if len(market.requests) == 2:
+            market.ws.now += timedelta(minutes=5)
 
-    monkeypatch.setattr(asyncio, "to_thread", delayed)
-    with pytest.raises(ValueError, match="disconnected"):
+    market.ws.ws.send.side_effect = change
+    with pytest.raises(ValueError):
         asyncio.run(
             market.ref.observe(_MANUAL, _POLICY, target_nano=100 * NANO, **_ARGS)
         )
+    assert market.fetch.call_count == 1
 
 
-def test_interrupted_book_request_retains_exclusive_slot(
-    market: Market, monkeypatch: pytest.MonkeyPatch
+def test_interrupted_display_request_releases_lock_without_reusing_rate(
+    market: Market,
 ) -> None:
     async def scenario() -> None:
         ready = asyncio.Event()
-        release = asyncio.Event()
 
-        async def blocked(fn: object) -> Book:
+        async def blocked(**kwargs: object) -> DisplayPrice:
             ready.set()
-            await release.wait()
-            return _BOOK
+            await asyncio.Event().wait()
+            return _DISPLAY
 
-        monkeypatch.setattr(asyncio, "to_thread", blocked)
+        market.fetch.side_effect = blocked
         task = asyncio.create_task(
             market.ref.observe(_MANUAL, _POLICY, target_nano=100 * NANO, **_ARGS)
         )
         await ready.wait()
+        with pytest.raises(ValueError, match="busy"):
+            await market.ref.observe(_MANUAL, _POLICY, target_nano=100 * NANO, **_ARGS)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
-        with pytest.raises(ValueError, match="busy"):
-            await market.ref.observe(_MANUAL, _POLICY, target_nano=100 * NANO, **_ARGS)
-        release.set()
-        await asyncio.sleep(0)
+        with pytest.raises(swapwallet.SwapUnavailable):
+            market.observer.current()
+        assert not market.requests
 
     asyncio.run(scenario())
 

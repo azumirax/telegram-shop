@@ -3,6 +3,7 @@
 import re
 from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal
 
 from fastapi import APIRouter, Request
 from pydantic import Field
@@ -14,6 +15,7 @@ from app.omniston import Omniston
 from app.panel import Current, _shop
 from app.rules import RuleModel, owner_only
 from app.shop import ConflictError, Shop, _clean
+from app.swapwallet import SwapObserver
 from app.ton_reference import Limits, Reference
 
 router = APIRouter(prefix="/api/ton")
@@ -87,17 +89,22 @@ async def _read(
     ]
 
 
+async def active_risk(shop: Shop, actor: int) -> Risk:
+    async with shop.engine.begin() as db:
+        rows = await _read(db, shop, actor)
+    return rows[0].value if rows else _DEFAULT
+
+
 async def reference_for(
     shop: Shop,
     actor: int,
     *,
     sandbox: bool = False,
-    previous: tuple[int, int] | None = None,
+    previous: tuple[int, Decimal] | None = None,
+    observer: SwapObserver | None = None,
 ) -> Reference:
     """فقط ساخت خواننده از آخرین نسخه. تماس با بازار بیرون از تراکنش و با درخواست جداست."""
-    async with shop.engine.begin() as db:
-        rows = await _read(db, shop, actor)
-    risk = rows[0].value if rows else _DEFAULT
+    risk = await active_risk(shop, actor)
     return Reference(
         Omniston(
             sandbox=sandbox,
@@ -113,6 +120,7 @@ async def reference_for(
             jump_bps=risk.jump_bps,
         ),
         previous=previous,
+        observer=observer,
     )
 
 

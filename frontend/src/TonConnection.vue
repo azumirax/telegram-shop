@@ -8,6 +8,7 @@ const props = defineProps<{ csrf: string }>()
 const emit = defineEmits<{ unauthorized: [] }>()
 const pending = defineModel<boolean>('pending', { required: true })
 const messages = {
+  jump: 'قیمت نسبت به دفعه قبل خیلی عوض شده. قبل از هر تصمیمی بررسیش کنین.',
   idle: 'هنوز بررسی نکردیم. «بررسی اتصال» رو بزنین.',
   ok: 'قیمت مرجع رو گرفتیم. زمان آخرین معامله مشخص نیست.',
   expired: 'مهلت نمایش نرخ تموم شده. اتصال رو بررسی کنین.',
@@ -44,22 +45,22 @@ onMounted(() => check())
 
 <template>
   <section class="panel">
-    <div class="split flex-wrap"><h2>کیف پول اختصاصی V5R1</h2><span class="pill neutral">وصل نیست</span></div>
-    <p class="mt-3">اینجا خرید و واریز رو با شبیه‌ساز امتحان کنین. پول واقعی جابه‌جا نمی‌شه.</p>
+    <div class="split flex-wrap"><h2>کیف پول اختصاصی V5R1</h2><span class="pill neutral">ارسال خودکار خاموشه</span></div>
+    <p class="mt-3">خریدها آزمایشی‌ان. کلید کیف توی ربات نیست. پول نفرستین.</p>
     <p class="warning mt-3">کلید خصوصی یا عبارت بازیابی رو توی پنل یا ربات وارد نکنین.</p>
   </section>
   <section class="panel mt-4">
     <h2>قیمت مرجع تتر از سواپ‌ولت</h2>
-    <p>این بررسی فقط قیمت تومانی تتر رو می‌خونه. کلید نمی‌خواد و قیمت خرید رو عوض نمی‌کنه.</p>
+    <p>قیمت تتر رو خودکار می‌گیریم. فاصله دریافت رو توی تنظیمات قیمت عوض کنین. قیمت TON رو از اینجا نمی‌گیریم.</p>
     <p v-if="pending" role="status" class="mt-3">داریم بررسی می‌کنیم…</p>
     <div v-else-if="status" class="mt-4">
       <p role="status" :class="status.available ? 'success' : 'warning'">{{ messages[status.status] }}</p>
       <div v-if="status.received_at" class="detail flex-wrap"><span>آخرین دریافت موفق به وقت تهران</span><b>{{ stamp(status.received_at) }}</b></div>
-      <div v-if="status.price" class="detail flex-wrap"><span>آخرین قیمت مرجع هر تتر</span><b><bdi dir="ltr">{{ status.price }}</bdi> تومان</b></div>
+      <div v-if="status.price" class="detail flex-wrap"><span>{{ status.available ? 'آخرین قیمت مرجع هر تتر' : 'قیمت قبلی، فقط برای بررسی' }}</span><b><bdi dir="ltr">{{ status.price }}</bdi> تومان</b></div>
       <div v-if="status.retry_not_before" class="detail flex-wrap"><span>تلاش بعدی از</span><b>{{ stamp(status.retry_not_before) }}</b></div>
     </div>
     <p v-else-if="error" class="warning mt-4" role="alert">{{ error }}</p>
-    <p class="hint mt-3">تا وقتی زمان معامله مشخص نشه، از این قیمت برای خرید استفاده نمی‌کنیم.</p>
+    <p class="hint mt-3">زمان معامله و مقدار قابل خرید معلوم نیست. این قیمت فقط برای نمایشه.</p>
     <button class="btn mt-4" :disabled="pending" @click="check(true)">بررسی اتصال</button>
   </section>
 </template>

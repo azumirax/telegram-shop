@@ -1,4 +1,4 @@
-"""چرخه دو منبع. اجرای سرویس به انتخاب کیف و مدرک تازگی بازار وابسته است."""
+"""مشاهده عمومی تتر از چرخه مالی نیازمند زمان معامله جداست."""
 
 import asyncio
 import logging
@@ -72,3 +72,34 @@ class MarketCycle:
             else:
                 outage = False
             await asyncio.sleep(poll_seconds)
+
+
+async def display_tick(
+    engine: AsyncEngine, observer: SwapObserver
+) -> Observation | None:
+    async with engine.begin() as db:
+        policy = (await load_settings(db)).value.pricing
+    if policy:
+        return await observer.refresh_if_due(policy.refresh_minutes)
+    return None
+
+
+async def run_display(engine: AsyncEngine, observer: SwapObserver) -> None:
+    """همان مشاهده‌گر پنل، بدون ایجاد نرخ مالی، اشتراک تبدیل یا زمان‌بند مستقل."""
+    outage = False
+    while True:
+        try:
+            prior = observer.last_success
+            observed = await display_tick(engine, observer)
+            if observed and (outage or prior is None):
+                logging.getLogger("uvicorn.error").info(
+                    "swap_display_received at=%s financial_ready=false",
+                    observed.received_at.isoformat(),
+                )
+        except (SQLAlchemyError, ValueError):
+            if not outage:
+                logger.warning("swap_display_unavailable")
+            outage = True
+        else:
+            outage = False
+        await asyncio.sleep(5)

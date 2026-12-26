@@ -110,3 +110,70 @@ def test_observation_and_wallet_cycle(verified: bool) -> None:
             cycle.book.current(policy)
 
     asyncio.run(exercise())
+
+
+def test_shared_display_cycle_and_jump_stop(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import AsyncMock, MagicMock
+
+    from app import ton_market
+    from app.swapwallet import SwapUnavailable
+    from app.ton_api import _status
+
+    async def run() -> None:
+        now = datetime(2026, 1, 1, tzinfo=UTC)
+        price = "200000"
+        calls = []
+
+        def transport(req: httpx.Request) -> httpx.Response:
+            calls.append(req)
+            assert req.url.host == "swapwallet.app" and not req.headers.get(
+                "authorization"
+            )
+            return httpx.Response(
+                200,
+                headers={
+                    "date": format_datetime(now, usegmt=True),
+                    "cache-control": "no-store",
+                },
+                json={"status": "OK", "result": {"USDT/IRT": price, "TON/USDT": "1"}},
+            )
+
+        source = SwapObserver(
+            transport=httpx.MockTransport(transport), clock=lambda: now
+        )
+        engine = MagicMock()
+        policy = AsyncMock()
+        policy.return_value.value = TonSettings()
+        monkeypatch.setattr(ton_market, "load_settings", policy)
+        assert await ton_market.display_tick(engine, source) is None and not calls
+        policy.return_value.value = CONFIG
+        tick, manual = await asyncio.gather(
+            ton_market.display_tick(engine, source), source.refresh_if_due()
+        )
+        assert tick is manual and len(calls) == 1
+        with pytest.raises(SwapUnavailable):
+            manual.to_rate()
+        now += timedelta(minutes=2)
+        assert await ton_market.display_tick(engine, source) is tick
+        assert CONFIG.pricing
+        policy.return_value.value = CONFIG.model_copy(
+            update={"pricing": CONFIG.pricing.model_copy(update={"refresh_minutes": 2})}
+        )
+        price = "204000.0001"
+        assert (
+            await ton_market.display_tick(engine, source) is not tick
+            and len(calls) == 2
+        )
+        checked = _status(source, 2, 200)
+        assert checked["status"] == "jump" and checked["pair"] == "USDT/IRT"
+        assert not checked["available"] and not checked["financial_ready"]
+        now += timedelta(minutes=2)
+        assert _status(source, 5, 200)["status"] == "expired"
+        price = "0"
+        with pytest.raises(SwapUnavailable):
+            await ton_market.display_tick(engine, source)
+        failed = _status(source, 2, 200)
+        assert not failed["available"] and failed["price"] == "204000.0001"
+        assert not failed["financial_ready"] and failed["status"] == "unavailable"
+
+    asyncio.run(run())

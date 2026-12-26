@@ -14,6 +14,7 @@ from app.rules import owner_only
 from app.shop import Shop
 from app.swapwallet import SwapObserver, SwapUnavailable
 from app.ton_reports import summary
+from app.ton_risk import active_risk
 from app.ton_runtime import SALE_WALLET
 from app.ton_settings import (
     TonSettings,
@@ -169,7 +170,9 @@ async def _minutes(shop: Shop, actor: int) -> int:
     return pricing.refresh_minutes if pricing else 5
 
 
-def _status(observer: SwapObserver, minutes: int) -> dict[str, object]:
+def _status(
+    observer: SwapObserver, minutes: int, jump_bps: int | None
+) -> dict[str, object]:
     try:
         observer.current(minutes)
     except SwapUnavailable:
@@ -177,9 +180,16 @@ def _status(observer: SwapObserver, minutes: int) -> dict[str, object]:
     else:
         available = True
     last = observer.last_success
+    prior = observer.previous_success
+    jumped = bool(
+        available and last and prior and jump_bps and last.jumped(prior.price, jump_bps)
+    )
     return {
-        "status": observer.status,
-        "available": available,
+        "status": "jump" if jumped else observer.status,
+        "available": available and not jumped,
+        "source": "swap_wallet",
+        "pair": "USDT/IRT",
+        "financial_ready": False,
         "price": format(last.price, "f") if last else None,
         "received_at": last.received_at if last else None,
         "retry_not_before": observer.retry_not_before,
@@ -188,9 +198,14 @@ def _status(observer: SwapObserver, minutes: int) -> dict[str, object]:
 
 @router.get("/status")
 async def status(request: Request, user: Current) -> dict[str, object]:
-    return _status(
-        request.app.state.ton_observer, await _minutes(_shop(request), user.actor_id)
+    shop = _shop(request)
+    minutes = await _minutes(shop, user.actor_id)
+    limit = (
+        (await active_risk(shop, user.actor_id)).jump_bps
+        if shop.trial_owner_id
+        else None
     )
+    return _status(request.app.state.ton_observer, minutes, limit)
 
 
 @router.post("/status")
@@ -204,4 +219,4 @@ async def check(request: Request, user: Current, body: Body) -> dict[str, object
     except SwapUnavailable:
         # The observer records the failure separately from the last successful reading.
         pass
-    return _status(observer, await _minutes(shop, user.actor_id))
+    return await status(request, user)

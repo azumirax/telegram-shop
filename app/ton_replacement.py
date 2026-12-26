@@ -5,8 +5,8 @@ from decimal import Decimal, localcontext
 from fractions import Fraction
 from math import ceil
 
-from app.nobitex import Book
 from app.omniston import USDT_JETTON, Offer
+from app.swapwallet import Observation as DisplayPrice
 from app.ton_pricing import Pricing, check_cost
 from app.ton_sales import Stock
 
@@ -98,7 +98,7 @@ class Estimate:
 
 def estimate(
     offer: Offer,
-    book: Book,
+    display: DisplayPrice,
     manual: ManualPurchase,
     policy: Pricing,
     *,
@@ -110,7 +110,7 @@ def estimate(
     budget: int | None = None,
     locked_toman: int | None = None,
 ) -> Estimate:
-    """مقایسه حسابی داده‌های اعتبارسنجی شده. بررسی جریان و زمان در ton_reference است."""
+    """محاسبه آزمایشی. آخرین معامله، عمق و هزینه قابل اجرای بازار را ثابت نمی‌کند."""
     if not policy.min_nano <= _amount(target_nano, 1) <= policy.max_nano:
         raise ValueError("quantity")
     offer.require_coverage(target_nano, _amount(fee_nano))
@@ -123,11 +123,11 @@ def estimate(
     if stock.available(_amount(reserve_nano)) < needed:
         raise ValueError("stock")
     manual.require_volume(offer.input_micro)
+    if not display.price.is_finite() or display.price <= 0:
+        raise ValueError("invalid_reference")
     with localcontext() as context:
         context.prec = 64
-        reference = book.cost(Decimal(manual.gross_micro) / _MICRO)
-    if not reference.is_finite() or reference <= 0:
-        raise ValueError("market_depth")
+        reference = display.price * manual.gross_micro / _MICRO
     baseline = Fraction(reference)
     delta = (manual.principal_toman - baseline) * _MICRO / manual.gross_micro
     # The actual purchase already includes its premium over the reference.

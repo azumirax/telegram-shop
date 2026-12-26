@@ -5,10 +5,10 @@ export const validReference = (value: string) => /^[A-Za-z0-9_-]{3,64}$/.test(va
 // The API uses integer milliseconds, basis points and parts per million.
 // Limits here are safety ceilings. The active values come from the owner’s saved version.
 export const limits = {
-  max_age_ms: { name: 'عمر دفتر سفارش تتر', scale: 3, cap: 5000, unit: 'ثانیه' },
+  max_age_ms: { name: 'عمر پیشنهاد خرید TON', scale: 3, cap: 5000, unit: 'ثانیه' },
   skew_ms: { name: 'اختلاف زمان دریافت', scale: 3, cap: 1000, unit: 'ثانیه' },
   timeout_ms: { name: 'مهلت پاسخ هر درخواست', scale: 3, cap: 3000, unit: 'ثانیه' },
-  spread_bps: { name: 'فاصله خرید و فروش تتر', scale: 2, cap: 50, unit: '٪' },
+  spread_bps: { name: 'فاصله خرید و فروش تتر (غیرفعال)', scale: 2, cap: 50, unit: '٪' },
   jump_bps: { name: 'جهش قیمت', scale: 2, cap: 200, unit: '٪' },
   slippage_pips: { name: 'لغزش تبدیل به TON', scale: 4, cap: 5000, unit: '٪' },
 }

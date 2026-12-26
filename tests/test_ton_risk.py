@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -11,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from starlette.datastructures import State
 from test_ton_api import MANAGER, NOW, OWNER, browser
 
-from app import nobitex, omniston
+from app import omniston, swapwallet
 from app.access import AccessPolicy, Permission
 from app.main import app
 from app.shop import Shop
@@ -61,7 +62,7 @@ class Data:
         self.requests = MagicMock(side_effect=AssertionError("unexpected network"))
         patch.setattr(app, "state", State({"shop": self.shop}))
         patch.setattr(omniston, "_Direct", self.requests)
-        patch.setattr(nobitex, "fetch", self.requests)
+        patch.setattr(swapwallet, "fetch_usdt_toman", self.requests)
 
     async def execute(
         self, query: object, values: dict[str, Any] | None = None
@@ -121,7 +122,7 @@ def test_risk_defaults_and_owner_cas_history(data: Data) -> None:
 def test_reference_uses_approved_snapshot_without_contacting_market(data: Data) -> None:
     assert browser().post(_PATH, json=_BODY).status_code == 200
     result = asyncio.run(
-        reference_for(data.shop, OWNER, sandbox=True, previous=(1, 200000))
+        reference_for(data.shop, OWNER, sandbox=True, previous=(1, Decimal(200000)))
     )
     assert result._omni == omniston.Omniston(
         sandbox=True, timeout_ms=2400, max_age_ms=4500, slippage_pips=4500
@@ -129,7 +130,7 @@ def test_reference_uses_approved_snapshot_without_contacting_market(data: Data) 
     assert result._limits == Limits(
         timeout_ms=2400, max_age_ms=4500, skew_ms=750, spread_bps=48, jump_bps=180
     )
-    assert result.previous == (1, 200000)
+    assert result.previous == (1, Decimal(200000))
     data.requests.assert_not_called()
     with pytest.raises(PermissionError):
         asyncio.run(reference_for(data.shop, MANAGER))

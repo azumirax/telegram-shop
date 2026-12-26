@@ -22,11 +22,12 @@ const example = ref<'عادی' | 'نرخ کهنه' | 'جهش قیمت'>('عاد�
 const examples = ['عادی', 'نرخ کهنه', 'جهش قیمت'] as const
 const sample = computed(() => ({
   max_age_ms: example.value === 'نرخ کهنه' ? 6300 : 2100,
-  skew_ms: 400, timeout_ms: 1200, spread_bps: 10,
+  skew_ms: 400, timeout_ms: 1200, spread_bps: null,
   jump_bps: example.value === 'جهش قیمت' ? 340 : 60, slippage_pips: 3000,
 }))
 const bad = computed(() => keys.find(key => riskValue(key, form[key]) === null))
 const exceeded = computed(() => keys.filter(key => {
+  if (key === 'spread_bps') return false
   const limit = Number(riskValue(key, form[key]))
   return key === 'max_age_ms' ? sample.value[key] >= limit : sample.value[key] > limit
 }))
@@ -61,14 +62,14 @@ function check() {
           <div class="grid sm:grid-cols-2 gap-4">
             <div v-for="(item, key) in limits" :key="key">
               <label>{{ item.name }} ({{ item.unit }})
-                <input v-model="form[key]" dir="ltr" class="field" maxlength="10" inputmode="decimal"
+                <input :disabled="key === 'spread_bps'" v-model="form[key]" dir="ltr" class="field" maxlength="10" inputmode="decimal"
                   :aria-invalid="riskValue(key, form[key]) === null" :aria-describedby="key">
               </label>
               <p :id="key" class="hint mt-1">بیشتر از صفر تا <bdi>{{ riskDisplay(key, item.cap) }}</bdi> {{ item.unit }}، تا {{ item.scale.toLocaleString('fa-IR') }} رقم اعشار</p>
             </div>
           </div>
           <div class="bg-pale p-3 rounded-xl my-4 text-sm">
-            <p>سن دفتر باید از حدی که گذاشتین کمتر باشه. اختلاف زمان رو بین دریافت قیمت تتر و پیشنهاد TON می‌سنجیم.</p>
+            <p>سواپ‌ولت قیمت خرید و فروش جدا نمی‌ده. این حد فعلا غیرفعاله. اختلاف زمان رو بین دریافت قیمت تتر و پیشنهاد TON می‌سنجیم.</p>
             <p>جهش رو با آخرین نرخ معتبر می‌سنجیم. لغزش نشون می‌ده حداقل دریافتی چقدر از پیشنهاد کمتره.</p>
             <p>فاصله دریافت دوره‌ای نرخ و مهلت تایید خرید عوض نمی‌شن.</p>
           </div>
@@ -91,7 +92,7 @@ function check() {
             :aria-pressed="example === label" @click="example = label">{{ label }}</button>
         </div>
         <div v-for="(item, key) in limits" :key="key" class="detail flex-wrap">
-          <span>{{ item.name }}</span><b :class="{ invalid: !bad && exceeded.includes(key) }">
+          <span>{{ item.name }}</span><b v-if="key === 'spread_bps'">داده نداریم</b><b v-else :class="{ invalid: !bad && exceeded.includes(key) }">
             <bdi>{{ riskDisplay(key, sample[key]) }}</bdi> {{ item.unit }}</b>
         </div>
         <p class="my-2" aria-live="polite" :class="bad || exceeded.length ? 'warning' : 'success'">

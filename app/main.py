@@ -28,6 +28,7 @@ from app.provider_api import router as provider_router
 from app.shop import ConflictError
 from app.swapwallet import SwapObserver
 from app.ton_api import router as ton_router
+from app.ton_market import run_display
 from app.ton_operations import router as operations_router
 from app.ton_risk import router as risk_router
 from app.wallet import DuplicateTransfer, LimitExceeded
@@ -82,11 +83,18 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                         else 0,
                         production_allowed=settings.production_allowed,
                     )
+                    display = None
+                    if app.state.shop and app.state.shop.trial_owner_id:
+                        display = tasks.create_task(
+                            run_display(engine, app.state.ton_observer)
+                        )
                     worker = tasks.create_task(gateway.run())
                     try:
                         yield
                     finally:
                         worker.cancel()
+                        if display:
+                            display.cancel()
     finally:
         await engine.dispose()
 
