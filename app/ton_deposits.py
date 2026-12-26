@@ -18,7 +18,7 @@ from app.customers import CustomerAction, locked_profile
 from app.rules import RuleModel, load_policy, owner_only
 from app.shop import ConflictError, Shop
 from app.ton_address import account_id
-from app.ton_pricing import NANO, Instant, Nonnegative, Positive, Rates
+from app.ton_pricing import NANO, Instant, Nonnegative, Positive, RateBook, Rates
 from app.ton_settings import TonSettings, load_settings
 from app.wallet import State, post_trade, statement
 
@@ -132,7 +132,12 @@ def _credit(nano: int, rates: Rates, settings: TonSettings, now: datetime) -> in
 
 
 async def invoice(
-    action: CustomerAction, key: UUID, wallet: TestWallet, *, nano: int, rates: Rates
+    action: CustomerAction,
+    key: UUID,
+    wallet: TestWallet,
+    *,
+    nano: int,
+    market: RateBook,
 ) -> Invoice:
     prior = await get_invoice(action, key)
     account = _account(wallet.address)
@@ -146,12 +151,16 @@ async def invoice(
         return prior
     current = await load_settings(action.db)
     duration = current.value.deposit_seconds
-    if duration is None:
+    if (
+        duration is None
+        or not current.value.deposit_enabled
+        or current.value.pricing is None
+    ):
         raise PermissionError
     now: datetime = (
         await action.db.execute(text("SELECT clock_timestamp()"))
     ).scalar_one()
-    rates = Rates.model_validate(rates)
+    rates = market.current(current.value.pricing)
     amount = _credit(nano, rates, current.value, now)
     record = Invoice(
         key,

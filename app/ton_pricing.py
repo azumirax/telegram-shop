@@ -251,16 +251,21 @@ class RateBook:
         self._clock = clock
         self._timeout = timeout_seconds
         self._attempt: datetime | None = None
+        self._interval: int | None = None
         self._latest: Rates | None = None
         self._available = False
+
+    def invalidate(self) -> None:
+        self._available = False
+        self._attempt = None
 
     def due(self, policy: Pricing) -> bool:
         if self._attempt is None:
             return True
         elapsed = _utc(self._clock()) - self._attempt
-        return elapsed < timedelta(0) or elapsed >= timedelta(
-            minutes=policy.refresh_minutes
-        )
+        # A longer interval never revives a previously expired observation.
+        minutes = min(policy.refresh_minutes, self._interval or policy.refresh_minutes)
+        return elapsed < timedelta(0) or elapsed >= timedelta(minutes=minutes)
 
     def current(self, policy: Pricing) -> Rates:
         if not self._available or self._latest is None or self.due(policy):
@@ -277,6 +282,7 @@ class RateBook:
         if self._attempt is not None and started < self._attempt:
             raise ValueError("Clock moved backwards")
         self._attempt = started
+        self._interval = policy.refresh_minutes
         try:
             async with asyncio.timeout(self._timeout), asyncio.TaskGroup() as group:
                 wallet_task = group.create_task(self._wallet())

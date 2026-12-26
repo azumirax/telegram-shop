@@ -29,7 +29,7 @@ from app.ton_deposits import (
     replay,
     review_queue,
 )
-from app.ton_pricing import NANO, Pricing, Rate, Rates
+from app.ton_pricing import NANO, Pricing, Rate, RateBook, Rates
 from app.ton_settings import TonSettings, change_settings, settings_for
 from app.wallet import State, statement
 
@@ -90,6 +90,16 @@ async def exercise(engine: AsyncEngine) -> None:
         rates = _rates(
             (await db.execute(text("SELECT clock_timestamp()"))).scalar_one()
         )
+    tick = rates.wallet.received_at
+
+    async def offer() -> tuple[Rate, int]:
+        return rates.wallet, rates.max_nano
+
+    async def reference() -> Rate:
+        return rates.swap
+
+    market = RateBook(offer, reference, lambda: tick, timeout_seconds=3)
+    await market.refresh_if_due(_PRICE)
     current = await change_settings(
         shop, _UID, old.revision, config, "آزمون واریز", confirmed=True
     )
@@ -98,7 +108,7 @@ async def exercise(engine: AsyncEngine) -> None:
 
         async def create() -> Invoice:
             async with api.action(_UID) as action:
-                return await invoice(action, key, wallet, nano=_NANO, rates=rates)
+                return await invoice(action, key, wallet, nano=_NANO, market=market)
 
         first, again = await asyncio.gather(create(), create())
         assert first == again and first.amount == 708_000
@@ -115,9 +125,27 @@ async def exercise(engine: AsyncEngine) -> None:
         async with api.action(_UID) as action:
             assert action.profile.verified_at is None
             before = await statement(action)
-            late = await invoice(action, uuid4(), wallet, nano=_NANO, rates=rates)
-            delayed = await invoice(action, uuid4(), wallet, nano=_NANO, rates=rates)
+            late = await invoice(action, uuid4(), wallet, nano=_NANO, market=market)
+            delayed = await invoice(action, uuid4(), wallet, nano=_NANO, market=market)
         assert len({first.memo, late.memo, delayed.memo}) == 3
+        # An invalid refresh disables new invoices, never old obligations.
+        tick += timedelta(minutes=5)
+        try:
+            await market.refresh_if_due(_PRICE)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Old rate accepted")
+        async with api.action(_UID) as action:
+            try:
+                await invoice(action, uuid4(), wallet, nano=_NANO, market=market)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("Stale invoice")
+            assert (
+                await invoice(action, key, wallet, nano=_NANO, market=market) == first
+            )
         assert before.matches and before.remaining < first.amount
         current = await change_settings(
             shop,
@@ -129,7 +157,7 @@ async def exercise(engine: AsyncEngine) -> None:
         )
         async with api.action(_UID) as action:
             try:
-                await invoice(action, uuid4(), wallet, nano=_NANO, rates=rates)
+                await invoice(action, uuid4(), wallet, nano=_NANO, market=market)
             except PermissionError:
                 pass
             else:
