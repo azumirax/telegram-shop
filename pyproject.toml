@@ -13,6 +13,7 @@ dependencies = [
   "alembic<2",
   "redis>=6,<9",
   "aiogram>=3.26,<4",
+  "websockets>=15,<17",
 ]
 
 [dependency-groups]
