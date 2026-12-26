@@ -9,7 +9,13 @@ from email.utils import format_datetime
 import httpx
 import pytest
 
-from app.swapwallet import Observation, RateLimited, SwapUnavailable, fetch_usdt_toman
+from app.swapwallet import (
+    Observation,
+    RateLimited,
+    SwapObserver,
+    SwapUnavailable,
+    fetch_usdt_toman,
+)
 
 NOW = datetime(2026, 1, 2, 3, 4, 5, 123456, tzinfo=UTC)
 SECOND = NOW.replace(microsecond=0)
@@ -191,3 +197,164 @@ def test_stream_limit_without_content_length() -> None:
 
     with pytest.raises(SwapUnavailable):
         asyncio.run(stream())
+
+
+class Market:
+    def __init__(self) -> None:
+        self.now = NOW
+        self.calls = 0
+        self.status = 200
+        self.body = BODY
+        self.retry_after = ""
+        self.observer = SwapObserver(
+            transport=httpx.MockTransport(self.handle), clock=lambda: self.now
+        )
+
+    async def handle(self, request: httpx.Request) -> httpx.Response:
+        self.calls += 1
+        # Give other readers time to enter refresh_if_due before the response.
+        await asyncio.sleep(0)
+        if self.status == 0:
+            raise httpx.ConnectTimeout("synthetic")
+        return httpx.Response(
+            self.status,
+            headers={
+                **HEADERS,
+                "date": format_datetime(self.now, usegmt=True),
+                "retry-after": self.retry_after,
+            },
+            content=self.body,
+        )
+
+
+def test_shared_observer_dynamic_interval_and_concurrent_reads() -> None:
+    async def run() -> None:
+        market = Market()
+        source = market.observer
+        assert source.last_success is None
+        with pytest.raises(SwapUnavailable):
+            source.current()
+        values = await asyncio.gather(*(source.refresh_if_due() for _ in range(25)))
+        first = values[0]
+        assert all(item is first for item in values)
+        assert first is source.current() is source.last_success
+        assert market.calls == 1
+        with pytest.raises(SwapUnavailable):
+            first.to_rate()
+        market.now += timedelta(minutes=4, seconds=59)
+        assert await source.refresh_if_due() is first
+        market.now += timedelta(seconds=1)
+        with pytest.raises(SwapUnavailable):
+            source.current()
+        assert source.status == "expired"
+        second = await source.refresh_if_due()
+        assert second.received_at == market.now and second is not first
+        market.now += timedelta(minutes=1)
+        assert await source.refresh_if_due(2) is second
+        third = await source.refresh_if_due(1)
+        assert market.calls == 3 and third is not second
+        market.now += timedelta(minutes=1)
+        with pytest.raises(SwapUnavailable):
+            source.current(10)
+        assert await source.refresh_if_due(10) is not third
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("status", "delay", "expected"),
+    [
+        (200, 5, "unavailable"),
+        (403, 5, "unavailable"),
+        (404, 5, "unavailable"),
+        (0, 10, "temporary"),
+        (503, 10, "temporary"),
+        (429, 10, "rate_limited"),
+    ],
+)
+def test_observer_errors_retire_price_until_next_success(
+    status: int, delay: int, expected: str
+) -> None:
+    async def run() -> None:
+        market = Market()
+        source = market.observer
+        first = await source.refresh_if_due()
+        market.now += timedelta(minutes=5)
+        market.status = status
+        market.body = b'{"status":"ERROR"}'
+        errors = await asyncio.gather(
+            *(source.refresh_if_due() for _ in range(10)), return_exceptions=True
+        )
+        assert all(isinstance(error, SwapUnavailable) for error in errors)
+        assert market.calls == 2 and source.status == expected
+        assert source.last_success is first and first.received_at == NOW
+        market.now += timedelta(minutes=delay, seconds=-1)
+        market.status = 200
+        market.body = BODY
+        with pytest.raises(SwapUnavailable):
+            source.current(60)
+        with pytest.raises(SwapUnavailable):
+            await source.refresh_if_due()
+        assert market.calls == 2
+        market.now += timedelta(seconds=1)
+        recovered = await source.refresh_if_due()
+        assert market.calls == 3 and recovered is source.last_success
+        assert recovered is not first and recovered.received_at == market.now
+        assert source.retry_not_before is None
+
+    asyncio.run(run())
+
+
+def test_observer_increasing_bounded_delay_and_server_override() -> None:
+    async def run() -> None:
+        market = Market()
+        source = market.observer
+        market.status = 429
+        for seconds in [120, 240, 480, 480, 900]:
+            market.retry_after = "900" if seconds == 900 else ""
+            with pytest.raises(RateLimited):
+                await source.refresh_if_due(1)
+            assert source.retry_not_before == market.now + timedelta(seconds=seconds)
+            market.now += timedelta(seconds=seconds - 1)
+            with pytest.raises(SwapUnavailable):
+                await source.refresh_if_due(1)
+            market.now += timedelta(seconds=1)
+        assert market.calls == 5
+        market.status = 200
+        await source.refresh_if_due(1)
+        market.status = 503
+        market.retry_after = "30"
+        market.now += timedelta(minutes=1)
+        with pytest.raises(SwapUnavailable):
+            await source.refresh_if_due(1)
+        assert source.retry_not_before == market.now + timedelta(minutes=2)
+
+    asyncio.run(run())
+
+
+def test_observer_cancellation_rollback_and_invalid_settings() -> None:
+    async def run() -> None:
+        market = Market()
+        source = market.observer
+        first = await source.refresh_if_due()
+        market.now += timedelta(minutes=5)
+        task = asyncio.create_task(source.refresh_if_due())
+        await asyncio.sleep(0)
+        assert source.status == "refreshing"
+        with pytest.raises(SwapUnavailable):
+            source.current()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert source.last_success is first
+        with pytest.raises(SwapUnavailable):
+            await source.refresh_if_due()
+        market.now -= timedelta(minutes=1)
+        with pytest.raises(SwapUnavailable):
+            await source.refresh_if_due()
+        for minutes in [True, 0, -1, 2**31]:
+            with pytest.raises(ValueError):
+                await source.refresh_if_due(minutes)
+        assert market.calls == 2
+
+    asyncio.run(run())

@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from email.utils import format_datetime, parsedate_to_datetime
 from math import ceil
-from typing import Never
+from typing import Literal, Never
 
 import httpx
 
@@ -25,10 +25,14 @@ class SwapUnavailable(ValueError):
         super().__init__("Swap Wallet rate unavailable")
 
 
-class RateLimited(SwapUnavailable):
-    def __init__(self, retry_after: int | None) -> None:
+class _Transient(SwapUnavailable):
+    def __init__(self, retry_after: int | None = None) -> None:
         super().__init__()
         self.retry_after = retry_after
+
+
+class RateLimited(_Transient):
+    pass
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -168,8 +172,9 @@ async def fetch_usdt_toman(
         ):
             started = clock()
             async with client.stream("GET", _URL) as response:
-                if response.status_code == 429:
-                    raise RateLimited(
+                if response.status_code == 429 or 500 <= response.status_code < 600:
+                    failure = RateLimited if response.status_code == 429 else _Transient
+                    raise failure(
                         _retry_after(response.headers.get("retry-after", ""), clock())
                     )
                 if response.status_code != 200:
@@ -177,24 +182,127 @@ async def fetch_usdt_toman(
                 date = _http_date(response.headers.get("date", ""))
                 body = await _read(response)
                 received = clock()
+                elapsed_limit = timedelta(seconds=_TIMEOUT_SECONDS)
                 if (
                     started.utcoffset() is None
                     or received.utcoffset() is None
-                    or not started
-                    <= received
-                    <= started + timedelta(seconds=_TIMEOUT_SECONDS)
+                    or not started <= received <= started + elapsed_limit
                     or not started.replace(microsecond=0) <= date <= received
                 ):
                     raise SwapUnavailable
                 return Observation(_price(body), received, date)
-    except RateLimited:
+    except _Transient:
         raise
+    except (httpx.TransportError, TimeoutError):
+        raise _Transient from None
     except (
         httpx.HTTPError,
-        TimeoutError,
         ValueError,
         OverflowError,
         RecursionError,
         InvalidOperation,
     ):
         raise SwapUnavailable from None
+
+
+Status = Literal[
+    "idle", "refreshing", "ok", "expired", "unavailable", "temporary", "rate_limited"
+]
+
+
+class SwapObserver:
+    """یک نمونه مشترک در پردازشگر دریافت نرخ. سابقه موفق فقط برای پایش است."""
+
+    def __init__(
+        self,
+        *,
+        transport: httpx.AsyncBaseTransport | None = None,
+        clock: Callable[[], datetime] = _now,
+    ) -> None:
+        self._transport = transport
+        self._clock = clock
+        self._lock = asyncio.Lock()
+        self._attempt: datetime | None = None
+        self._last_success: Observation | None = None
+        self._status: Status = "idle"
+        self._backoff = 1
+        self._lifetime = 0
+        self._retry_not_before: datetime | None = None
+
+    @property
+    def status(self) -> Status:
+        return self._status
+
+    @property
+    def last_success(self) -> Observation | None:
+        return self._last_success
+
+    @property
+    def retry_not_before(self) -> datetime | None:
+        return self._retry_not_before
+
+    def _due(self, now: datetime, minutes: int) -> bool:
+        if type(minutes) is not int or not 1 <= minutes < 2**31:
+            raise ValueError("Invalid refresh interval")
+        if (
+            now.utcoffset() is None
+            or (self._attempt is not None and now < self._attempt)
+            or (self._last_success is not None and now < self._last_success.received_at)
+        ):
+            self._status = "unavailable"
+            raise SwapUnavailable
+        if self._retry_not_before is not None and now < self._retry_not_before:
+            return False
+        if self._status == "ok":
+            # A longer polling interval must not extend the life of a cached observation.
+            minutes = min(minutes, self._lifetime)
+        if self._attempt is None or self._status == "expired":
+            return True
+        return now - self._attempt >= timedelta(minutes=minutes)
+
+    def current(self, refresh_minutes: int = 5) -> Observation:
+        """فقط مشاهده همین دوره. تبدیل به نرخ همچنان زمان مستقل معامله می‌خواهد."""
+        if self._due(self._clock(), refresh_minutes) and self._status == "ok":
+            self._status = "expired"
+        if self._status != "ok" or self._last_success is None:
+            raise SwapUnavailable
+        return self._last_success
+
+    def _cooldown(self, error: _Transient, minutes: int) -> None:
+        self._status = "rate_limited" if isinstance(error, RateLimited) else "temporary"
+        self._backoff = min(8, self._backoff * 2)
+        delay = max(60 * minutes * self._backoff, error.retry_after or 0)
+        assert self._attempt is not None
+        now = max(self._clock(), self._attempt).astimezone(UTC)
+        self._retry_not_before = now + min(
+            timedelta(seconds=delay), datetime.max.replace(tzinfo=UTC) - now
+        )
+
+    async def refresh_if_due(self, refresh_minutes: int = 5) -> Observation:
+        """فراخوانی در هر نوبت زمان‌بند با فاصله جاری پنل. بدون تکرار فوری."""
+        async with self._lock:
+            now = self._clock()
+            if not self._due(now, refresh_minutes):
+                return self.current(refresh_minutes)
+            self._attempt = now
+            self._retry_not_before = None
+            self._status = "refreshing"
+            try:
+                observed = await fetch_usdt_toman(
+                    transport=self._transport, clock=self._clock
+                )
+                if observed.received_at < now:
+                    raise SwapUnavailable
+            except _Transient as error:
+                self._cooldown(error, refresh_minutes)
+                raise
+            else:
+                self._backoff = 1
+                self._lifetime = refresh_minutes
+                self._last_success = observed
+                self._status = "ok"
+                return self.current(refresh_minutes)
+            finally:
+                # Includes cancellation. A failed refresh cannot revive a previous price.
+                if self._status == "refreshing":
+                    self._status = "unavailable"
