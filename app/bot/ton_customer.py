@@ -470,7 +470,8 @@ class _Flow:
             return self._expired(sale)
         if sale.order.state != Stage.QUOTED:
             return await self.tracking(sale)
-        if await wallet._now(self.a.db) >= p.expires_at:
+        now = await wallet._now(self.a.db)
+        if now >= p.expires_at:
             await orders.expire(self.a, sale.order)
             return self._expired(sale)
         version = await load_settings(self.a.db)
@@ -478,7 +479,8 @@ class _Flow:
             raise PermissionError
         if sale.revision != version.revision:
             return self._expired(sale, changed=True)
-        self.runtime.sales.rates.current(p.policy)
+        p.require_live(now)
+        self.runtime.sales.rates.current(p.policy).require_live(now, p.policy)
         if self.runtime.fee_nano > p.fee_nano:
             raise ValueError("Fee exceeds reservation")
         if p.total > self.funds:
@@ -518,7 +520,7 @@ class _Flow:
         table(
             v,
             app,
-            ("ton_after", money(self.funds - p.total, app)),
+            ("ton_available_after", money(self.funds - p.total, app)),
             ("ton_deadline", _time(p.expires_at)),
         )
         line(v, app, "ton_double_check")
@@ -666,8 +668,17 @@ class _Flow:
     async def invoice(self, record: ton_deposits.Invoice, cmd: str) -> View:
         d, app = self.d, self.app
         destination = self.runtime.receiver
-        if record.wallet != destination.id or record.account != ton_deposits._account(
-            destination.address
+        if (
+            record.user_id != self.a.profile.user_id
+            or record.wallet != destination.id
+            or record.account != ton_deposits._account(destination.address)
+            or record.state
+            not in {
+                wallet.State.SETTLED,
+                wallet.State.REVIEW,
+                wallet.State.EXPIRED,
+                wallet.State.OPEN,
+            }
         ):
             raise PermissionError
         note = ""
@@ -676,7 +687,7 @@ class _Flow:
         follow = ["ton_follow", "ton_back"]
         if record.state == wallet.State.SETTLED:
             d.ton_step = "credited"
-            pairs.append(("acct_trial_balance", money(self.funds, app)))
+            pairs.append(("ton_available", money(self.funds, app)))
             follow = ["ton_buy_again", "home"]
         elif record.state == wallet.State.REVIEW:
             d.ton_step, note = "review", "ton_review_note"

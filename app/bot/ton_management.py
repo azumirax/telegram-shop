@@ -320,6 +320,7 @@ async def render(
         if action == "ta_stop":
             result = await _stop(shop, actor, d, current)
             d.start("ton_admin")
+            d.ton_admin = "result"
             return _keys(heading(app, result), app, "ta_back")
         if action == "ta_pause":
             d.ton_admin_revision = current.revision

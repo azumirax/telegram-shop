@@ -81,7 +81,7 @@ def test_suspension_requires_reason_version_and_owner(
         )
         await c.clicks("ta_stop")
         assert not save.called
-        await c.clicks("ta_back", "ton_admin", "ta_pause")
+        await c.clicks("ta_back", "ta_pause")
         await c.say("توقف آزمایشی")
         first, second = c.tap("ta_stop"), c.tap("ta_stop")
         await c.feed(first)

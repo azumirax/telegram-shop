@@ -554,3 +554,30 @@ def test_unissued_callback_and_tampered_draft_fail_closed(trial: Trial) -> None:
         assert not trial.sales.issue.await_count and not c.dialog.ton_address
 
     asyncio.run(scenario())
+
+
+def test_existing_invoices_remain_trackable_but_never_cross_accounts(
+    trial: Trial,
+) -> None:
+    async def scenario() -> None:
+        c = trial.chat
+        await c.say(BUTTONS["topup"].label)
+        assert not {"card", "gateway", "verify_phone"} & set(c.actions())
+        await c.clicks("ton_deposit")
+        await c.say("1")
+        key = c.dialog.ton_id
+        assert key and c.dialog.ton_step == "invoice"
+        invoice = trial.invoices[key]
+        trial.config.return_value = Versioned(2, TonSettings())
+        trial.sales.rates.current.side_effect = ValueError("Rate refresh required")
+        await c.clicks("ton_check_deposit", "ton_back")
+        assert c.dialog.ton_step == "invoice" and _TEST in trial.copied
+        issued = c.dialog.active
+        foreign_memo = "CA" * 16
+        trial.invoices[key] = replace(invoice, user_id=OWNER + 1, memo=foreign_memo)
+        await c.clicks("ton_check_deposit")
+        assert c.dialog.ton_step == "blocked" and not trial.copied
+        assert issued != c.dialog.active and issued not in c.bot.deleted
+        assert foreign_memo not in (c.bot.sent[-1].text or "")
+
+    asyncio.run(scenario())

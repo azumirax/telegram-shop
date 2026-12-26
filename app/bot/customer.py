@@ -938,7 +938,8 @@ class CustomerFlow:
         if not card and not (gateway and d.page == "topup"):
             if show_ton and d.page == "topup":
                 v = heading(app, "pay_method")
-                table(v, app, ("ton_available", money(s.available, app)))
+                if a.profile.trial:
+                    table(v, app, ("ton_available", money(s.available, app)))
                 screen.add(v, "ton_deposit", "ton_invoices")
                 return screen.back(v)
             d.start("topup")
@@ -963,7 +964,8 @@ class CustomerFlow:
             methods = (["card"] if card else []) + ([gateway_button] if gateway else [])
             screen.add(v, *methods)
             if show_ton:
-                table(v, app, ("ton_available", money(s.available, app)))
+                if a.profile.trial:
+                    table(v, app, ("ton_available", money(s.available, app)))
                 screen.add(v, "ton_deposit", "ton_invoices")
             return screen.back(v)
         if cmd == "get_card" and d.deposit:
