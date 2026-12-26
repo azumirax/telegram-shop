@@ -17,7 +17,7 @@ DATA = {
 def test_gross_cost_and_age() -> None:
     book = parse(json.dumps(DATA).encode(), TS + 1200)
     assert book.cost(Decimal("74.64")) == Decimal("21704490.96")
-    assert book.cost(Decimal("1000")) == Decimal("290789528.97")
+    assert book.cost(Decimal(1000)) == Decimal("290789528.97")
     book.check(TS + 4999)
     with pytest.raises(ValueError):
         book.check(TS + 5000)
