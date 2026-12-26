@@ -1,3 +1,4 @@
+import { coins, draft, exact, validate } from '../src/ton'
 import { describe, expect, it } from 'vitest'
 import { cardDigits, cardError } from '../src/card'
 import { validCaseQuery, validDecisionReason } from '../src/identity'
@@ -186,5 +187,32 @@ describe('protected settings', () => {
     expect(credentialError('gateway', 'api_key', 'sk_example', 'sandbox')).toBeTruthy()
     expect(credentialError('gateway', 'api_key', 'sk_example', 'production')).toBe('')
     expect(credentialError('gateway', 'api_key', 'sk_bad example', 'production')).toBeTruthy()
+  })
+})
+
+describe('TON settings', () => {
+  it('keeps exact nanoTON and basis points without rounding', () => {
+    expect(coins('9223372036854775807')).toBe('9223372036.854775807 TON')
+    expect(exact('۹۲۲۳۳۷۲۰۳۶٫۸۵۴۷۷۵۸۰۷', 9)).toBe('9223372036854775807')
+    expect(exact('0.000000001', 9)).toBe('1')
+    expect(exact('۵٫۰۷', 2)).toBe('507')
+    for (const bad of ['1.0000000001', '9223372036.854775808', '1e3', '-1', '1,2', '', 'NaN', 'Infinity'])
+      expect(exact(bad, 9)).toBeNull()
+  })
+  it('requires a complete policy for trial activation and preserves optional values', () => {
+    const form = draft({ pricing: null, reserve_nano: '0', low_stock_nano: '0', sale_enabled: false,
+      deposit_enabled: false, deposit_seconds: '600', deposit_min_nano: null, deposit_max_nano: null })
+    expect(validate(form, false).error).toBeTruthy()
+    Object.assign(form, { refresh_minutes: '3', quote_seconds: '30', max_age_seconds: '180', max_fee_toman: '100',
+      min_profit_toman: '0', min_nano: '1', max_nano: '3', markup_toman: '۲۰۰۰', markup_bps: '5' })
+    expect(validate(form, true).value).toMatchObject({
+      pricing: { markup_toman: '2000', markup_bps: '0' }, deposit_min_nano: null, deposit_seconds: '600',
+    })
+    form.deposit_enabled = true
+    expect(validate(form, true).error).toBeTruthy()
+    form.deposit_min_nano = form.deposit_max_nano = '1'
+    expect(validate(form, false).value?.pricing).toMatchObject({ markup_bps: '500', markup_toman: '0' })
+    form.quote_seconds = '2147483648'
+    expect(validate(form, false).error).toBeTruthy()
   })
 })

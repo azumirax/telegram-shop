@@ -30,11 +30,11 @@
 
 	@read {
 		method GET HEAD
-		path /payments/bezanbecard/return /admin/ /admin/assets/* /api/session /api/history /api/rules /api/rules/history /api/customers /api/deposits /api/journal /api/reconciliation /api/identity /api/credit-info /api/deposits/*/receipt /api/providers/sms /api/providers/gateway
+		path /payments/bezanbecard/return /admin/ /admin/assets/* /api/session /api/history /api/rules /api/rules/history /api/customers /api/deposits /api/journal /api/reconciliation /api/identity /api/ton/settings /api/ton/history /api/ton/orders /api/ton/deposits /api/ton/status /api/credit-info /api/deposits/*/receipt /api/providers/sms /api/providers/gateway
 	}
 	@write {
 		method POST
-		path /payments/bezanbecard/webhook /api/login /api/logout /api/settings /api/grants /api/rules /api/credit /api/review /api/identity/media /api/identity/decision /api/discrepancy /api/providers/sms /api/providers/gateway /api/providers/sms/test /api/providers/gateway/test
+		path /payments/bezanbecard/webhook /api/login /api/logout /api/settings /api/grants /api/rules /api/credit /api/review /api/identity/media /api/identity/decision /api/discrepancy /api/providers/sms /api/providers/gateway /api/ton/settings /api/ton/status /api/providers/sms/test /api/providers/gateway/test
 	}
 
 	handle @read {

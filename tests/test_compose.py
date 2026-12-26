@@ -246,3 +246,4 @@ def test_ton_trade() -> None:
         assert sql("SELECT to_regclass('shop.orders') IS NULL") == "t"
     run_probe("ton_deposit")
     run_probe("ton_sale")
+    run_probe("ton_admin")
