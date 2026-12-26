@@ -188,6 +188,24 @@ def test_premium_header_caption_variables_and_editable_replacement() -> None:
     assert d.draft.messages[d.key].plain == stored.source
 
 
+def test_join_toasts_upgrade_legacy_catalog_without_overwriting_custom_text() -> None:
+    old = Appearance().model_dump()
+    for key in ("acct_not_joined", "acct_join_retry"):
+        del old["messages"][key]
+        del old["buttons"]["label_" + key]
+    old["messages"]["acct_join"] = {"plain": "راهنمای من", "html": "راهنمای من"}
+    restored = Appearance.model_validate(old)
+    assert system(restored, "acct_join") == "راهنمای من"
+    assert system(restored, "acct_not_joined") == "شما هنوز عضو نشدید"
+    assert system(restored, "acct_join_retry") != system(restored, "acct_not_joined")
+    for key in ("acct_not_joined", "acct_join_retry"):
+        assert restored.buttons["label_" + key] == BUTTONS["label_" + key]
+        text = "آ" * 200
+        validate_message(key, Message(html=text, plain=text))
+        with pytest.raises(ValueError):
+            validate_message(key, Message(html=text + "ب", plain=text + "ب"))
+
+
 def test_system_and_short_responses_use_the_same_stored_catalog() -> None:
     snap = _snap()
     app = snap.appearance

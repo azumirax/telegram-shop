@@ -55,14 +55,29 @@ def member(status: str, user: int = 100) -> SimpleNamespace:
 
 def test_check_every_action_and_fail_closed() -> None:
     bot = AsyncMock(spec=Bot)
-    bot.get_chat_member.side_effect = [
-        member("member"),
-        member("creator"),
-        member("administrator"),
-        member("left"),
-        TimeoutError(),
-        member("member", 101),
-    ]
+    bot.id = 500
+    statuses = iter(
+        [
+            member("member"),
+            member("creator"),
+            member("administrator"),
+            member("left"),
+            TimeoutError(),
+            member("member"),
+            member("member", 101),
+        ]
+    )
+
+    def answer(chat: int, user: int, request_timeout: int) -> SimpleNamespace:
+        if user == 500:
+            return member("administrator", 500)
+        status = next(statuses)
+        if isinstance(status, BaseException):
+            raise status
+        assert isinstance(status, SimpleNamespace)
+        return status
+
+    bot.get_chat_member.side_effect = answer
     asyncio.run(verify_channels(bot, 100, (FIRST, SECOND)))
     for channels, missing, unavailable in [
         ((FIRST, SECOND), (SECOND,), False),
@@ -79,4 +94,4 @@ def test_check_every_action_and_fail_closed() -> None:
             )
         assert error.value.missing == missing
         assert error.value.unavailable is unavailable
-    assert bot.get_chat_member.await_count == 6
+    assert bot.get_chat_member.await_count == 14

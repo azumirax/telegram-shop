@@ -1,6 +1,6 @@
 """احراز کامل. شناسه و نسخه پرونده در گفتگو می‌مانند، مدارک فقط در سرویس هویت."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from html import escape
 
 from aiogram.types import (
@@ -19,7 +19,7 @@ from app.appearance import Message as Template
 from app.bot.dialog import Dialog, rows
 from app.bot.payment_views import money
 from app.bot.views import View, choice, rich_text
-from app.customers import CustomerAction, Customers, MembershipRequired
+from app.customers import TRIAL_LIMIT, CustomerAction, Customers, MembershipRequired
 from app.identity import Case, Identity
 from app.rules import Rules
 from app.shop import ConflictError, Snapshot
@@ -33,6 +33,7 @@ class Book:
     snap: Snapshot
     rules: Rules
     name: str = ""
+    trial: bool = False
 
     def message(
         self,
@@ -77,15 +78,16 @@ class Book:
     def page(self, key: str, record: Case | None = None) -> View:
         v = _view(
             self.message(
-                key,
+                "trial" if self.trial and key in {"intro", "review"} else key,
                 record=record,
                 reason=record.reason if record else "",
                 correction=record.correction if record else None,
             )
         )
         if key == "intro":
-            _append(v, self.message("privacy"), details=True)
-            _safety(v, self.message("consent"))
+            if not self.trial:
+                _append(v, self.message("privacy"), details=True)
+                _safety(v, self.message("consent"))
             self.buttons(v, "kyc_start")
             self.buttons(v, "back")
         elif key == "resume":
@@ -131,7 +133,10 @@ class Book:
             for label, value in values:
                 v.text += "\n" + escape(label) + "  " + value.html
                 v.plain += "\n" + label + "  " + value.plain
-            self.buttons(v, "kyc_submit", "kyc_edit")
+            if self.trial:
+                self.buttons(v, "kyc_edit")
+            else:
+                self.buttons(v, "kyc_submit", "kyc_edit")
             self.draft_keys(v)
         else:
             actions = {
@@ -237,10 +242,7 @@ def decision_view(
 def enabled(action: CustomerAction, service: Identity | None) -> bool:
     rules = action.policy.rules
     return bool(
-        service
-        and action.profile.verified_at
-        and rules.phone_limit
-        and rules.full_limit
+        service and action.profile.eligible and rules.phone_limit and rules.full_limit
     )
 
 
@@ -268,10 +270,13 @@ def _page(
 ) -> View:
     _bind(d, c)
     d.case_step = stage
+    # Keep the edit origin only inside its form or the discard prompt over it.
+    if stage not in STEPS and stage != "discard":
+        d.case_editing = False
+    if stage != "discard":
+        d.case_return = ""
     if c and stage != "off" and (stage != "intro" or c.state == "draft"):
-        book = Book(
-            book.snap, book.rules.model_copy(update={"kyc": c.policy}), book.name
-        )
+        book = replace(book, rules=book.rules.model_copy(update={"kyc": c.policy}))
     if stage in STEPS:
         return book.form(
             stage, fix=bool(c and c.state == "correction"), error=error, record=c
@@ -309,12 +314,12 @@ def _move(d: Dialog, c: Case | None, cmd: str) -> str:
         if d.case_step == "review":
             return "pan"
         if d.case_step in STEPS:
-            if d.case_return == "edit":
+            if d.case_editing:
                 return "edit"
             idx = STEPS.index(d.case_step)
             return STEPS[idx - 1] if idx else "intro"
     if cmd.startswith("kyc_") and cmd[4:] in STEPS and not c.missing:
-        d.case_return = "edit"
+        d.case_editing = True
         return cmd[4:]
     return _status(c)
 
@@ -348,7 +353,10 @@ async def handle(
     """Never download from Telegram with a database connection held."""
     kind = d.case_step
     async with customers.action(actor) as action:
-        book = Book(snap, action.policy.rules, name)
+        rules = action.policy.rules
+        if action.profile.trial:
+            rules = rules.model_copy(update={"phone_limit": TRIAL_LIMIT})
+        book = Book(snap, rules, name, trial=action.profile.trial)
         changed = d.policy_revision != action.policy.revision
         d.policy_revision = action.policy.revision
         if not service or not enabled(action, service):
@@ -372,6 +380,8 @@ async def handle(
             return _page(book, d, c, _next(c) if c.state == "draft" else _status(c))
         if c and _matches(d, c) and c.state == "draft":
             if cmd == "kyc_submit" and kind == "review" and not c.missing:
+                if book.trial:
+                    return _page(book, d, c, "review")
                 c = await service.submit(action, c.id, c.revision)
                 return _page(book, d, c, _status(c))
             if cmd == "kyc_discard" and kind == "discard":
@@ -403,7 +413,6 @@ async def handle(
             if not enabled(action, service):
                 return _page(book, d, c, "off")
             c = await service.save(action, c.id, c.revision, kind, data, msg.message_id)
-            d.case_return = ""
             return _page(book, d, c, _next(c) if c.state == "draft" else _status(c))
     except ValueError:
         return _page(book, d, c, kind, error=True)

@@ -85,6 +85,7 @@ class SmsClient:
             raise ValueError("Invalid SMS key")
         self._key = api_key
         self._client = client
+        self.template_count: int | None = None
 
     def _headers(self) -> dict[str, str]:
         return {
@@ -199,4 +200,5 @@ class SmsClient:
                 break
         else:
             return "invalid_response", []
+        self.template_count = len(seen)
         return selected, list(catalog.values())

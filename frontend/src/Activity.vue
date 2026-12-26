@@ -114,7 +114,7 @@ watch([filters, page, retry], async (_, __, cleanup) => {
         <dl v-if="expanded === entry.revision">
           <dt>قبل</dt><dd>{{ entry.before }}</dd>
           <dt>بعد</dt><dd>{{ entry.after }}</dd>
-          <dt>دلیل</dt><dd>{{ entry.reason }}</dd>
+          <template v-if="entry.reason"><dt>دلیل</dt><dd>{{ entry.reason }}</dd></template>
         </dl>
       </article>
       <footer class="split flex-wrap px-4 py-3 border-t border-line">

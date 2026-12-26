@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
+import { cardDigits, cardError } from '../src/card'
 import { validCaseQuery, validDecisionReason } from '../src/identity'
-import { kycIssue, amount, validTransfer, validQuery, validUser, latin, operationError } from '../src/business'
-import { resultLabel, validDestination } from '../src/providers'
+import { gatewayStatus, kycIssue, amount, rial, validTransfer, validQuery, validUser, latin, operationError } from '../src/business'
+import { credentialError, gatewayEndpoints, resultLabel } from '../src/providers'
 import { ApiError, errorMessage } from '../src/api'
 import { availableSections, botLink, lengthOf, menuRows, sampleMessage, time,
   toggleGrant, validName, validReason } from '../src/model'
@@ -115,14 +116,43 @@ describe('identity verification', () => {
 })
 
 describe('service controls', () => {
-  it('payment callbacks must use a clean path on the exact HTTPS panel origin', () => {
+  it('builds only fixed addresses on the panel origin without reading the API callback strings', () => {
     const origin = 'https://panel.example.invalid'
-    expect(validDestination(origin + '/gateway/return', origin)).toBe(true)
-    expect(validDestination('', origin)).toBe(true)
-    for (const target of [origin, origin + '.example.invalid/x', origin + '/x?secret=1', origin + '/x#bad',
-      origin + '/x/../path', origin + '//return', origin + '/%2e', 'https://name@panel.example.invalid/cb'])
-      expect(validDestination(target, origin)).toBe(false)
-    expect(validDestination('http://example.invalid/x', 'http://example.invalid')).toBe(false)
+    expect(gatewayEndpoints(origin).map(item => item.url)).toEqual([
+      origin + '/payments/bezanbecard/return', origin + '/payments/bezanbecard/webhook',
+    ])
+  })
+  it('accepts only distinct sandbox credentials and preserves empty fields', () => {
+    for (const field of ['api_key', 'return_secret', 'webhook_secret'] as const) {
+      expect(credentialError('gateway', field, '')).toBe('')
+      for (const value of ['sk_live_invalid', 'rk_live_example', 'rk_test_', 'pk_test_example', 'rk_test_ bad', 'rk_test_x\n', 'rk_test_' + 'x'.repeat(1017), 'sk_test_', 'rds_', 'whsec_', 'sk_test_ a'])
+        expect(credentialError('gateway', field, value)).not.toBe('')
+    }
+    expect(credentialError('gateway', 'api_key', 'sk_test_demo')).toBe('')
+    expect(credentialError('gateway', 'api_key', 'rk_test_demo')).toBe('')
+    expect(credentialError('gateway', 'api_key', 'rk_test_demo', 'production')).toBeTruthy()
+    expect(credentialError('gateway', 'webhook_secret', 'rk_test_demo')).toBeTruthy()
+    expect(credentialError('gateway', 'return_secret', 'rk_test_demo')).toBeTruthy()
+    expect(credentialError('gateway', 'return_secret', 'rds_demo')).toBe('')
+    expect(credentialError('gateway', 'webhook_secret', 'whsec_demo')).toBe('')
+    expect(credentialError('gateway', 'return_secret', 'whsec_demo')).not.toBe('')
+    expect(credentialError('gateway', 'webhook_secret', 'sk_test_demo')).not.toBe('')
+    expect(credentialError('sms', 'api_key', 'SAMPLE')).toBe('')
+  })
+  it('distinguishes gateway outcomes, exact rial and settlement in the sandbox', () => {
+    const row = { state: 'unknown' as const, gateway_status: 'succeeded', issue: false, sandbox: true }
+    expect(gatewayStatus(row).label).toBe('نیاز به بررسی')
+    expect(gatewayStatus({ ...row, state: 'settled' }).hint).toContain('آزمایشی')
+    expect(gatewayStatus({ ...row, state: 'settled', issue: true }).label).toBe('نیاز به بررسی')
+    expect(gatewayStatus({ ...row, gateway_status: 'private-data' }).label).toBe('در حال بررسی')
+    for (const [gateway_status, label] of Object.entries({
+      partially_paid: 'پرداخت ناقص', requires_review: 'نیاز به بررسی', overpaid: 'اضافه‌واریز', late: 'واریز دیرهنگام',
+      duplicate_transfer: 'انتقال تکراری', mismatch: 'مغایرت', canceled: 'لغو شده', processing: 'در حال بررسی',
+      requires_payment: 'در انتظار پرداخت', expired: 'منقضی شده',
+    })) expect(gatewayStatus({ ...row, gateway_status }).label).toBe(label)
+    expect(rial(2000013)).toBe('۲٬۰۰۰٬۰۱۳ ریال')
+    expect(rial(0)).toBe('۰ ریال')
+    expect(rial(null)).toBe('نامعلوم')
   })
   it('keeps unknown results private and distinguishes SMS acceptance from verification', () => {
     expect(resultLabel('private-data')).not.toContain('private-data')
@@ -137,5 +167,24 @@ describe('service controls', () => {
     state.permissions = ['receipt.review']
     expect(availableSections(state)).toEqual(['finance'])
     expect(toggleGrant(['receipt.review', 'wallet.credit'], 'receipt.review')).toEqual(['wallet.credit'])
+  })
+})
+
+describe('protected settings', () => {
+  it('normalizes Persian and Arabic card digits but rejects partial changes, unsafe holders and private reasons', () => {
+    const pan = cardDigits('۴۲۴۲-۴۲۴۲ ٤٢٤٢ ٤٢٤٢')
+    const holder = 'دارنده نمونه'
+    expect(cardError('', '', 'ویرایش بازه')).toBe('')
+    expect(cardError(pan, holder, 'ویرایش مقصد')).toBe('')
+    for (const [number, person] of [['', holder], [pan, ''], [pan, '۱۱'], [pan, '!!'], [pan, '<نام>'], ['0'.repeat(16), holder]]) {
+      expect(cardError(number, person, 'ویرایش مقصد')).toBeTruthy()
+    }
+    for (const reason of [holder, 'کارت ۴۲۴۲-۴۲۴۲-۴۲۴۲', pan]) expect(cardError(pan, holder, reason)).toBeTruthy()
+  })
+  it('rejects a key from the wrong payment environment even before saving', () => {
+    expect(credentialError('gateway', 'api_key', 'sk_test_example', 'production')).toBeTruthy()
+    expect(credentialError('gateway', 'api_key', 'sk_example', 'sandbox')).toBeTruthy()
+    expect(credentialError('gateway', 'api_key', 'sk_example', 'production')).toBe('')
+    expect(credentialError('gateway', 'api_key', 'sk_bad example', 'production')).toBeTruthy()
   })
 })

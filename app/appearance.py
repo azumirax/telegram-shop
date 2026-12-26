@@ -237,13 +237,20 @@ def _buttons() -> dict[str, Button]:
         ],
         "payments": [
             [("card", "کارت به کارت", "💳")],
-            [("gateway", "بزن به کارت", "🏦")],
+            [("gateway", "بزن به کارت · آزمایشی", "🏦")],
             [("get_card", "دریافت شماره کارت", "")],
             [("edit_amount", "ویرایش مبلغ", "")],
-            [("unpaid", "هنوز پرداخت نکردم", "")],
-            [("cancel_invoice", "لغو فاکتور", "")],
-            [("pay_gateway", "پرداخت در درگاه", "")],
+            [("unpaid", "تغییر مبلغ یا لغو", "")],
+            [("cancel_invoice", "لغو درخواست", "")],
+            [("pay_gateway", "باز کردن درگاه", "")],
             [("track", "پیگیری پرداخت", "")],
+            [("resume_card", "ادامه و ارسال رسید", "")],
+            [("replace_card", "واریز نکردم، تغییر مبلغ", "")],
+            [("gw_create", "ساخت لینک پرداخت", "")],
+            [("gw_check", "بررسی وضعیت", "")],
+            [("gw_history", "بازگشت به سوابق", "")],
+            [("gw_back", "بازگشت به افزایش موجودی", "")],
+            [("gw_production", "بزن به کارت", "🏦")],
         ],
         "kyc": [
             [("kyc_start", "شروع احراز", "")],
@@ -270,6 +277,7 @@ def _buttons() -> dict[str, Button]:
     }
     colors: dict[str, Color] = {
         "get_card": "success",
+        "gw_create": "success",
         "save": "success",
         "save_reset": "danger",
         "primary": "primary",
@@ -461,6 +469,10 @@ _KYC: dict[str, tuple[str, str]] = {
         "✅ احراز هویتت کامل شد\nسقف واریز روزانه‌ات به <b>{full_limit}</b> رسید.",
     ),
     "off": ("توقف احراز", "احراز کامل فعلا در دسترس نیست\nکمی بعد دوباره امتحان کن."),
+    "trial": (
+        "احراز آزمایشی",
+        "🪪 احراز کامل\nمدارک رو در چهار مرحله می‌فرستی.\n<b>این پرونده آزمایشیه و برای تایید ارسال نمی‌شه.</b>",
+    ),
 }
 KYC_MESSAGES = {"kyc_" + key: name for key, (name, _) in _KYC.items()}
 MESSAGES.update({"kyc_" + key: _message(text) for key, (_, text) in _KYC.items()})
@@ -468,6 +480,8 @@ MESSAGE_LABELS.update(KYC_MESSAGES)
 
 
 def _payment_group(key: str) -> str:
+    if key.startswith("gw_") or key == "notice_gateway_test":
+        return "gateways"
     if key == "notice_photo" or "caption" in key:
         return "captions"
     if key in {"admin_uid", "admin_amount", "admin_disabled"}:
@@ -552,9 +566,17 @@ def required_fields(key: str) -> set[str]:
 
 
 def message_limit(key: str) -> int:
-    if key in {"stale", "unavailable", "saving", "admin_denied"}:
+    if key in {
+        "stale",
+        "unavailable",
+        "saving",
+        "admin_denied",
+        "acct_not_joined",
+        "acct_join_retry",
+    }:
         return 200
     if key in {
+        "acct_trial",
         "acct_verified",
         "acct_unverified",
         "acct_full",
@@ -569,7 +591,7 @@ def message_limit(key: str) -> int:
         "pay_unknown",
     }:
         return 96
-    if key == "acct_unit":
+    if key in {"acct_unit", "gw_rial"}:
         return 32
     if key in {
         "edit_visible",
@@ -625,6 +647,17 @@ class Appearance(Model):
     @classmethod
     def extend_legacy_buttons(cls, value: dict[str, Button]) -> dict[str, Button]:
         # تنظیمات ذخیره شده و پیش‌نویس باز فاز دوم گروه‌های تازه را ندارند.
+        legacy = {
+            "unpaid": "هنوز پرداخت نکردم",
+            "cancel_invoice": "لغو فاکتور",
+            "gateway": "بزن به کارت",
+            "pay_gateway": "پرداخت در درگاه",
+        }
+        for name, old in legacy.items():
+            if name in value and value[name].title == old:
+                value[name] = value[name].model_copy(
+                    update={"title": BUTTONS[name].title}
+                )
         occupied = {(b.group, b.row, b.position) for b in value.values()}
         for key, default in BUTTONS.items():
             if key in value or not (
@@ -655,6 +688,9 @@ class Appearance(Model):
     @field_validator("messages")
     @classmethod
     def extend_legacy_messages(cls, value: dict[str, Message]) -> dict[str, Message]:
+        old = _message("فقط اگه پولی نفرستادی، درخواست رو لغو کن.")
+        if value.get("pay_cancel") == old:
+            value["pay_cancel"] = MESSAGES["pay_cancel"].model_copy()
         for key, group in MESSAGE_GROUP.items():
             if group != "main" and key not in value:
                 value[key] = MESSAGES[key].model_copy()

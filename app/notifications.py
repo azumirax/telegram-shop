@@ -41,6 +41,7 @@ class Notice:
     reason: str
     balance_after: int | None
     method: str
+    sandbox: bool = False
 
 
 async def claim(shop: Shop) -> Notice | None:
@@ -59,7 +60,7 @@ async def claim(shop: Shop) -> Notice | None:
                 FROM selected WHERE n.event_id=selected.event_id RETURNING n.event_id
             )
             SELECT c.event_id,e.state,e.deposit_id,d.user_id,d.amount,
-                e.reason,j.balance_after,d.method
+                e.reason,j.balance_after,d.method,d.sandbox
             FROM claimed c JOIN shop.deposit_events e ON c.event_id=e.id
             JOIN shop.deposits d ON e.deposit_id=d.id
             LEFT JOIN shop.journal j ON j.deposit_id=d.id
@@ -75,7 +76,11 @@ async def claim(shop: Shop) -> Notice | None:
 
 
 async def send_notice(bot: Bot, n: Notice, app: Appearance) -> None:
-    if n.state == "settled":
+    if n.sandbox and n.state == "settled":
+        message = app.messages["notice_gateway_test"].render(
+            "", "", amount=money(n.amount, app), reference=str(n.deposit_id)
+        )
+    elif n.state == "settled":
         if n.balance_after is None:
             raise ValueError("Missing balance")
         message = app.messages["notice_success"].render(
