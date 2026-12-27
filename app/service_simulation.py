@@ -156,6 +156,11 @@ async def serve_services(shop: Shop, data_key: SecretStr) -> None:
         sales,
         {name: Simulator(shop, name, sales) for name in ("trial-a", "trial-b")},
     )
+    from app.fragment_dispatch import Dispatcher as Fragment
+    from app.fragment_sales import Sales
+
+    fragment = Fragment(shop, Sales(sales.data))
+    fragment_cursor: UUID | None = None
     cursor: UUID | None = None
     while True:
         try:
@@ -163,6 +168,7 @@ async def serve_services(shop: Shop, data_key: SecretStr) -> None:
             for key in page:
                 cursor = key
                 await worker.process(key)
+            fragment_cursor = await fragment.pending(fragment_cursor)
             if len(page) < 50:
                 cursor = None
         except (

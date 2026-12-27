@@ -34,6 +34,7 @@ class OrderRow:
     fee_nano: int | None
     profit: int | None
     receipt: str | None
+    breakdown: dict[str, int] | None = None
 
 
 @dataclass(frozen=True)
@@ -52,6 +53,7 @@ _ORDERS = """
     SELECT o.id, o.payment_id, o.total, s.nano, e.at,
       CASE WHEN o.state='quoted' AND o.expires_at<=statement_timestamp()
            THEN 'expired' ELSE o.state END AS state,
+      e.detail->'breakdown' AS breakdown,
       -j.amount AS paid,r.cost,r.fee,r.fee_units AS fee_nano,r.profit,
       CASE WHEN o.state='delivered' THEN encode(r.receipt,'hex') END AS receipt
     FROM shop.orders o

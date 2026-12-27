@@ -98,6 +98,7 @@ async def create_order(
     expires: datetime,
     *,
     sandbox: bool,
+    payment_id: UUID | None = None,
 ) -> Order:
     if type(total) is not int or total <= 0 or (action.profile.trial and not sandbox):
         raise ValueError("Invalid terms")
@@ -111,7 +112,7 @@ async def create_order(
             "uid": action.profile.user_id,
             "service": service,
             "total": total,
-            "payment": uuid4(),
+            "payment": payment_id or uuid4(),
             "test": sandbox,
             "created": created,
             "expires": expires,
@@ -188,6 +189,7 @@ async def finish(
     cost: int,
     fee: int,
     fee_units: int,
+    breakdown: dict[str, int] | None = None,
 ) -> Stage:
     if (
         order.user_id != action.profile.user_id
@@ -215,7 +217,13 @@ async def finish(
             "units": fee_units,
         },
     )
-    await _transition(action.db, order, stage, reason)
+    await _transition(
+        action.db,
+        order,
+        stage,
+        reason,
+        detail={"breakdown": breakdown} if breakdown else None,
+    )
     if delivered:
         await post_trade(
             action, order.id, -order.total, wallet.balance, sandbox=order.sandbox

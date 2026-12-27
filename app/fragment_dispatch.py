@@ -1,0 +1,294 @@
+"""ثبت پایدار پیش از ارسال ساختگی. بازیابی فقط با استعلام مدرک همان خرید."""
+
+from dataclasses import dataclass
+from hashlib import sha256
+from uuid import UUID
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncConnection
+
+from app import orders
+from app.customers import CustomerAction
+from app.fragment_policy import PURCHASE_WALLET, audit, current, fault
+from app.fragment_sales import Sale, Sales
+from app.orders import Stage
+from app.service_settings import trial_owner
+from app.shop import ConflictError, Shop
+from app.ton_allocation import allocate
+from app.ton_sales import inventory
+from app.wallet import _now
+
+
+async def release(
+    account: CustomerAction, sale: Sale, reason: str, note: str = ""
+) -> Stage:
+    if sale.order.state != Stage.RESERVED:
+        raise ConflictError
+    await audit(
+        account.db,
+        sale.order.user_id,
+        sale.order.id,
+        reason,
+        {"reason": note} if note else None,
+    )
+    return await orders.finish(
+        account,
+        sale.order,
+        delivered=False,
+        reason=reason,
+        receipt=None,
+        cost=0,
+        fee=0,
+        fee_units=0,
+    )
+
+
+def delivery(sale: Sale) -> bytes:
+    # فقط در شبیه‌ساز. شامل شناسه پرداخت، سفارش، گیرنده، نوع، بسته و برندگان است.
+    return sha256(b"sandbox:delivery:" + sale.digest).digest()
+
+
+@dataclass(frozen=True)
+class Dispatcher:
+    shop: Shop
+    sales: Sales
+
+    @property
+    def actor(self) -> int:
+        return self.shop.trial_owner_id
+
+    async def account(self, db: AsyncConnection, key: UUID) -> CustomerAction:
+        await trial_owner(self.shop, db, self.actor)
+        account = await orders.worker_account(db, key)
+        if account.profile.user_id != self.actor:
+            raise PermissionError
+        return account
+
+    async def claim(self, key: UUID) -> bool:
+        async with self.shop.engine.begin() as db:
+            account = await self.account(db, key)
+            version = await current(db, lock=True)
+            try:
+                sale = await self.sales.read(account, key)
+            except ValueError:
+                await fault(db, self.actor, key, security=True)
+                return False
+            if sale.order.state != Stage.RESERVED:
+                return False
+            now = await _now(db)
+            if sale.order.expires_at <= now or sale.invoice.valid_until <= int(
+                now.timestamp()
+            ):
+                await release(account, sale, "expired")
+                return False
+            if version.paused or version.revision != sale.revision:
+                await release(account, sale, "paused")
+                return False
+            if sale.needs_approval:
+                return False
+            if await db.scalar(
+                text("""SELECT EXISTS(SELECT FROM shop.fragment_sales s JOIN shop.orders o
+            ON o.id=s.order_id WHERE s.wallet=:wallet AND o.state='unknown')"""),
+                {"wallet": PURCHASE_WALLET},
+            ):
+                return False
+            try:
+                fresh, _ = await self.sales.recheck(db, version, sale)
+            except (ValueError, ConflictError):
+                await release(account, sale, "price")
+                return False
+            except OSError:
+                # شکست منبع قیمت پیش از ارسال، هیچ تراکنشی در راه نیست.
+                await release(account, sale, "unavailable")
+                await fault(db, self.actor, key)
+                return False
+            seqno = int(
+                await db.scalar(
+                    text("""SELECT count(*) FROM shop.order_events
+            WHERE state='unknown' AND detail->>'fragment_wallet'=:wallet"""),
+                    {"wallet": str(PURCHASE_WALLET)},
+                )
+            )
+            if seqno >= 2**32:
+                await fault(db, self.actor, key, security=True)
+                return False
+            await orders.mark_dispatch(
+                db,
+                sale.order,
+                sale.digest,
+                {
+                    "fragment_wallet": str(PURCHASE_WALLET),
+                    "seqno": seqno,
+                    "fee": fresh.fee,
+                },
+            )
+            return True
+
+    async def simulate_once(self, key: UUID) -> None:
+        """فقط یک بار بعد از commit قصد. روی مسیر استعلام هرگز صدا زده نمی‌شود."""
+        async with self.shop.engine.begin() as db:
+            account = await self.account(db, key)
+            sale = await self.sales.read(account, key)
+            v = await current(db, lock=True)
+            if (
+                sale.order.state != Stage.UNKNOWN
+                or v.paused
+                or sale.revision != v.revision
+            ):
+                return
+            event = (
+                await db.execute(
+                    text("""
+             SELECT reference,detail FROM shop.order_events WHERE order_id=:key AND state='unknown'
+            """),
+                    {"key": key},
+                )
+            ).one()
+            if sale.digest != event.reference:
+                await fault(db, self.actor, key, security=True)
+                return
+            if sale.invoice.valid_until <= int((await _now(db)).timestamp()):
+                return
+            # هزینه ساختگی متغیر زیر سقف، جدا از برآورد و ذخیره
+            estimated = int(event.detail["fee"])
+            paid = estimated - estimated // 10
+            await db.execute(
+                text("""
+                INSERT INTO shop.ton_simulated(payment_id,message,fee) VALUES(:payment,:digest,:fee)
+            """),
+                {"payment": sale.order.payment_id, "digest": sale.digest, "fee": paid},
+            )
+            await audit(db, self.actor, key, "transfer")
+
+    async def lookup(self, db: AsyncConnection, sale: Sale) -> bytes | None:
+        # پاسخ قطعی محلی جدا از رخداد انتقال، از پیش در همان تمرین تایید می‌شود.
+        proof: bytes | None = await db.scalar(
+            text("""SELECT decode(detail->>'receipt','hex') FROM shop.fragment_audit
+        WHERE order_id=:key AND reason='evidence'"""),
+            {"key": sale.order.id},
+        )
+
+        return proof
+
+    async def simulate_delivery(self, key: UUID) -> None:
+        async with self.shop.engine.begin() as db:
+            account = await self.account(db, key)
+            sale = await self.sales.read(account, key)
+            if sale.order.state == Stage.UNKNOWN and await db.scalar(
+                text("""
+                SELECT EXISTS(SELECT FROM shop.ton_simulated WHERE payment_id=:payment AND message=:digest)
+            """),
+                {"payment": sale.order.payment_id, "digest": sale.digest},
+            ):
+                await audit(
+                    db, self.actor, key, "evidence", {"receipt": delivery(sale).hex()}
+                )
+
+    async def status(self, key: UUID) -> Stage:
+        async with self.shop.engine.begin() as db:
+            account = await self.account(db, key)
+            order = await orders.get_order(account, key)
+            if not order.service.startswith("fragment_"):
+                raise PermissionError
+            if order.state != Stage.UNKNOWN:
+                return order.state
+            try:
+                sale = await self.sales.read(account, key)
+            except ValueError:
+                await fault(db, self.actor, key, security=True)
+                return Stage.UNKNOWN
+            transfer = (
+                await db.execute(
+                    text("""
+            SELECT t.message,t.fee,e.reference,e.detail FROM shop.order_events e
+            LEFT JOIN shop.ton_simulated t ON t.payment_id=:payment
+            WHERE e.order_id=:key AND e.state='unknown'
+            """),
+                    {"payment": sale.order.payment_id, "key": key},
+                )
+            ).one()
+            proof = await self.lookup(db, sale)
+            if (
+                transfer.reference != sale.digest
+                or transfer.detail["fragment_wallet"] != str(PURCHASE_WALLET)
+                or (
+                    proof is not None
+                    and (proof != delivery(sale) or not transfer.message)
+                )
+                or (
+                    transfer.message
+                    and (
+                        transfer.message != sale.digest
+                        or transfer.fee > sale.offer.reserve
+                        or transfer.fee > transfer.detail["fee"]
+                    )
+                )
+            ):
+                await fault(db, self.actor, key, security=True)
+                return Stage.UNKNOWN
+            if proof is None:
+                if transfer.message or sale.invoice.valid_until > int(
+                    (await _now(db)).timestamp()
+                ):
+                    if not await db.scalar(
+                        text("""SELECT EXISTS(SELECT FROM shop.fragment_audit
+                        WHERE order_id=:key AND reason='unknown')"""),
+                        {"key": key},
+                    ):
+                        await audit(db, self.actor, key, "unknown", alert=True)
+                    return Stage.UNKNOWN
+                # فقط در شبیه‌ساز: نبود ارسال زیر همان قفل و پس از پایان مهلت، قطعی است.
+                await fault(db, self.actor, key)
+                return await orders.finish(
+                    account,
+                    order,
+                    delivered=False,
+                    reason="rejected",
+                    receipt=None,
+                    cost=0,
+                    fee=0,
+                    fee_units=0,
+                )
+            await current(db, lock=True)
+            stock = await inventory(db, PURCHASE_WALLET)
+            cost, fee = stock.expense(sale.nano, transfer.fee)
+            detail = await allocate(db, PURCHASE_WALLET, cost, fee)
+            await audit(db, self.actor, key, "delivered")
+            return await orders.finish(
+                account,
+                order,
+                delivered=True,
+                reason="delivered",
+                receipt=proof,
+                cost=cost,
+                fee=fee,
+                fee_units=transfer.fee,
+                breakdown=detail,
+            )
+
+    async def process(self, key: UUID) -> Stage:
+        if await self.claim(key):
+            try:
+                await self.simulate_once(key)
+                await self.simulate_delivery(key)
+            except OSError:
+                async with self.shop.engine.begin() as db:
+                    await fault(db, self.actor, key)
+                return Stage.UNKNOWN
+        return await self.status(key)
+
+    async def pending(self, after: UUID | None) -> UUID | None:
+        async with self.shop.engine.connect() as db:
+            keys = (
+                await db.scalars(
+                    text("""
+              SELECT o.id FROM shop.orders o JOIN shop.fragment_sales s ON s.order_id=o.id
+              WHERE s.wallet=:wallet AND o.user_id=:actor AND o.state IN ('reserved','unknown')
+              AND (CAST(:after AS uuid) IS NULL OR o.id>:after) ORDER BY o.id LIMIT 25
+            """),
+                    {"wallet": PURCHASE_WALLET, "actor": self.actor, "after": after},
+                )
+            ).all()
+        for key in keys:
+            await self.process(key)
+        return keys[-1] if len(keys) == 25 else None
