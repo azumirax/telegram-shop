@@ -569,7 +569,7 @@ class Flow:
             if sale.order.state == Stage.QUOTED:
                 await orders.expire(self.a, sale.order)
             return await self.review(sale, "sv_expired")
-        if sale.revision != version.revision:
+        if not await version.accepts(self.a.db, sale.revision, sale.product.kind):
             return await self.review(sale, "sv_changed")
         if (
             cmd == "sv_confirm"

@@ -1,5 +1,6 @@
 """درگاه وب. کنترل مجوز تغییر در تراکنش سرویس مشترک انجام می‌شود."""
 
+import hmac
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -78,10 +79,24 @@ def _state(request: Request, user: Session, snapshot: Snapshot) -> dict[str, obj
     manager = None
     if owner and policy.manager_id is not None:
         manager = {"name": snapshot.manager_name, "grants": sorted(policy.grants)}
+    trial = owner and _shop(request).trial_owner_id == user.actor_id
+    scope = None
+    if (
+        trial
+        and (key := getattr(request.app.state, "data_key", None))
+        and key.get_secret_value()
+    ):
+        # فقط مرز حافظه موقت فرم پس از ورود دوباره. هیچ مجوزی از این مقدار گرفته نمی‌شود.
+        scope = hmac.digest(
+            key.get_secret_value().encode(),
+            f"sales-draft:{user.actor_id}".encode(),
+            "sha256",
+        ).hex()
     return {
         "csrf": user.csrf,
         "role": role.value,
-        "services_trial": owner and _shop(request).trial_owner_id == user.actor_id,
+        "services_trial": trial,
+        "sales_scope": scope,
         "name": snapshot.owner_name if owner else snapshot.manager_name,
         "permissions": permissions,
         "manager": manager,

@@ -295,7 +295,7 @@ class Sales:
         self, db: AsyncConnection, version: Version, sale: Sale
     ) -> tuple[Offer, bool]:
         rules = version.active()
-        if version.revision != sale.revision:
+        if not await version.accepts(db, sale.revision, sale.product.kind):
             raise ConflictError
         stock = await inventory(db, PURCHASE_WALLET)
         fresh = self.price(sale.product, stock)

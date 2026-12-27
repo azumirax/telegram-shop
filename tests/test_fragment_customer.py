@@ -267,6 +267,9 @@ def test_price_expiry_and_failure(monkeypatch: pytest.MonkeyPatch, k: Kind) -> N
         await t.choose(k)
         old = c.dialog.service_id
         assert old
+        monkeypatch.setattr(
+            c.store, "scalar", AsyncMock(return_value=False), raising=False
+        )
         t.version = replace(t.version, revision=2)
         await c.clicks("sv_confirm")
         assert "sv_renew" in c.actions() and "sv_confirm" not in c.actions()
@@ -389,5 +392,24 @@ def test_owner_gate_and_paused_menu(monkeypatch: pytest.MonkeyPatch) -> None:
         c.store.snap = replace(c.store.snap, trial_owner_id=0)
         await c.say(BUTTONS["services"].label)
         assert not any(x.startswith("fg_") for x in c.actions())
+
+    asyncio.run(scenario())
+
+
+def test_unrelated_price_edit_does_not_replace_quote(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def scenario() -> None:
+        trial = Trial(monkeypatch)
+        await trial.choose("stars")
+        key = trial.c.dialog.service_id
+        assert key
+        unchanged = AsyncMock(return_value=True)
+        monkeypatch.setattr(trial.c.store, "scalar", unchanged, raising=False)
+        trial.version = replace(trial.version, revision=2)
+        await trial.c.clicks("sv_confirm")
+        assert trial.c.dialog.service_id == key and trial.confirmations == 1
+        assert unchanged.await_args is not None
+        assert unchanged.await_args.args[1]["kind"] == "stars"
 
     asyncio.run(scenario())

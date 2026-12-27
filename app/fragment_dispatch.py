@@ -81,7 +81,7 @@ class Dispatcher:
             ):
                 await release(account, sale, "expired")
                 return False
-            if version.paused or version.revision != sale.revision:
+            if not await version.accepts(db, sale.revision, sale.product.kind):
                 await release(account, sale, "paused")
                 return False
             if sale.needs_approval:
@@ -130,10 +130,8 @@ class Dispatcher:
             account = await self.account(db, key)
             sale = await self.sales.read(account, key)
             v = await current(db, lock=True)
-            if (
-                sale.order.state != Stage.UNKNOWN
-                or v.paused
-                or sale.revision != v.revision
+            if sale.order.state != Stage.UNKNOWN or not await v.accepts(
+                db, sale.revision, sale.product.kind
             ):
                 return
             event = (

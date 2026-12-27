@@ -17,7 +17,16 @@ from app.customers import CustomerAction, locked_profile
 from app.fragment_api import Change, commit, report
 from app.fragment_dispatch import Dispatcher
 from app.fragment_intents import Intents
-from app.fragment_policy import KINDS, PURCHASE_WALLET, Policy, current, save, used
+from app.fragment_policy import (
+    KINDS,
+    PURCHASE_WALLET,
+    Caps,
+    Draft,
+    Policy,
+    current,
+    save,
+    used,
+)
 from app.fragment_sales import Offer, Sales, simulation
 from app.fragment_source import Product
 from app.orders import Stage
@@ -159,8 +168,8 @@ async def exercise(engine: AsyncEngine) -> None:
             "products": {
                 k: {
                     "enabled": True,
-                    "min_units": 1,
-                    "max_units": 100000,
+                    "min_units": 50 if k == "stars" else 1,
+                    "max_units": 10000 if k != "premium" else 12,
                     "markup_bps": 0,
                     "markup_toman": 300,
                     "max_fee_toman": 200,
@@ -171,12 +180,102 @@ async def exercise(engine: AsyncEngine) -> None:
             },
         }
     )
-    await change("configure", value=limits)
+
+    async def set_caps(policy: Policy) -> None:
+        await change(
+            "configure",
+            section="limits",
+            change_id=uuid4(),
+            value=policy.model_dump(include=set(Caps.model_fields)),
+        )
+
+    parts = Draft.from_policy(limits)
+    snapshot = await report(shop, owner)
+    assert snapshot["completed"] == [] and not snapshot["ready"]
+    await set_caps(limits)
+    snapshot = await report(shop, owner)
+    assert (
+        snapshot["completed"] == ["limits"]
+        and not snapshot["ready"]
+        and snapshot["paused"]
+    )
+    try:
+        await change("resume")
+    except ConflictError:
+        pass
+    else:
+        raise AssertionError
+    # دو ثبت با نسخه یکسان حتی با شناسه‌های متفاوت فقط یک برنده دارند.
+    race = [
+        Change.model_validate(
+            {
+                "revision": snapshot["revision"],
+                "confirmed": True,
+                "reason": "آزمون رقابت",
+                "action": "configure",
+                "change_id": uuid4(),
+                "section": "drift",
+                "value": {"drift_bps": 0},
+            }
+        )
+        for _ in range(2)
+    ]
+    race_results = await asyncio.gather(
+        *(commit(shop, owner, c) for c in race), return_exceptions=True
+    )
+    assert (
+        race_results.count(None) == 1
+        and sum(isinstance(v, ConflictError) for v in race_results) == 1
+    )
+    snapshot = await report(shop, owner)
+    entries = snapshot["history"]
+    assert isinstance(entries, list) and entries[0]["change_id"] == str(
+        race[race_results.index(None)].change_id
+    )
+    assert snapshot["completed"] == ["limits", "drift"] and snapshot["paused"]
+    await change("configure", section="drift", change_id=uuid4(), value=parts.drift)
+    for k in KINDS:
+        await change(
+            "configure", section=k, change_id=uuid4(), value=limits.products[k]
+        )
+        partial = await report(shop, owner)
+        assert not partial["ready"] and partial["paused"] and not partial["orders"]
+        assert (
+            partial["stock"] == snapshot["stock"]
+            and partial["used"] == snapshot["used"]
+        )
+    try:
+        await quote(products[0])
+    except ConflictError:
+        pass
+    else:
+        raise AssertionError
+    await change("configure", section="circuit", change_id=uuid4(), value=parts.circuit)
     assert await paused()
+    async with engine.begin() as db:
+        assert (await current(db)).value == limits
     await change("resume")
+    print("passed empty setup, all sections, stale revision, explicit zero, activation")
     for product in products:
         key = await quote(product)
         assert set(await asyncio.gather(confirm(key), confirm(key))) == {Stage.RESERVED}
+        if product.kind == "stars":
+            held_before = await balance()
+            report_before = await report(shop, owner)
+            await change(
+                "configure",
+                section="premium",
+                change_id=uuid4(),
+                value=limits.products["premium"].model_copy(
+                    update={"markup_toman": 301}
+                ),
+            )
+            after = await report(shop, owner)
+            assert (
+                after["stock"] == report_before["stock"]
+                and after["used"] == report_before["used"]
+            )
+            assert held_before == await balance()
         with patch.object(Dispatcher, "simulate_delivery", side_effect=TimeoutError):
             assert await worker.process(key) == Stage.UNKNOWN
         held = await balance()
@@ -187,6 +286,12 @@ async def exercise(engine: AsyncEngine) -> None:
             Stage.DELIVERED
         }
         assert await balance() == held
+        detail = (await report(shop, owner, key))["orders"]
+        assert (
+            isinstance(detail, list)
+            and len(detail) == 1
+            and len(detail[0]["receipt"]) == 64
+        )
         async with engine.connect() as db:
             for table in ("journal", "order_results"):
                 assert (
@@ -223,6 +328,7 @@ async def exercise(engine: AsyncEngine) -> None:
     summary = await report(shop, owner)
     assert isinstance(summary["orders"], list)
     for item in summary["orders"]:
+        assert item["receipt"] is None
         if item["state"] == "delivered":
             assert int(item["profit"]) == int(item["total"]) - int(item["fee"]) - int(
                 item["cost"]
@@ -233,7 +339,7 @@ async def exercise(engine: AsyncEngine) -> None:
         assert await inventory(db, SALE_WALLET) == original
         assert (await inventory(db, PURCHASE_WALLET)).held == 0
     manual = limits.model_copy(update={"auto_nano": 0})
-    await change("configure", value=manual)
+    await set_caps(manual)
     key = await quote(products[0])
     await confirm(key)
     assert await worker.process(key) == Stage.RESERVED
@@ -245,7 +351,7 @@ async def exercise(engine: AsyncEngine) -> None:
     assert await worker.process(key) == Stage.FAILED
     async with engine.begin() as db:
         await save(db, owner, await current(db), "manual", "توقف")
-    await change("configure", value=limits)
+    await set_caps(limits)
     assert await paused()
     await change("resume")
     key = await quote(products[0])
@@ -256,6 +362,10 @@ async def exercise(engine: AsyncEngine) -> None:
     with patch.object(Dispatcher, "lookup", new=AsyncMock(return_value=b"forged")):
         assert await worker.status(key) == Stage.UNKNOWN
     assert await paused()
+    await change(
+        "configure", section="drift", change_id=uuid4(), value={"drift_bps": 0}
+    )
+    assert (await report(shop, owner))["cause"] == "security"
     await worker.simulate_delivery(key)
     assert await worker.status(key) == Stage.DELIVERED
     assert await paused()
@@ -283,7 +393,7 @@ async def exercise(engine: AsyncEngine) -> None:
                 "day_nano": cap,
             }
         )
-        await change("configure", value=limited)
+        await set_caps(limited)
         first, second = await quote(unit), await quote(unit)
         results = await asyncio.gather(
             confirm(first), confirm(second), return_exceptions=True
@@ -293,7 +403,7 @@ async def exercise(engine: AsyncEngine) -> None:
             and sum(isinstance(v, ConflictError) for v in results) == 1
         )
         key = (first, second)[results.index(Stage.RESERVED)]
-        await change("configure", value=limits)
+        await set_caps(limits)
         assert await worker.process(key) == Stage.FAILED
 
     def offline(item: Product, stock: Stock) -> Offer:
@@ -304,6 +414,15 @@ async def exercise(engine: AsyncEngine) -> None:
         await confirm(key)
         assert await Dispatcher(shop, Sales(data, offline)).process(key) == Stage.FAILED
         assert await paused() == bool(i)
+        if not i:
+            await change(
+                "configure",
+                section="premium",
+                change_id=uuid4(),
+                value=limits.products["premium"].model_copy(
+                    update={"markup_toman": 302}
+                ),
+            )
     assert (await report(shop, owner))["cause"] == "failures"
     try:
         await report(shop, owner + 1)

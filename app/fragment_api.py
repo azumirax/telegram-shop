@@ -6,20 +6,21 @@ from typing import Literal, Self
 from uuid import UUID
 
 from fastapi import APIRouter, Request
-from pydantic import Field, field_validator, model_validator
+from pydantic import UUID4, Field, field_validator, model_validator
 from sqlalchemy import text
 
 from app.finance_api import Confirmed
 from app.fragment_dispatch import Dispatcher, release
 from app.fragment_policy import (
-    KINDS,
     PURCHASE_WALLET,
-    Limits,
-    Policy,
+    Part,
+    Section,
     audit,
     current,
     save,
+    unpack_policy,
     used,
+    validate_part,
 )
 from app.fragment_sales import Sales
 from app.owner_proof import Proof
@@ -38,7 +39,9 @@ router = APIRouter(prefix="/api/sales")
 class Change(Confirmed):
     action: Literal["configure", "resume", "approve", "reject", "supply"]
     revision: int = Field(ge=0, lt=2**63, strict=True)
-    value: Policy | None = None
+    value: Part | None = None
+    section: Section | None = None
+    change_id: UUID4 | None = None
     supply: dict[str, str] | None = None
     order_id: UUID | None = None
 
@@ -51,10 +54,14 @@ class Change(Confirmed):
     def shape(self) -> Self:
         if (
             (self.action == "configure") != (self.value is not None)
+            or (self.action == "configure") != (self.section is not None)
+            or (self.action == "configure") != (self.change_id is not None)
             or (self.action == "supply") != (self.supply is not None)
             or (self.action in ("approve", "reject")) != (self.order_id is not None)
         ):
             raise ValueError("Invalid scope")
+        if self.section and self.value:
+            validate_part(self.section, self.value)
         if self.supply is not None:
             self.document()
         _clean(self.reason, 1, 160)
@@ -84,13 +91,16 @@ def _worker(request: Request) -> Dispatcher:
     return Dispatcher(_shop(request), Sales(PrivateData(request.app.state.data_key)))
 
 
-def _fields(value: dict[str, object]) -> dict[str, object]:
-    if value:
-        return _wire(value)
-    product = {k: "0" for k in Limits.model_fields if k != "enabled"}
+def _history(raw: dict[str, object], action: str) -> dict[str, object]:
+    draft = unpack_policy(raw)
+    operation, _, suffix = action.partition(":")
+    section, _, change_id = suffix.partition(":")
     return {
-        **{k: "0" for k in Policy.model_fields},
-        "products": {k: dict(product, enabled=False) for k in KINDS},
+        "action": operation,
+        "section": section or None,
+        "change_id": change_id or None,
+        "completed": draft.completed(),
+        "value": _wire(draft.fields()),
     }
 
 
@@ -112,6 +122,8 @@ async def report(
         rows = await db.execute(
             text("""
             SELECT o.id,o.service,o.total,o.state,o.created_at,s.amount,s.winners,s.nano,s.fee_estimate,
+            CASE WHEN o.state='delivered' AND CAST(:id AS uuid) IS NOT NULL
+                THEN encode(r.receipt, 'hex') END AS receipt,
             r.cost,r.fee,r.fee_units,r.profit,ev.detail->'breakdown' AS breakdown,
             (o.state='reserved' AND s.nano+s.fee_reserve>(p.value->>'auto_nano')::bigint AND NOT EXISTS(
                 SELECT FROM shop.fragment_audit a WHERE a.order_id=o.id AND a.reason='approved')) needs_approval,
@@ -145,6 +157,7 @@ async def report(
                         "needs_approval": r.needs_approval,
                         "reason": r.reason,
                         "at": r.created_at,
+                        "receipt": r.receipt,
                         "cost": r.cost,
                         "fee": r.fee,
                         "fee_units": r.fee_units,
@@ -157,6 +170,7 @@ async def report(
             )
         if order_id and not items:
             raise PermissionError
+        draft = version.draft()
         return {
             "trial": True,
             "connected": False,
@@ -164,7 +178,9 @@ async def report(
             "paused": version.paused,
             "cause": version.cause,
             "at": version.at,
-            "value": _fields(version.value.model_dump() if version.value else {}),
+            "value": _wire(draft.fields()),
+            "completed": draft.completed(),
+            "ready": bool(version.value and version.value.ready()),
             "stock": _wire(asdict(stock)),
             "used": _wire(dict(await used(db))),
             "orders": items,
@@ -172,10 +188,9 @@ async def report(
                 {
                     "at": h.at,
                     "revision": str(h.revision),
-                    "action": h.action,
+                    **_history(h.value, h.action),
                     "reason": h.reason,
                     "paused": h.paused,
-                    "value": _fields(h.value),
                 }
                 for h in history
             ],
@@ -196,7 +211,7 @@ async def stop(request: Request, user: Current) -> dict[str, object]:
     async with shop.engine.begin() as db:
         await trial_owner(shop, db, user.actor_id)
         v = await current(db, lock=True)
-        if v.cause != "manual":
+        if v.cause not in ("manual", "security", "failures"):
             await save(
                 db, user.actor_id, v, "manual", "توقف فوری پرداخت به درخواست مالک"
             )
@@ -217,8 +232,11 @@ async def challenge(request: Request, user: Current, body: Change) -> dict[str, 
     shop = _shop(request)
     async with shop.engine.begin() as db:
         await trial_owner(shop, db, user.actor_id)
-        if (await current(db)).revision != body.revision:
+        version = await current(db, lock=True)
+        if version.revision != body.revision:
             raise ConflictError
+        if body.action == "resume":
+            version.resume_cause()
     result: dict[str, object] = await _proof(request).begin(user, body.intent())
     return result
 
@@ -266,7 +284,16 @@ async def commit(
                 terms=doc.model_dump(exclude={"reason", "confirmed"}),
             )
         else:
-            await save(db, actor, v, body.action, body.reason, value=body.value)
+            await save(
+                db,
+                actor,
+                v,
+                body.action,
+                body.reason,
+                value=body.value,
+                section=body.section,
+                change_id=body.change_id,
+            )
 
 
 @router.post("/change")

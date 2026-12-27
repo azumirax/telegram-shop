@@ -3,7 +3,7 @@
 import json
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Self, get_args
+from typing import Literal, Self, cast, get_args
 from uuid import UUID
 
 from pydantic import Field, model_validator
@@ -40,31 +40,70 @@ class Limits(RuleModel):
             raise ValueError("Incomplete pricing")
         return self
 
+    def check_product(self, kind: Kind) -> None:
+        if not self.enabled:
+            return
+        lo, hi = self.min_units, self.max_units
+        if (
+            (kind == "stars" and (lo < 50 or hi > 10_000_000))
+            or (kind == "premium" and not any(lo <= n <= hi for n in (3, 6, 12)))
+            or (kind == "giveaway_stars" and hi > 10_000)
+            or (kind == "giveaway_premium" and hi > 24_000)
+        ):
+            raise ValueError("Invalid range for product")
 
-class Policy(RuleModel):
+
+class Caps(RuleModel):
     order_nano: Positive
     auto_nano: Nonnegative
     minute_nano: Positive
     hour_nano: Positive
     day_nano: Positive
-    drift_bps: int = Field(ge=0, le=10000)
-    failures: int = Field(gt=0, lt=2**31)
-    window_seconds: int = Field(gt=0, lt=2**31)
-    warn_bps: int = Field(gt=0, le=10000)
-    products: dict[Kind, Limits]
 
     @model_validator(mode="after")
-    def valid(self) -> Self:
+    def ordered(self) -> Self:
         if (
-            set(self.products) != set(KINDS)
-            or not self.auto_nano
+            not self.auto_nano
             <= self.order_nano
             <= self.minute_nano
             <= self.hour_nano
             <= self.day_nano
         ):
-            raise ValueError("Invalid coverage or caps")
+            raise ValueError("Invalid caps")
         return self
+
+
+class Drift(RuleModel):
+    drift_bps: int = Field(ge=0, le=10000)
+
+
+class Circuit(RuleModel):
+    failures: int = Field(gt=0, lt=2**31)
+    window_seconds: int = Field(gt=0, lt=2**31)
+    warn_bps: int = Field(gt=0, le=10000)
+
+
+Section = Literal["limits", "drift", "circuit"] | Kind
+Part = Caps | Drift | Circuit | Limits
+GROUPS: dict[str, type[Part]] = {"limits": Caps, "drift": Drift, "circuit": Circuit}
+OFF = Limits.model_validate(
+    {k: False if k == "enabled" else 0 for k in Limits.model_fields}
+)
+
+
+class Policy(Caps, Drift, Circuit):
+    products: dict[Kind, Limits]
+
+    @model_validator(mode="after")
+    def valid(self) -> Self:
+        if set(self.products) != set(KINDS):
+            raise ValueError("Invalid coverage")
+        return self
+
+    def ready(self) -> bool:
+        for kind, rule in self.products.items():
+            rule.check_product(kind)
+        return any(rule.enabled for rule in self.products.values())
 
     def limits(self, item: Product) -> Limits:
         rule = self.products[item.kind]
@@ -74,6 +113,68 @@ class Policy(RuleModel):
         return rule
 
 
+class Draft(RuleModel):
+    """نبودن کلید با صفر صریح فرق دارد. فقط نسخه ناقص در این قالب ذخیره می‌شود."""
+
+    limits: Caps | None = None
+    drift: Drift | None = None
+    circuit: Circuit | None = None
+    products: dict[Kind, Limits] = Field(default_factory=dict)
+
+    @classmethod
+    def from_policy(cls, policy: Policy) -> Self:
+        return cls.model_validate(
+            {
+                **{
+                    name: policy.model_dump(include=set(model.model_fields))
+                    for name, model in GROUPS.items()
+                },
+                "products": policy.products,
+            }
+        )
+
+    def fields(self) -> dict[str, object]:
+        fields: dict[str, object] = {k: 0 for k in Policy.model_fields}
+        for part in (self.limits, self.drift, self.circuit):
+            if part is not None:
+                fields.update(part.model_dump())
+        fields["products"] = {k: self.products.get(k, OFF).model_dump() for k in KINDS}
+        return fields
+
+    def completed(self) -> list[str]:
+        return [key for key in GROUPS if getattr(self, key) is not None] + [
+            k for k in KINDS if self.products.get(k, OFF) != OFF
+        ]
+
+    def policy(self) -> Policy | None:
+        if not (self.limits and self.drift and self.circuit):
+            return None
+        return Policy.model_validate(self.fields())
+
+    def patch(self, section: Section, value: Part) -> Self:
+        validate_part(section, value)
+        if isinstance(value, Limits):
+            return self.model_copy(
+                update={"products": {**self.products, section: value}}
+            )
+        return self.model_copy(update={section: value})
+
+
+def validate_part(section: Section, value: Part) -> None:
+    if type(value) is not GROUPS.get(section, Limits):
+        raise ValueError("Invalid section")
+    if isinstance(value, Limits):
+        value.check_product(cast(Kind, section))
+
+
+def unpack_policy(raw: dict[str, object]) -> Draft:
+    if not raw:
+        return Draft()
+    if set(raw) == {"draft"}:
+        return Draft.model_validate(raw["draft"])
+    return Draft.from_policy(Policy.model_validate(raw))
+
+
 @dataclass(frozen=True)
 class Version:
     revision: int = 0
@@ -81,6 +182,45 @@ class Version:
     paused: bool = True
     cause: str = "unconfigured"
     at: datetime | None = None
+
+    partial: Draft | None = None
+
+    def draft(self) -> Draft:
+        return Draft.from_policy(self.value) if self.value else self.partial or Draft()
+
+    def resume_cause(self) -> str:
+        if not self.paused:
+            raise ConflictError
+        if self.value and self.value.ready():
+            return ""
+        if self.cause == "manual":
+            return "unconfigured"  # رفع توقف دستی تون، بدون فعال شدن فرگمنت
+        raise ConflictError
+
+    async def accepts(self, db: AsyncConnection, revision: int, kind: Kind) -> bool:
+        """همه نسخه‌های میانی باید پیوسته، فعال و برای همین خدمت یکسان باشند."""
+        if self.paused or not self.value or not 0 < revision <= self.revision:
+            return False
+        if revision == self.revision:
+            return True
+        result = await db.scalar(
+            text("""
+            SELECT count(*)=:expected AND bool_and(
+                NOT paused AND value - 'products' = snapshot - 'products'
+                AND coalesce((value->'products'->CAST(:kind AS text)) =
+                             (snapshot->'products'->CAST(:kind AS text)), false))
+            FROM shop.fragment_policy CROSS JOIN (SELECT CAST(:snapshot AS jsonb) AS snapshot) x
+            WHERE revision BETWEEN :first AND :last
+        """),
+            {
+                "expected": self.revision - revision + 1,
+                "first": revision,
+                "last": self.revision,
+                "kind": kind,
+                "snapshot": self.value.model_dump_json(),
+            },
+        )
+        return result is True
 
     def active(self) -> Policy:
         if self.paused or not self.value:
@@ -100,13 +240,11 @@ async def current(db: AsyncConnection, *, lock: bool = False) -> Version:
     ).one_or_none()
     if not row:
         return Version()
-    return Version(
-        row.revision,
-        Policy.model_validate(row.value) if row.value else None,
-        row.paused,
-        row.cause,
-        row.at,
-    )
+    partial = unpack_policy(row.value) if "draft" in row.value else None
+    policy = Policy.model_validate(row.value) if row.value and not partial else None
+    if not row.paused and not policy:
+        raise ConflictError
+    return Version(row.revision, policy, row.paused, row.cause, row.at, partial)
 
 
 async def emergency(db: AsyncConnection) -> bool:
@@ -121,24 +259,36 @@ async def save(
     action: str,
     reason: str,
     *,
-    value: Policy | None = None,
+    section: Section | None = None,
+    value: Part | None = None,
+    change_id: UUID | None = None,
 ) -> None:
-    if version.revision != (await current(db, lock=True)).revision:
+    if version != await current(db, lock=True):
         raise ConflictError
-    if action == "configure" and value:
+    draft = version.draft()
+    policy = version.value
+    if action == "configure" and section and value and change_id and change_id.int:
+        draft = draft.patch(section, value)
+        policy = draft.policy()
         cause = version.cause
-    elif (
-        action == "resume"
-        and version.paused
-        and (version.value or version.cause != "unconfigured")
-        and value is None
-    ):
-        cause = "" if version.value else "unconfigured"
-    elif action in ("manual", "security", "failures") and value is None:
+        if not cause and not (policy and policy.ready()):
+            cause = "unconfigured"
+        action = f"configure:{section}:{change_id}"
+    elif any(v is not None for v in (value, section, change_id)):
+        raise ConflictError
+    elif action == "resume":
+        cause = version.resume_cause()
+    elif action in ("manual", "security", "failures"):
         cause = action
     else:
         raise ConflictError
-    policy = value or version.value
+    raw = (
+        policy.model_dump()
+        if policy
+        else {"draft": draft.model_dump(exclude_none=True)}
+        if draft != Draft()
+        else {}
+    )
     await db.execute(
         text("""
     INSERT INTO shop.fragment_policy(revision,actor,value,paused,cause,action,reason)
@@ -147,7 +297,7 @@ async def save(
         {
             "v": version.revision + 1,
             "actor": actor,
-            "data": policy.model_dump_json() if policy else "{}",
+            "data": json.dumps(raw),
             "paused": bool(cause),
             "cause": cause,
             "action": action,
@@ -215,10 +365,11 @@ async def fault(
         count = await db.scalar(
             text("""
             SELECT count(DISTINCT order_id) FROM shop.fragment_audit WHERE reason='failures'
-            AND at>=:changed AND at>clock_timestamp()-make_interval(secs=>:seconds)
+            AND at>=COALESCE((SELECT max(at) FROM shop.fragment_policy WHERE action='resume'), '-infinity')
+            AND at>clock_timestamp()-make_interval(secs=>:seconds)
             AND id>COALESCE((SELECT max(id) FROM shop.fragment_audit WHERE reason='delivered'),0)
         """),
-            {"seconds": rules.window_seconds, "changed": version.at},
+            {"seconds": rules.window_seconds},
         )
         if count < rules.failures:
             return

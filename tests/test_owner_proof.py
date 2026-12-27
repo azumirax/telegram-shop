@@ -440,3 +440,51 @@ def test_disabled_and_cache_failure(settings: Settings, cache: Cache) -> None:
     with pytest.raises(HTTPException) as error:
         asyncio.run(issue(OwnerProof(redis, settings)))
     assert error.value.status_code == 503
+
+
+@pytest.mark.parametrize("scenario", ["expired", "substitution", "replay"])
+def test_sales_section_passkey(settings: Settings, cache: Cache, scenario: str) -> None:
+    from uuid import uuid4
+
+    from app.fragment_api import Change
+
+    device = Device()
+    store = OwnerProof(
+        cache.redis, settings.model_copy(update={"owner_passkeys": device.enroll()})
+    )
+    patch = {
+        "revision": "7",
+        "action": "configure",
+        "section": "stars",
+        "confirmed": True,
+        "change_id": str(uuid4()),
+        "reason": "آزمون قیمت",
+        "value": {
+            "min_units": 50,
+            "max_units": 100,
+            "enabled": True,
+            "quote_seconds": 60,
+            "max_fee_toman": 1,
+            "min_profit_toman": 1,
+            "markup_toman": 100,
+            "markup_bps": 0,
+        },
+    }
+    intent = Change.model_validate(patch).intent()
+
+    async def run() -> None:
+        token = str((await store.begin(USER, intent))["challenge"])
+        proof = Proof(challenge=token, assertion=device.assertion(token))
+        other = intent
+        if scenario == "expired":
+            cache.entries.clear()
+        elif scenario == "substitution":
+            other = Change.model_validate(
+                {**patch, "section": "giveaway_stars"}
+            ).intent()
+        else:
+            await store.verify(USER, intent, proof)
+        with pytest.raises(HTTPException):
+            await store.verify(USER, other, proof)
+
+    asyncio.run(run())
