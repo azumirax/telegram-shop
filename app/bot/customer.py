@@ -912,7 +912,16 @@ class CustomerFlow:
         if d.page == "ton" or (show_ton and d.page in {"services", "orders"}):
             if show_ton and self.ton is not None and not a.profile.trial:
                 a = replace(a, profile=replace(a.profile, trial=True))
-            view = await ton_customer.process(a, d, snap, name, self.ton, cmd, msg)
+            extra = []
+            if trial_services and d.page in {"services", "orders"}:
+                extra = await service_customer.menu_rows(
+                    replace(a, profile=replace(a.profile, trial=True)), app, d.page
+                )
+            view = await ton_customer.process(
+                a, d, snap, name, self.ton, cmd, msg, bool(extra)
+            )
+            if extra:
+                view.keys[-1:-1] = extra
             if (
                 trial_services
                 and d.page == "ton"
@@ -920,13 +929,6 @@ class CustomerFlow:
                 and d.ton_step == "credited"
             ):
                 service_customer.return_to_quote(app, view)
-            if trial_services and d.page in {"services", "orders"}:
-                await service_customer.extend_menu(
-                    replace(a, profile=replace(a.profile, trial=True)),
-                    app,
-                    d.page,
-                    view,
-                )
             return view
         if d.page == "support":
             body = app.messages["support"].render(snap.shop_name, name)

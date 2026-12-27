@@ -184,6 +184,13 @@ def test_service_dispatcher(
         assert str(key) in (c.bot.edits[-1].text or "")
         demo.p = replace_policy(demo.p, False)
         await c.say(BUTTONS["orders"].label)
+        assert (
+            c.store.snap.appearance.messages["ton_off"].plain not in c.bot.sent[-1].text
+        )
+        assert (
+            c.store.snap.appearance.messages["ton_empty"].plain
+            not in c.bot.sent[-1].text
+        )
         await c.clicks("sv_history")
         await c.say(str(uuid4()))
         assert c.dialog.hint == "sv_missing"

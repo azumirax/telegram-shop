@@ -253,13 +253,15 @@ class _Flow:
         line(v, self.app, "ton_missing", amount=money(total - self.funds, self.app))
         return self.buttons(v, "ton_credit", "ton_back")
 
-    async def listing(self, v: View, *, invoices: bool) -> View:
+    async def listing(
+        self, v: View, *, invoices: bool, other_orders: bool = False
+    ) -> View:
         d, app = self.d, self.app
         source = self.runtime.receiver.id if invoices else self.runtime.sales.wallet
         entries, more = await ton_history.history(
             self.a, source, invoices=invoices, page=d.ton_page
         )
-        if not entries:
+        if not entries and not other_orders:
             line(v, app, "ton_empty_invoices" if invoices else "ton_empty")
         link = "ton_open_invoice" if invoices else "ton_open_order"
         b = app.buttons[link]
@@ -826,6 +828,7 @@ async def process(
     runtime: TonRuntime | None,
     cmd: str,
     msg: Message | None,
+    other_orders: bool = False,
 ) -> View:
     app = snap.appearance
     if d.page == "services":
@@ -837,7 +840,10 @@ async def process(
         )
     if not a.profile.trial or runtime is None:
         if d.page == "orders":
-            return _buttons(heading(app, "ton_off"), app, "services", "home")
+            body = (
+                _menu(snap, name, d.page) if other_orders else heading(app, "ton_off")
+            )
+            return _buttons(body, app, "services", "home")
         d.start(
             "topup" if d.ton_step in _INVOICE | {"deposit", "invoices"} else "services"
         )
@@ -850,7 +856,9 @@ async def process(
             return _buttons(heading(app, "pay_mismatch", "pay_later"), app, "home")
         flow = _Flow(a, d, app, runtime, balance.available)
         if d.page == "orders":
-            return await flow.listing(_menu(snap, name, d.page), invoices=False)
+            return await flow.listing(
+                _menu(snap, name, d.page), invoices=False, other_orders=other_orders
+            )
         raw = (
             None if msg is None else (msg.text or "") if not msg.forward_origin else ""
         )

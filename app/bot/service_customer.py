@@ -21,7 +21,7 @@ from app.bot.payment_views import (
     phrase,
     table,
 )
-from app.bot.views import View, choice
+from app.bot.views import Option, View, choice
 from app.customers import CustomerAction
 from app.orders import Stage
 from app.service_sales import Sale, Selection, TrialSales, price
@@ -69,7 +69,9 @@ def _option(v: View, app: Appearance, key: str, cmd: str, suffix: str) -> None:
         )
 
 
-async def extend_menu(a: CustomerAction, app: Appearance, page: str, v: View) -> None:
+async def menu_rows(
+    a: CustomerAction, app: Appearance, page: str
+) -> list[list[Option]]:
     """همان منوی اصلی قبلی، با ورودی خدمت‌های فعال و تاریخچه مستقل از توقف فروش."""
     if page == "orders":
         ids = ["sv_history"] if (await service_reports.history(a, 1))[0] else []
@@ -79,9 +81,7 @@ async def extend_menu(a: CustomerAction, app: Appearance, page: str, v: View) ->
             for key in get_args(Service)
             if (await load_settings(a.db, key)).value.enabled
         ]
-    if ids:
-        entries = _buttons(View(""), app, *ids)
-        v.keys[-1:-1] = entries.keys
+    return _buttons(View(""), app, *ids).keys if ids else []
 
 
 def return_to_quote(app: Appearance, v: View) -> None:
