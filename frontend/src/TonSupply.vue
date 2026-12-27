@@ -3,7 +3,7 @@ import { computed, reactive } from 'vue'
 import Confirmation from './Confirmation.vue'
 import { stamp } from './business'
 import { coins } from './ton'
-import { inventory, parseSupply, supplyFields, supplyRows, supplyScale, validReference, type Stock, type Supply } from './tonOperations'
+import { conversion, supplyLabel, inventory, parseSupply, supplyFields, supplyRows, supplyScale, validReference, type Stock, type Supply } from './tonOperations'
 import { useTonForm } from './useTonForm'
 
 interface Registry { items: (Supply & { at: string })[]; stock: Stock }
@@ -11,12 +11,14 @@ const props = defineProps<{ csrf: string }>()
 const pending = defineModel<boolean>('pending', { required: true })
 const emit = defineEmits<{ unauthorized: [] }>()
 const blank: Supply = {
-  source: '', nano: '', usdt_micro: '', purchase_toman: '', reference_toman: '',
+  method: 'usdt', other_toman: '0', source: '', nano: '', usdt_micro: '', purchase_toman: '', reference_toman: '',
   trade_toman: '', withdrawal_toman: '', conversion_toman: '', reason: '',
 }
 const form = reactive({ ...blank })
 const { data, reviewed, error, stale, success, load, clear, cancel, review, save } =
   useTonForm<Registry, Supply>('supply', props, pending, () => emit('unauthorized'), () => Object.assign(form, blank))
+const fields = computed(() => (Object.keys(supplyFields) as (keyof typeof supplyFields)[])
+  .filter(key => form.method !== 'ton' || !conversion(key)))
 const held = computed(() => data.value?.stock.held !== '0')
 const parsed = computed(() => parseSupply(form))
 const duplicate = computed(() => data.value?.items.some(item => item.source.toUpperCase() === form.source.trim().toUpperCase()))
@@ -44,10 +46,15 @@ function check() {
         <p v-if="held" class="warning mt-3">هنوز <bdi>{{ coins(data.stock.held) }}</bdi> رزرو شده. بعد از مشخص شدن نتیجه سفارش‌ها، دوباره موجودی رو بگیرین.</p>
         <fieldset class="min-w-0" :disabled="pending || stale || held">
           <div class="grid sm:grid-cols-2 gap-4 mt-4">
+            <label>روش تهیه
+              <select class="field" v-model="form.method">
+                <option value="usdt">خرید تتر و تبدیل به تون</option><option value="ton">خرید مستقیم تون</option>
+              </select>
+            </label>
             <label>شناسه یکتای سند
               <input v-model="form.source" class="field" maxlength="64" dir="ltr" autocomplete="off" placeholder="SUP-4028">
             </label>
-            <label v-for="(label, key) in supplyFields" :key="key">{{ label }}
+            <label v-for="key in fields" :key="key">{{ supplyLabel(key, form.method) }}
               <input v-model="form[key]" class="field" dir="ltr" :inputmode="supplyScale(key) ? 'decimal' : 'numeric'"
                 :maxlength="supplyScale(key) ? 22 : 19" autocomplete="off">
             </label>
@@ -98,8 +105,12 @@ function check() {
       </details>
     </section>
     <Confirmation ref="modal" title="این سند رو ثبت کنیم؟" :reason="reviewed?.reason || ''"
-      action="تایید و ثبت سند" :pending="pending" @confirm="save">
+      action="تایید و ثبت سند" :pending="pending"
+      :authorization="reviewed ? { csrf, path: 'ton/supply', body: { ...reviewed, confirmed: true }, submit: save } : undefined"
+      @reload="load" @unauthorized="emit('unauthorized')">
       <template v-if="reviewed">
+        <div class="detail flex-wrap"><span>موجودی قبل و بعد</span>
+          <bdi>{{ coins(data.stock.nano) }} ← {{ coins(String(BigInt(data.stock.nano) + BigInt(reviewed.nano))) }}</bdi></div>
         <div class="detail flex-wrap"><span>شناسه سند</span><bdi>{{ reviewed.source }}</bdi></div>
         <div v-for="[key, value] in supplyRows(reviewed)" :key="key" class="detail flex-wrap">
           <span>{{ key }}</span><bdi class="font-bold">{{ value }}</bdi>

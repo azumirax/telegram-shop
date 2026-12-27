@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { Users, Wallet, Ellipsis, CalendarDays, ChevronLeft, History, House, LogOut, PanelsTopLeft,
-  RefreshCw, Settings, ShieldAlert, ShieldCheck } from '@lucide/vue'
+  RefreshCw, ShoppingBag, Settings, ShieldAlert, ShieldCheck } from '@lucide/vue'
 import Login from './Login.vue'
 import Appearance from './Appearance.vue'
 import SettingsPanel from './SettingsPanel.vue'
+import Sales from './Sales.vue'
 import Finance from './Finance.vue'
 import FinanceAction from './FinanceAction.vue'
 import Customers from './Customers.vue'
@@ -16,12 +17,13 @@ import { usePanel } from './usePanel'
 const { state, allowed, section, pending, checking, unavailable, notice, saved, expired,
   refresh, enter, save, logout } = usePanel()
 const more = ref<HTMLDialogElement>()
-const overflow = (item: Section) => allowed.value.length > 5 && (item === 'access' || item === 'appearance')
+const overflow = (item: Section) => allowed.value.length > 5 && (item === 'access' || item === 'appearance' || (allowed.value.length > 6 && item === 'history'))
 const destinations = computed(() => {
-  const order: Section[] = ['finance', 'customers', 'settings', 'appearance', 'access', 'history']
+  const order: Section[] = ['finance', 'sales', 'customers', 'settings', 'appearance', 'access', 'history']
   return state.value?.role === 'owner' ? order.filter(item => allowed.value.includes(item)) : allowed.value
 })
 const menu = {
+  sales: { label: 'مدیریت فروش', short: 'فروش', icon: ShoppingBag },
   credit: { label: 'شارژ دستی', short: 'شارژ', icon: Wallet },
   finance: { label: 'امور مالی', short: 'مالی', icon: Wallet },
   identity: { label: 'احراز کامل', short: 'احراز', icon: ShieldCheck },
@@ -116,6 +118,8 @@ async function navigate(target: Section) {
           <FinanceAction :key="creditVersion" mode="credit" :csrf="state.csrf" :standalone="true"
             v-model:pending="pending" @close="startCredit" @unauthorized="refresh(section)" />
         </template>
+        <Sales v-else-if="section === 'sales' && state.services_trial && state.role === 'owner'"
+          :csrf="state.csrf" v-model:pending="pending" @unauthorized="refresh(section)" />
         <Finance v-else-if="section === 'finance'" :section="section"
           :services-trial="state.services_trial" :owner="state.role === 'owner'" :credit="state.role === 'owner' || state.permissions.includes('wallet.credit')"
           :csrf="state.csrf" v-model:pending="pending" @unauthorized="refresh(section)" />

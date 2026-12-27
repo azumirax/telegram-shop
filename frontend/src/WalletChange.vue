@@ -4,6 +4,7 @@ import { ApiError, request } from './api'
 import { stamp } from './business'
 import { denied, failureText } from './ton'
 import { matches, mayChange, reasons, roles, trialAddress, type Proposal, type Role, type Wallets } from './tonWallets'
+import OwnerProof from './OwnerProof.vue'
 import WalletText from './WalletText.vue'
 
 const props = defineProps<{ role: Role; data: Wallets; csrf: string }>()
@@ -34,7 +35,10 @@ function paste(e: ClipboardEvent) {
     error.value = 'فقط آدرس عمومی شبکه آزمایشی با شروع 0Q رو کپی کنین.'
   }
 }
-async function submit(action: 'prepare' | 'check' | 'confirm') {
+const authorizedBody = computed(() => proposal.value && proposal.value.verified ? {
+  id: proposal.value.id, revision: props.data.revision, reason: proposal.value.reason, confirmed: true,
+} : undefined)
+async function submit(action: 'prepare' | 'check' | 'confirm', authorized?: object) {
   const { role, data, csrf } = props, { revision } = data
   if (stale.value || pending.value || !mayChange(data, role)) return
   error.value = ''
@@ -49,12 +53,11 @@ async function submit(action: 'prepare' | 'check' | 'confirm') {
   const current = proposal.value
   if (current && Date.parse(current.expires_at) <= Date.now()) expired.value = true
   if (expired.value || (action === 'prepare' ? !!current : !current)) return
-  if (action === 'confirm' && !current?.verified) return
+  if (action === 'confirm' && (!current?.verified || !authorized)) return
   pending.value = true
   try {
     if (current && action === 'confirm') {
-      const result = await request<Wallets>('ton/wallets/confirm',
-        { id: current.id, revision, reason: current.reason, confirmed: true }, csrf)
+      const result = await request<Wallets>('ton/wallets/confirm', authorized, csrf)
       if (result.network !== data.network || result[role]?.address !== current.address) throw new Error()
       emit('saved', result)
       return
@@ -130,10 +133,13 @@ async function submit(action: 'prepare' | 'check' | 'confirm') {
     </p>
   </template>
   <p v-if="error" class="warning mt-3" role="alert">{{ error }}</p>
-  <div class="actions">
+  <OwnerProof v-if="authorizedBody && !stale && !expired" :pending="pending"
+    :intent="{ csrf, path: 'ton/wallets/confirm', body: authorizedBody, submit: body => submit('confirm', body) }"
+    label="تایید تغییر برای درخواست‌های تازه" cancel-label="فعلا منصرف شدم"
+    @cancel="emit('cancel')" @reload="emit('refresh')" @unauthorized="emit('unauthorized')" />
+  <div v-else class="actions">
     <button v-if="stale || expired" class="btn" :disabled="pending" @click="emit('refresh')">دریافت آخرین وضعیت</button>
-    <button v-else-if="proposal" class="btn" :disabled="pending || !proposal.verified"
-      @click="submit('confirm')">تایید تغییر برای درخواست‌های تازه</button>
+    <button v-else-if="proposal" class="btn" disabled>تایید تغییر برای درخواست‌های تازه</button>
     <button class="btn white" :disabled="pending" @click="emit('cancel')">فعلا منصرف شدم</button>
   </div>
 </template>

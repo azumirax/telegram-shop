@@ -1,3 +1,5 @@
+import * as sales from '../src/sales'
+import { id as salesId, report } from './salesFixture'
 import { changes as serviceChanges, draft as serviceDraft, serviceLink, validate as validateService, type Snapshot as ServiceSnapshot } from '../src/services'
 import { mayChange, trialAddress, type Wallets } from '../src/tonWallets'
 import { inventory, keys, limits, parseSupply, riskDisplay, riskValue, supplyRows, validReference } from '../src/tonOperations'
@@ -234,7 +236,7 @@ describe('TON operations', () => {
     expect(riskValue('spread_bps', '0.001')).toBeNull()
     expect(riskValue('jump_bps', '2.01')).toBeNull()
   })
-  const form = { source: 'SUP-4028', nano: '۴۰', usdt_micro: '۱۰۰', purchase_toman: '29100000',
+  const form = { method: 'usdt' as const, other_toman: '0', source: 'SUP-4028', nano: '۴۰', usdt_micro: '۱۰۰', purchase_toman: '29100000',
     reference_toman: '290000', trade_toman: '72750', withdrawal_toman: '100000', conversion_toman: '7250', reason: 'آزمون' }
   it('counts each fee once and keeps reference difference out of the weighted cost', () => {
     const result = parseSupply(form)
@@ -318,5 +320,67 @@ describe('service settings', () => {
     for (const path of ['#services/foo', '#services/constructor', '#services/stars/pay', '#services/../orders']) {
       expect(serviceLink(path)).toBeUndefined()
     }
+  })
+})
+
+describe('Fragment sales', () => {
+  it('scopes the panel to trial owners and accepts only explicit order status links', () => {
+    const session = owner()
+    expect(availableSections(session)).not.toContain('sales')
+    session.services_trial = true
+    expect(availableSections(session)).toContain('sales')
+    session.role = 'manager'
+    expect(availableSections(session)).not.toContain('sales')
+    const link = '#sales/' + salesId
+    expect(sales.salesLink(link)).toEqual({ id: salesId, status: false })
+    expect(sales.salesLink(link + '/status')).toEqual({ id: salesId, status: true })
+    for (const bad of ['#sales/status', link + '/approve', link + '?status', link + '/status/../stop'])
+      expect(sales.salesLink(bad)).toBeUndefined()
+  })
+  it('keeps exact nTON, decimal percent and old/new values across a policy change', () => {
+    const value = report().value
+    const draft = sales.draft(value)
+    expect(sales.validate(draft)).toEqual(value)
+    draft.auto_nano = '۰٫۰۰۰۰۰۰۰۰۱'
+    draft.products.giveaway_premium.markup_bps = '۲٫۲۵'
+    const parsed = sales.validate(draft)
+    expect(parsed.auto_nano).toBe('1')
+    expect(parsed.products.giveaway_premium.markup_bps).toBe('225')
+    expect(sales.changes(value, parsed).map(c => [c.before, c.after])).toEqual([
+      ['۱٫۱۱۱۱۱۱۱۱۱', '۰٫۰۰۰۰۰۰۰۰۱'], ['۵', '۲٫۲۵'],
+    ])
+    expect(sales.remainder('9007199254740993', '1')).toBe('9007199254740992')
+    expect(sales.remainder('0', '1')).toBe('0')
+  })
+  it('rejects inconsistent caps, unsafe ranges and mixed profit modes', () => {
+    const draft = sales.draft(report().value)
+    for (const bad of [{ auto_nano: '4' }, { minute_nano: '2' }, { hour_nano: '4' }, { drift_bps: '100.01' },
+      { warn_bps: '0' }, { failures: '0' }, { order_nano: '0.0000000001' }, { window_seconds: '2147483648' }]) {
+      expect(() => sales.validate({ ...draft, ...bad })).toThrow()
+    }
+    for (const [kind, bad] of [['stars', { min_units: '49' }], ['premium', { min_units: '7', max_units: '11' }],
+      ['giveaway_stars', { max_units: '10001' }], ['giveaway_premium', { max_units: '24001' }],
+      ['stars', { markup_toman: '1' }]] as const) {
+      const form = structuredClone(draft)
+      Object.assign(form.products[kind], bad)
+      expect(() => sales.validate(form)).toThrow()
+    }
+    draft.products.premium.enabled = false
+    for (const field of sales.keys(sales.pricing)) draft.products.premium[field] = '0'
+    expect(sales.validate(draft).products.premium.enabled).toBe(false)
+  })
+  it('distinguishes direct TON procurement from USDT and never charges the reference difference twice', () => {
+    const entry = { source: 'mock-01', method: 'usdt' as const, nano: '۱٫۲۳', purchase_toman: '201000',
+      trade_toman: '100', withdrawal_toman: '50', conversion_toman: '150', other_toman: '100',
+      reference_toman: '100000', usdt_micro: '۲٫۰۰۰۰۰۱' }
+    const usdt = sales.parseSupply(entry)
+    expect(usdt.nano).toBe('1230000000')
+    expect(sales.supplyTotal(usdt)).toBe(201400n)
+    expect(sales.difference(usdt)).toBe('۹۹۹٫۹ تومان')
+    const ton = sales.parseSupply({ ...entry, method: 'ton' })
+    expect(ton).toMatchObject({ reference_toman: '0', usdt_micro: '0', conversion_toman: '0' })
+    expect(sales.supplyTotal(ton)).toBe(201250n)
+    for (const bad of [{ source: '../test' }, { reference_toman: '0' }, { usdt_micro: '-1' }, { purchase_toman: '0' }])
+      expect(() => sales.parseSupply({ ...entry, ...bad })).toThrow()
   })
 })

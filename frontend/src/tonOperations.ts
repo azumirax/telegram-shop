@@ -29,31 +29,42 @@ export const supplyFields = {
   trade_toman: 'کارمزد معامله (تومان)',
   withdrawal_toman: 'هزینه برداشت (تومان)',
   conversion_toman: 'معادل هزینه تبدیل به TON (تومان)',
+  other_toman: 'سایر هزینه‌ها (تومان)',
 }
 type Amount = keyof typeof supplyFields
-export type Supply = Record<Amount | 'reason' | 'source', string>
+export type Document = Record<Amount | 'source', string> & { method: 'ton' | 'usdt' }
+export type Supply = Document & { reason: string }
+export const conversion = (key: string) => ['usdt_micro', 'reference_toman', 'conversion_toman'].includes(key)
+export const supplyLabel = (key: Amount, method: Document['method']) =>
+  method === 'ton' && key === 'purchase_toman' ? 'مبلغ خرید تون بدون کارمزد (تومان)' : supplyFields[key]
 export interface Stock { nano: string; held: string; cost: string }
 export const supplyScale = (k: Amount) => k === 'nano' ? 9 : k === 'usdt_micro' ? 6 : 0
 const max = 9223372036854775807n
 const nano = 1_000_000_000n, micro = 1_000_000n
-const total = (item: Supply) => BigInt(item.purchase_toman) + BigInt(item.trade_toman) +
-  BigInt(item.withdrawal_toman) + BigInt(item.conversion_toman)
+export const supplyTotal = (item: Document) => BigInt(item.purchase_toman) + BigInt(item.trade_toman) +
+  BigInt(item.withdrawal_toman) + BigInt(item.conversion_toman) + BigInt(item.other_toman ?? '0')
 
-export function parseSupply(form: Supply): { value: Supply } | { error: string } {
-  const result = { ...form, source: form.source.trim(), reason: form.reason.trim() }
+export function parseDocument(form: Document): { value: Document } | { error: string } {
+  const result = { ...form, source: form.source.trim() }
   for (const k of Object.keys(supplyFields) as Amount[]) {
+    if (form.method === 'ton' && conversion(k)) { result[k] = '0'; continue }
     const scale = supplyScale(k)
     const amount = exact(form[k], scale)
-    const fee = ['trade_toman', 'withdrawal_toman', 'conversion_toman'].includes(k)
+    const fee = ['trade_toman', 'withdrawal_toman', 'conversion_toman', 'other_toman'].includes(k)
     if (amount === null || (!fee && amount === '0')) {
-      return { error: '«' + supplyFields[k] + '» رو بررسی کنین. ' +
+      return { error: '«' + supplyLabel(k, form.method) + '» رو بررسی کنین. ' +
         (scale ? 'تا ' + scale.toLocaleString('fa-IR') + ' رقم اعشار مجازه.' : 'تومان رو کامل بنویسین.') +
         (fee ? ' اگه هزینه نداشتین، صفر بنویسین.' : ' مقدار باید بیشتر از صفر باشه.') }
     }
     result[k] = amount
   }
-  if (total(result) > max) return { error: 'جمع هزینه‌ها خیلی زیاده. مبلغ‌ها رو بررسی کنین.' }
+  if (supplyTotal(result) > max) return { error: 'جمع هزینه‌ها خیلی زیاده. مبلغ‌ها رو بررسی کنین.' }
   return { value: result }
+}
+
+export function parseSupply(form: Supply): { value: Supply } | { error: string } {
+  const result = parseDocument(form)
+  return 'error' in result ? result : { value: { ...result.value, reason: form.reason.trim() } }
 }
 
 // Display rounds a unit price to the nearest toman. Totals use the receipt amounts directly.
@@ -66,13 +77,16 @@ export function supplyRows(item: Supply) {
   const abs = diff < 0n ? -diff : diff
   const difference = diff === 0n ? 'برابر با مرجع' :
     (abs < units ? 'زیر یک تومان' : rounded(abs, units)) + (diff > 0n ? ' بیشتر' : ' کمتر')
-  const cost = total(item)
+  const cost = supplyTotal(item)
   return [
-    ['خالص دریافتی', coins(item.nano)], ['تتر خریداری شده', scaled(item.usdt_micro, 6) + ' USDT'],
+    ['خالص دریافتی', coins(item.nano)],
+    ...(item.method === 'ton' ? [['بهای خرید مستقیم تون', toman(item.purchase_toman)]] : [
+    ['تتر خریداری شده', scaled(item.usdt_micro, 6) + ' USDT'],
     ['خرید هر تتر', rounded(paid * micro, units)], ['مرجع هر تتر', toman(item.reference_toman)],
-    ['اختلاف هر تتر', difference], ['بهای خرید تتر', toman(item.purchase_toman)],
+    ['اختلاف هر تتر', difference], ['بهای خرید تتر', toman(item.purchase_toman)]]),
     ['کارمزد معامله', toman(item.trade_toman)], ['هزینه برداشت', toman(item.withdrawal_toman)],
-    ['هزینه تبدیل', toman(item.conversion_toman)], ['جمع هزینه‌های جانبی', toman(String(cost - paid))],
+    ...(item.method === 'ton' ? [] : [['هزینه تبدیل', toman(item.conversion_toman)]]),
+    ['سایر هزینه‌ها', toman(item.other_toman ?? '0')], ['جمع هزینه‌های جانبی', toman(String(cost - paid))],
     ['جمع بهای تامین', toman(String(cost))], ['بهای هر TON', rounded(cost * nano, BigInt(item.nano))],
   ]
 }
@@ -81,7 +95,7 @@ export function inventory(stock: Stock, item?: Supply) {
   const rows = [['موجودی ثبت شده', coins(stock.nano)], ['میانگین بهای هر TON', rounded(cost * nano, quantity)]]
   if (item) {
     rows.push(['موجودی بعد از ثبت', coins(String(quantity + BigInt(item.nano)))],
-      ['میانگین جدید هر TON', rounded((cost + total(item)) * nano, quantity + BigInt(item.nano))])
+      ['میانگین جدید هر TON', rounded((cost + supplyTotal(item)) * nano, quantity + BigInt(item.nano))])
   }
   return rows
 }

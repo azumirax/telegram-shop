@@ -1,9 +1,35 @@
 import type { Wallets, Proposal } from '../src/tonWallets'
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Page, type Route } from '@playwright/test'
 import { owner } from './fixture'
 import type { Snapshot } from '../src/ton'
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
+async function approve(page: Page) {
+  await page.getByLabel('رمز حساب مالک').fill(crypto.randomUUID())
+  await page.getByLabel('کد برنامه احراز هویت').fill(String(Math.floor(100000 + Math.random() * 900000)))
+  await button(page, 'تایید با رمز و کد برنامه').click()
+}
+function verifier() {
+  let challenge = '', path = '', intent: object = {}
+  return {
+    start(route: Route) {
+      challenge = crypto.randomUUID()
+      path = route.request().url().replace(/\/challenge$/, '')
+      intent = route.request().postDataJSON()
+      return route.fulfill({ json: { challenge, expires_in: 60, publicKey: null, fallback: true } })
+    },
+    read(route: Route, protectedWrite: boolean) {
+      const { proof, ...body } = route.request().postDataJSON()
+      if (protectedWrite) {
+        expect(route.request().url()).toBe(path)
+        expect(challenge.length > 0 && proof?.challenge === challenge && !!proof.password && /^\d{6}$/.test(proof.code)).toBe(true)
+        expect(body).toEqual(intent)
+        challenge = ''
+      } else expect(!!proof).toBe(false)
+      return body
+    },
+  }
+}
 const at = '2026-12-26T04:07:00Z'
 const id = '11111111-1111-4111-8111-111111111111'
 const trial: Snapshot = {
@@ -24,13 +50,16 @@ const report = {
 }
 const sale = {
   id, at, payment_id: '22222222-2222-4222-8222-222222222222', state: 'delivered', nano: '1000000000',
+  breakdown: { purchase_toman: '700000', trade_toman: '1000', withdrawal_toman: '2000', conversion_toman: '4000',
+    other_toman: '1000', difference_toman: '2222', network_purchase_toman: '7000', network_trade_toman: '10',
+    network_withdrawal_toman: '20', network_conversion_toman: '40', network_other_toman: '10', network_difference_toman: '22' },
   total: '743400', paid: '743400', cost: '708000', fee: '7080', fee_nano: '10000000', profit: '28320', receipt: 'f'.repeat(64),
 }
 const deposit = { tx: 'a'.repeat(64), invoice_id: id, state: 'amount', at, expires_at: at, nano: '999999999',
   expected_nano: '1000000000', amount: '708000' }
 
 async function setup(page: Page) {
-  const state = owner()
+  const state = owner(), proof = verifier()
   const mock = { state, snapshot: structuredClone(trial), writes: [] as Record<string, unknown>[], calls: [] as URL[], status: 200,
     supply: { items: [] as object[], stock: { nano: '10000000000', held: '0', cost: '7000000' } },
     review: { revision: '0', items: [] as object[] },
@@ -45,7 +74,8 @@ async function setup(page: Page) {
     if (path === 'session') return route.fulfill({ json: state })
     if (request.method() === 'POST') {
       expect(request.headers()['x-csrf-token']).toBe(state.csrf)
-      const body = request.postDataJSON()
+      if (path.endsWith('/challenge')) return proof.start(route)
+      const body = proof.read(route, ['ton/settings', 'ton/supply', 'ton/risk'].includes(path) && state.role === 'owner')
       mock.writes.push(body)
       if (mock.status !== 200) return route.fulfill({ status: mock.status, json: {} })
       if (path === 'ton/settings') {
@@ -100,6 +130,9 @@ test('owner opens orders from bot link and inspects exact costs and deposit mism
   await fits(page)
   await button(page, 'جزئیات').click()
   await expect(page.locator('main')).toContainText('0.01 TON')
+  await expect(page.locator('main')).toContainText('۲٬۲۲۲ تومان')
+  await page.getByText('جزئیات تامین کارمزد شبکه').click()
+  await expect(page.getByText('۲۲ تومان', { exact: true })).toBeVisible()
   await fits(page)
   await button(page, 'بازگشت').click()
   await button(page, 'واریزهای TON').click()
@@ -134,6 +167,7 @@ test('settings retain 64-bit precision, validate changes and require confirmatio
   await page.setViewportSize({ width: 360, height: 785 })
   await fits(page)
   await button(page, 'تایید و ذخیره').click()
+  await approve(page)
   await expect(page.getByRole('status')).toContainText('ذخیره شد')
   expect(mock.writes).toHaveLength(1)
   expect(mock.writes[0]).toMatchObject({ revision: '1', reason: 'آزمون تغییر', confirmed: true,
@@ -185,6 +219,7 @@ test('first owner trial previews the full draft, supports fixed profit and stays
   await fits(page)
   expect(mock.writes).toHaveLength(0)
   await button(page, 'تایید و ذخیره').click()
+  await approve(page)
   await expect(page.getByRole('status')).toContainText('ذخیره شد')
   await expect(page.locator('main')).not.toContainText('هنوز ذخیره نشدن')
   expect(mock.writes).toEqual([{ revision: '0', reason: 'ساخت نسخه آزمایش', confirmed: true, value: {
@@ -237,6 +272,7 @@ test('owner adjusts risk caps after reviewing units and checks the simulated sam
   await page.setViewportSize({ width: 360, height: 785 })
   await fits(page)
   await button(page, 'تایید و ذخیره').click()
+  await approve(page)
   await expect(page.getByRole('status')).toContainText('ذخیره شدن')
   expect(mock.writes).toEqual([{ revision: '0', reason: 'آزمون محدودیت نرخ', confirmed: true, value: {
     max_age_ms: '4987', skew_ms: '1000', timeout_ms: '3000', spread_bps: '50', jump_bps: '200', slippage_pips: '3456',
@@ -266,8 +302,9 @@ test('manual supply requires a unique reference and explicit confirmation, with 
   await fits(page)
   expect(mock.writes).toHaveLength(0)
   await button(page, 'تایید و ثبت سند').click()
+  await approve(page)
   await expect(page.getByRole('status')).toContainText('سند ثبت شد')
-  expect(mock.writes).toEqual([{ source: 'SUP-4028', confirmed: true, reason: 'تامین نمونه',
+  expect(mock.writes).toEqual([{ method: 'usdt', other_toman: '0', source: 'SUP-4028', confirmed: true, reason: 'تامین نمونه',
     nano: '40000000000', usdt_micro: '100000000', purchase_toman: '29100000', reference_toman: '290000',
     trade_toman: '72750', withdrawal_toman: '100000', conversion_toman: '7250' }])
   await page.getByLabel('شناسه یکتای سند').fill('sup-4028')
@@ -277,6 +314,32 @@ test('manual supply requires a unique reference and explicit confirmation, with 
   await page.locator('main summary').click()
   await expect(page.locator('details')).toContainText('۷۳۲٬۰۰۰ تومان')
   await fits(page)
+})
+
+test('direct TON supply has no conversion and falls back to a new challenge after cancellation', async ({ page }) => {
+  const mock = await setup(page)
+  await page.goto('./#ton')
+  await button(page, 'ثبت تامین TON').click()
+  await page.getByLabel('روش تهیه').selectOption('ton')
+  await expect(page.getByLabel('مقدار تتر خریداری')).toHaveCount(0)
+  for (const [label, value] of [
+    ['شناسه یکتای سند', 'SUP-TON'], ['مقدار خالص دریافتی', '۲'], ['مبلغ خرید تون', '۱۰۰۰۰۰۰'],
+    ['کارمزد معامله', '۵۰۰'], ['هزینه برداشت', '۰'], ['سایر هزینه‌ها', '۱۰'], ['دلیل ثبت', 'آزمون خرید مستقیم'],
+  ]) await page.getByLabel(label).fill(value)
+  await button(page, 'مرور سند').click()
+  await expect(page.getByRole('dialog')).toContainText('۱٬۰۰۰٬۵۱۰ تومان')
+  await button(page, 'تایید و ثبت سند').click()
+  await expect(page.getByLabel('رمز حساب مالک')).toBeVisible()
+  await page.getByRole('dialog').getByRole('button', { name: 'انصراف' }).click()
+  await expect(page.getByLabel('رمز حساب مالک')).toHaveCount(0)
+  expect(mock.writes).toEqual([])
+  await button(page, 'مرور سند').click()
+  await button(page, 'تایید و ثبت سند').click()
+  await approve(page)
+  await expect(page.getByRole('status')).toContainText('سند ثبت شد')
+  expect(mock.writes).toMatchObject([{ method: 'ton', nano: '2000000000', usdt_micro: '0', reference_toman: '0',
+    conversion_toman: '0', other_toman: '10' }])
+  expect(mock.calls.filter(url => url.pathname.endsWith('/supply/challenge'))).toHaveLength(2)
 })
 
 test('open reservation blocks supply and refreshing the balances only reads', async ({ page }) => {
@@ -335,7 +398,7 @@ const previous = { id: 'first', role: 'receive' as const, address: '0Q' + 'c'.re
   cursor: '9223372036854775807', error: true, open: '1', late: '1' }
 const active = { ...previous, id: 'second', address: '0Q' + 'a'.repeat(46), version: '2', error: false, open: '2' }
 async function wallets(page: Page) {
-  const api = await setup(page)
+  const api = await setup(page), proof = verifier()
   const data: Wallets = { revision: '2', network: 'testnet', blocked: true, reserved: '100000001', unknown: '1',
     signer_ready: false, receive: active, sale: null, history: [{ role: active.role, previous: previous.address,
       address: active.address, revision: '2', at, reason: 'جایگزینی کیف' }], previous: [previous] }
@@ -347,7 +410,8 @@ async function wallets(page: Page) {
     const path = url.pathname.slice('/api/ton/wallets'.length)
     if (request.method() === 'POST') {
       expect(request.headers()['x-csrf-token']).toEqual(api.state.csrf)
-      api.writes.push(request.postDataJSON())
+      if (path === '/confirm/challenge') return proof.start(route)
+      api.writes.push(proof.read(route, path === '/confirm'))
       if (api.status !== 200) return route.fulfill({ status: api.status, json: {} })
       if (path === '/prepare') return route.fulfill({ json: proposal })
       if (path === '/confirm') return route.fulfill({ json: { ...data, revision: '3',
@@ -427,6 +491,7 @@ test('wallet owner must prove control offline before confirming one immutable ch
   await expect(confirm).toBeEnabled()
   expect(api.writes).toEqual([{ address: candidate, revision: '2', role: 'receive', reason: 'جایگزینی کیف' }])
   await confirm.click({ clickCount: 2 })
+  await approve(page)
   await expect(page.locator('main')).toContainText('کیف ثبت شد')
   await expect(page.getByText(candidate)).toBeVisible()
   expect(api.writes.slice(1)).toEqual([{ id, reason: 'جایگزینی کیف', revision: '2', confirmed: true }])
@@ -453,6 +518,7 @@ test('wallet proof mismatch, expiry and stale confirmation all require a fresh r
   await expect(confirm).toBeEnabled()
   api.status = 409
   await confirm.click()
+  await approve(page)
   await expect(page.getByRole('alert')).toContainText('آخرین وضعیت')
   await expect(confirm).toHaveCount(0)
   await button(page, 'دریافت آخرین وضعیت').click()
@@ -489,6 +555,7 @@ test('sale proof is separate, canceling never confirms, and an uncertain write c
   await expect(confirm).toBeEnabled()
   api.status = 503
   await confirm.click()
+  await approve(page)
   await expect(page.getByRole('alert')).toContainText('نتیجه ثبت مشخص نیست')
   await expect(confirm).toHaveCount(0)
   expect(api.writes.filter(item => item.confirmed)).toHaveLength(1)

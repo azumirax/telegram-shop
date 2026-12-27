@@ -1,3 +1,4 @@
+import { salesLink } from './sales'
 import { serviceLink } from './services'
 import { computed, onMounted, onUnmounted, ref, shallowRef } from 'vue'
 import { api, ApiError, errorMessage } from './api'
@@ -25,8 +26,9 @@ export function usePanel() {
   function enter(next: Session, destination?: Section) {
     const ton = !state.value && location.hash === '#ton' && next.role === 'owner'
     const service = !state.value && next.role === 'owner' && next.services_trial ? serviceLink(location.hash) : undefined
+    const sales = !state.value && next.role === 'owner' && next.services_trial && salesLink(location.hash)
     state.value = next
-    section.value = destination ?? service?.section ?? (ton ? 'finance' : allowed.value[0])
+    section.value = destination ?? (sales ? 'sales' : service?.section) ?? (ton ? 'finance' : allowed.value[0])
     expired.value = false
     unavailable.value = false
   }
