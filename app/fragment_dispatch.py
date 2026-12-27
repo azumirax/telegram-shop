@@ -48,6 +48,16 @@ def delivery(sale: Sale) -> bytes:
     return sha256(b"sandbox:delivery:" + sale.digest).digest()
 
 
+async def review_once(db: AsyncConnection, actor: int, key: UUID) -> None:
+    """فقط زیر قفل همان سفارش، حتی پس از قطع فرایند پیش از اعلان."""
+    if not await db.scalar(
+        text("""SELECT EXISTS(SELECT FROM shop.fragment_audit
+        WHERE order_id=:key AND reason='unknown')"""),
+        {"key": key},
+    ):
+        await audit(db, actor, key, "unknown", alert=True)
+
+
 async def settle_trial(
     account: CustomerAction, sale: Sale, proof: bytes, paid: int
 ) -> Stage:
@@ -243,6 +253,7 @@ class Dispatcher:
             ).one()
             # حتی بعد از انقضا، نبود انتقال در شبیه‌ساز درباره امضاکننده چیزی ثابت نمی‌کند.
             if "offline_attempt" in transfer.detail:
+                await review_once(db, self.actor, key)
                 return Stage.UNKNOWN
             proof = await self.lookup(db, sale)
             if (
@@ -267,12 +278,7 @@ class Dispatcher:
                 if transfer.message or sale.invoice.valid_until > int(
                     (await _now(db)).timestamp()
                 ):
-                    if not await db.scalar(
-                        text("""SELECT EXISTS(SELECT FROM shop.fragment_audit
-                        WHERE order_id=:key AND reason='unknown')"""),
-                        {"key": key},
-                    ):
-                        await audit(db, self.actor, key, "unknown", alert=True)
+                    await review_once(db, self.actor, key)
                     return Stage.UNKNOWN
                 # فقط در شبیه‌ساز: نبود ارسال زیر همان قفل و پس از پایان مهلت، قطعی است.
                 await fault(db, self.actor, key)

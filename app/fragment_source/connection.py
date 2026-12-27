@@ -140,6 +140,9 @@ class Connection:
             except asyncio.CancelledError:
                 self._stop("offline")
                 raise
+            except Exception:  # noqa: BLE001 - خطای مخزن پس از ثبت قصد مسیر را می‌بندد
+                self._stop("response")
+                raise Unavailable("response") from None
 
     async def before_request(self, *, retry: bool) -> None:
         self.check()

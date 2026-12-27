@@ -7,7 +7,7 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from app.fragment_dispatch import settle_trial
+from app.fragment_dispatch import review_once, settle_trial
 from app.fragment_policy import audit, current, fault
 from app.fragment_sales import Sale
 from app.fragment_source import Product
@@ -145,6 +145,7 @@ async def reconcile(
         )
         proofs = {row.reason: row.detail for row in rows}
         if len(proofs) != 2:
+            await review_once(db, worker.actor, key)
             return Stage.UNKNOWN
         chain = proofs["offline_chain"]
         receipt = bytes.fromhex(proofs["offline_product"]["proof"])

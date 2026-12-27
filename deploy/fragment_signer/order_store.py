@@ -10,7 +10,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app import orders
-from app.fragment_dispatch import Dispatcher
+from app.fragment_dispatch import Dispatcher, review_once
 from app.fragment_policy import PURCHASE_WALLET, audit, current, fault
 from app.fragment_sales import Offer, Sale
 from app.orders import Stage
@@ -243,8 +243,9 @@ class OrderStore:
     async def alert(self, payment: UUID, reason: str) -> None:
         async with self.worker.shop.engine.begin() as db:
             key = await self._key(db, payment)
-            await self.worker.account(db, key)
+            account = await self.worker.account(db, key)
+            order = await orders.get_order(account, key)
             if reason in {"order", "wallet", "messages", "simulation", "duplicate"}:
                 await fault(db, self.worker.actor, key, security=True)
-            else:
-                await audit(db, self.worker.actor, key, "unknown", alert=True)
+            elif order.state == Stage.UNKNOWN:
+                await review_once(db, self.worker.actor, key)

@@ -1,8 +1,10 @@
 """آزمون مستقل روی PostgreSQL موقت و خالی. هیچ ربات یا کلید ورودی ندارد."""
 
 import asyncio
+import multiprocessing
 import os
 import secrets
+import sys
 from dataclasses import replace
 from hashlib import sha256
 from unittest.mock import patch
@@ -27,15 +29,31 @@ from app.shop import Shop
 from app.ton_sales import inventory, record_stock
 from app.wallet import manual_credit, statement
 
-from . import Approval, Checkpoint, Limits, OfflineDevice, Order, Stop, sign_once
+from . import Approval, Checkpoint, Claim, Limits, OfflineDevice, Order, Stop, sign_once
 from .__main__ import demo_invoice
 from .order_store import OrderStore
 from .reconcile import ChainResult, ProductResult, reconcile
 
 OWNER = 7970020
+CASES = {
+    "stars": (Product("stars", "demo_self", 50), OWNER, 25_000_000),
+    "premium": (Product("premium", "demo_user", 3), 123, 75_000_000),
+    "giveaway_stars": (
+        Product("giveaway_stars", "demo_channel", 1500, 3),
+        -1000000000123,
+        750_000_000,
+    ),
+    "giveaway_premium": (
+        Product("giveaway_premium", "demo_channel", 6, 2),
+        -1000000000123,
+        300_000_000,
+    ),
+}
 
 
-async def _prepare(engine: AsyncEngine) -> tuple[Dispatcher, Sale]:
+async def _prepare(
+    engine: AsyncEngine, item: Product, secret: SecretStr
+) -> tuple[Dispatcher, Sale]:
     if os.getenv("SHOP_ENVIRONMENT") != "test" or not __debug__:
         raise PermissionError
     shop = Shop(engine, OWNER, None, "مالک", "همکار", trial_owner_id=OWNER)
@@ -71,10 +89,12 @@ async def _prepare(engine: AsyncEngine) -> tuple[Dispatcher, Sale]:
             "trade_toman": "0",
             "withdrawal_toman": "0",
             "conversion_toman": "0",
+            "reference_toman": "0",
+            "usdt_micro": "0",
         },
     )
-    await _configure(shop)
-    sales = Sales(PrivateData(SecretStr(secrets.token_hex(32))))
+    await _configure(shop, item)
+    sales = Sales(PrivateData(secret))
     async with engine.begin() as db:
         await save(db, OWNER, await current(db), "resume", "آزمون")
         account = CustomerAction(
@@ -83,26 +103,26 @@ async def _prepare(engine: AsyncEngine) -> tuple[Dispatcher, Sale]:
             await load_policy(db),
         )
         key = uuid4()
-        sale = await sales.issue(account, key, Product("stars", "demo_self", 50))
+        sale = await sales.issue(account, key, item)
         assert await sales.confirm(account, key) == Stage.RESERVED
     return Dispatcher(shop, sales), sale
 
 
-async def _configure(shop: Shop) -> None:
+async def _configure(shop: Shop, item: Product) -> None:
     parts = {
         "limits": {
-            "order_nano": 10**8,
+            "order_nano": 10**9,
             "auto_nano": 0,
-            "minute_nano": 10**8,
-            "hour_nano": 10**8,
-            "day_nano": 10**8,
+            "minute_nano": 10**9,
+            "hour_nano": 10**9,
+            "day_nano": 10**9,
         },
         "drift": {"drift_bps": 100},
         "circuit": {"failures": 2, "window_seconds": 300, "warn_bps": 9000},
-        "stars": {
+        item.kind: {
             "enabled": True,
-            "min_units": 50,
-            "max_units": 5000,
+            "min_units": 50 if item.kind == "stars" else 1,
+            "max_units": 12 if item.kind == "premium" else 5000,
             "markup_bps": 0,
             "markup_toman": 300,
             "max_fee_toman": 200,
@@ -130,16 +150,17 @@ async def _configure(shop: Shop) -> None:
 
 def _witness(sale: Sale, device: OfflineDevice) -> Checkpoint:
     payment = UUID(str(sale.order.payment_id))
+    item, recipient, principal = CASES[sale.product.kind]
     order = Order(
         payment=payment,
         order=UUID(str(sale.order.id)),
         reference=payment.hex,
-        kind="stars",
-        target_id=OWNER,
-        recipient="demo_self",
-        units=50,
-        winners=None,
-        principal=25_000_000,
+        kind=item.kind,
+        target_id=recipient,
+        recipient=item.target,
+        units=item.amount,
+        winners=item.winners,
+        principal=principal,
         seqno=7,
         expires=int(sale.order.expires_at.timestamp()),
         revision=sale.revision,
@@ -156,19 +177,19 @@ def _witness(sale: Sale, device: OfflineDevice) -> Checkpoint:
         fee_reserve=sale.offer.reserve,
         reserved=order.principal + sale.offer.reserve,
         simulation_ok=True,
-        channel_admin=False,
+        channel_admin=item.winners is not None,
     )
     limits = Limits(
         revision=order.revision,
         seqno=7,
-        order_cap=10**8,
+        order_cap=10**9,
         auto_cap=0,
-        minute_left=10**8,
-        hour_left=10**8,
-        day_left=10**8,
+        minute_left=10**9,
+        hour_left=10**9,
+        day_left=10**9,
         available=10**9,
-        quoted_cost=2500,
-        current_cost=2500,
+        quoted_cost=principal // 10000,
+        current_cost=principal // 10000,
         max_change_bps=100,
         paused=False,
         approved_payment=payment,
@@ -190,8 +211,64 @@ async def _reject(
         signer.assert_not_called()
 
 
-async def exercise(engine: AsyncEngine) -> None:
-    worker, sale = await _prepare(engine)
+def _interrupt(secret: SecretStr, sale: Sale) -> None:
+    """فقط در فرزند آزمون، بین امضای حافظه و ثبت نتیجه روی پایگاه موقت."""
+
+    class Interrupted(OrderStore):
+        async def record(self, claim: Claim, digest: bytes) -> None:
+            os._exit(72)
+
+    shop = Shop(Settings().engine(), OWNER, None, "مالک", "همکار", trial_owner_id=OWNER)
+    worker = Dispatcher(shop, Sales(PrivateData(secret)))
+    device = OfflineDevice()
+    data = _witness(sale, device)
+    store = Interrupted(worker, {data.order.payment: data}.__getitem__)
+    asyncio.run(sign_once(data.order.payment, store, device))
+
+
+async def _recovery(worker: Dispatcher, sale: Sale, secret: SecretStr) -> None:
+    child = multiprocessing.get_context("spawn").Process(
+        target=_interrupt, args=(secret, sale)
+    )
+    child.start()
+    await asyncio.to_thread(child.join, 30)
+    if child.is_alive():
+        child.terminate()
+        await asyncio.to_thread(child.join)
+    assert child.exitcode == 72
+    payment = UUID(str(sale.order.payment_id))
+    recovered = OrderStore(worker, {}.__getitem__)
+    event = await recovered.event(payment)
+    assert event and event.digest is None
+    await _reject(recovered, OfflineDevice(), payment, "reconcile_only")
+    assert await worker.process(sale.order.id) == Stage.UNKNOWN
+    async with worker.shop.engine.begin() as db:
+        account = await worker.account(db, sale.order.id)
+        funds = await statement(account, sandbox=True)
+        assert funds.matches and funds.purchase_hold == sale.order.total
+        assert (
+            await inventory(db, PURCHASE_WALLET)
+        ).held == sale.invoice.required_nanoton
+        assert not await db.scalar(text("SELECT count(*) FROM shop.order_results"))
+        assert (
+            await db.scalar(
+                text("SELECT count(*) FROM shop.order_events WHERE state='unknown'")
+            )
+            == 1
+        )
+        assert (
+            await db.scalar(
+                text("SELECT count(*) FROM shop.fragment_audit WHERE reason='unknown'")
+            )
+            == 1
+        )
+    print("قطع اجباری بعد از امضا، بازیابی قصد، یک هشدار و حفظ دو رزرو تایید شد.")
+
+
+async def exercise(engine: AsyncEngine, case: str = "stars") -> None:
+    secret = SecretStr(secrets.token_hex(32))
+    item = CASES["stars" if case == "crash" else case][0]
+    worker, sale = await _prepare(engine, item, secret)
     device = OfflineDevice()
     data = _witness(sale, device)
     payment, key = data.order.payment, data.order.order
@@ -214,6 +291,9 @@ async def exercise(engine: AsyncEngine) -> None:
         ),
         worker.sales,
     )
+    if case == "crash":
+        await _recovery(worker, sale, secret)
+        return
     for denied, reason in (
         (replace(data.limits, seqno=8), "seqno"),
         (replace(data.limits, minute_left=data.approval.reserved - 1), "limit"),
@@ -237,6 +317,8 @@ async def exercise(engine: AsyncEngine) -> None:
         pass
     else:
         raise AssertionError
+    await worker.simulate_once(key)
+    await worker.simulate_delivery(key)
     # بازگشایی ارتباط، بدون شاهد قبلی و با دستگاه تازه فقط برای پیگیری.
     await engine.dispose()
     async with engine.begin() as db:
@@ -260,7 +342,13 @@ async def exercise(engine: AsyncEngine) -> None:
         False,
     )
     product = ProductResult(
-        payment, payment.hex, sale.product, OWNER, secrets.token_bytes(32), False, True
+        payment,
+        payment.hex,
+        item,
+        data.order.target_id,
+        secrets.token_bytes(32),
+        item.winners is not None,
+        True,
     )
     for bad_chain in (
         replace(chain, bounced=True),
@@ -278,9 +366,14 @@ async def exercise(engine: AsyncEngine) -> None:
     for bad_product in (
         replace(product, delivered=False),
         replace(product, recipient_id=OWNER + 1),
-        replace(product, product=replace(sale.product, amount=100)),
+        replace(
+            product,
+            product=replace(item, winners=1)
+            if item.winners
+            else replace(item, amount=100 if case == "stars" else 6),
+        ),
         replace(product, receipt=chain.transaction),
-        replace(product, prepaid=True),
+        replace(product, prepaid=not product.prepaid),
     ):
         assert await reconcile(recovered, payment, bad_product) == Stage.UNKNOWN
     async with engine.begin() as db:
@@ -329,7 +422,7 @@ async def main() -> None:
         raise PermissionError
     engine = settings.engine()
     try:
-        await exercise(engine)
+        await exercise(engine, sys.argv[1] if len(sys.argv) > 1 else "stars")
     finally:
         await engine.dispose()
 

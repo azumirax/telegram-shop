@@ -253,6 +253,8 @@ class Simulation:
 
     async def remember(self, payment: UUID, req_id: str) -> None:
         assert payment in self.claimed and payment not in self.ids
+        if self.mode == "storage":
+            raise RuntimeError("private storage fault")
         self.ids[payment] = req_id
 
     async def call(
@@ -553,5 +555,26 @@ def test_timeout_never_recreates_invoice_and_lookup_retry_is_bounded() -> None:
             await client.lookup(key, STARS, retry_read=True)
         assert len(api.calls) == count + 2 and api.calls[-2] == api.calls[-1]
         assert connection.state == Readiness.DISRUPTED
+
+    asyncio.run(run())
+
+
+def test_storage_failure_after_init_stops_without_retry_or_raw_error() -> None:
+    async def run() -> None:
+        api = Simulation()
+        connection = api.connection()
+        connection.authorize(expires_at=NOW + 60)
+        client = api.client(connection)
+        key = uuid4()
+        api.mode = "storage"
+        with pytest.raises(Unavailable, match="^response$"):
+            await client.prepare_once(key, STARS, recipient=TOKEN)
+        assert api.alerts == [Readiness.UNKNOWN] and api.claimed == {key: STARS}
+        assert await client.lookup(key, STARS) == "unidentified"
+        assert api.calls[-1][0].startswith("init")
+        connection.authorize(expires_at=NOW + 60)
+        with pytest.raises(Unavailable, match="claimed"):
+            await client.prepare_once(key, STARS, recipient=TOKEN)
+        assert sum(m.startswith("init") for m, _ in api.calls) == 1
 
     asyncio.run(run())
