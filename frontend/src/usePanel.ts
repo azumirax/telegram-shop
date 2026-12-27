@@ -22,8 +22,9 @@ export function usePanel() {
   }
 
   function enter(next: Session, destination?: Section) {
+    const ton = !state.value && location.hash === '#ton' && next.role === 'owner'
     state.value = next
-    section.value = destination ?? allowed.value[0]
+    section.value = destination ?? (ton ? 'finance' : allowed.value[0])
     expired.value = false
     unavailable.value = false
   }

@@ -32,7 +32,7 @@ _ACCOUNTS = """
     SELECT c.user_id,c.created_at,c.verified_at,c.full_at,c.phone_suffix,c.trial,
         COALESCE((SELECT balance_after FROM shop.journal j
                     WHERE j.sandbox=c.trial AND j.user_id=c.user_id ORDER BY id DESC LIMIT 1),0) AS balance,
-        COALESCE(j.total,0) AS journal_total,COALESCE(d.total,0) AS settled_total,
+        COALESCE(j.total,0) AS journal_total,COALESCE(d.total,0)+COALESCE(t.total,0)-COALESCE(o.spent,0) AS settled_total,
         GREATEST(0,CASE WHEN c.trial THEN CAST(:trial_limit AS bigint)
             WHEN c.full_at IS NOT NULL THEN CAST(:full AS bigint)
             WHEN c.verified_at IS NOT NULL THEN CAST(:phone AS bigint) ELSE 0 END
@@ -43,14 +43,23 @@ _ACCOUNTS = """
         FROM shop.customers
     ) c
     LEFT JOIN (
-        SELECT user_id,sandbox,sum(amount) AS total,sum(amount) FILTER (WHERE at>=:since) AS credited
+        SELECT user_id,sandbox,sum(amount) AS total,sum(amount) FILTER (WHERE deposit_id IS NOT NULL AND at>=:since) AS credited
         FROM shop.journal GROUP BY user_id,sandbox
     ) j ON j.user_id=c.user_id AND j.sandbox=c.trial
     LEFT JOIN (
         SELECT user_id,sandbox,sum(amount) FILTER (WHERE state='settled') AS total,
             sum(amount) FILTER (WHERE state IN ('review','unknown','sending','open')) AS reserved
         FROM shop.deposits GROUP BY user_id,sandbox
-    ) d ON d.user_id=c.user_id AND d.sandbox=c.trial
+     ) d ON d.user_id=c.user_id AND d.sandbox=c.trial
+    LEFT JOIN (
+        SELECT i.user_id,i.sandbox,sum(i.amount) AS total FROM shop.ton_invoices i
+        JOIN shop.ton_incoming t ON i.id=t.invoice_id WHERE t.outcome='credited'
+        GROUP BY i.user_id,i.sandbox
+    ) t ON t.user_id=c.user_id AND t.sandbox=c.trial
+    LEFT JOIN (
+        SELECT user_id,sandbox,sum(total) AS spent FROM shop.orders WHERE state='delivered'
+        GROUP BY user_id,sandbox
+    ) o ON o.user_id=c.user_id AND o.sandbox=c.trial
 """
 _QUERIES = {
     Report.CUSTOMERS: f"""
@@ -88,9 +97,10 @@ _QUERIES = {
         ORDER BY r.issue DESC NULLS LAST, d.created_at DESC,d.id DESC
     """,
     Report.JOURNAL: """
-        SELECT j.id,j.deposit_id,j.user_id,j.amount,j.balance_after,d.method,j.at
-        FROM shop.journal j JOIN shop.deposits d ON j.deposit_id=d.id
-        WHERE NOT j.sandbox AND (:q='' OR j.user_id::text=:q OR j.deposit_id::text=:q)
+        SELECT j.id,j.deposit_id,j.order_id,j.ton_invoice_id,j.user_id,j.amount,j.balance_after,
+            COALESCE(d.method,CASE WHEN j.order_id IS NULL THEN 'ton' ELSE 'purchase' END) AS method,j.at
+        FROM shop.journal j LEFT JOIN shop.deposits d ON j.deposit_id=d.id
+        WHERE NOT j.sandbox AND (:q='' OR j.user_id::text=:q OR COALESCE(j.deposit_id,j.order_id,j.ton_invoice_id)::text=:q)
         ORDER BY j.id DESC
     """,
     Report.HISTORY: """
@@ -142,7 +152,7 @@ async def report(
             , (SELECT jsonb_build_object(
                'review',count(*) FILTER(WHERE state='review'),
                'unknown',count(*) FILTER(WHERE state IN ('sending','unknown')),
-               'credited_today',(SELECT COALESCE(sum(amount),0) FROM shop.journal WHERE NOT sandbox AND at>=:since))
+               'credited_today',(SELECT COALESCE(sum(amount),0) FROM shop.journal WHERE NOT sandbox AND deposit_id IS NOT NULL AND at>=:since))
                FROM shop.deposits WHERE NOT sandbox) AS summary
         """
             if kind is Report.DEPOSITS and policy.role_for(actor) == Role.OWNER

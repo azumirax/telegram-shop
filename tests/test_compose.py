@@ -95,7 +95,21 @@ def test_upgrade_menu_and_preserve_later_color_choice() -> None:
     old = Appearance()
     old.buttons["account"].color = old.buttons["topup"].color = "default"
     with downgraded("0002"):
-        sql(f"UPDATE shop.settings SET appearance=$json${old.model_dump_json()}$json$")
+        # The complete editable catalog exceeds the Linux per-argument limit.
+        execute(
+            "postgres",
+            "psql",
+            "-X",
+            "-U",
+            "shop",
+            "-d",
+            "shop",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-f",
+            "-",
+            script=f"UPDATE shop.settings SET appearance=$json${old.model_dump_json()}$json$;\n",
+        )
     stored = json.loads(sql("SELECT appearance FROM shop.settings"))
     assert Appearance.model_validate(stored) == Appearance()
     assert sql("SELECT count(*) FROM shop.activity WHERE source='system'") == "1"
@@ -132,7 +146,7 @@ def test_panel() -> None:
                    WHERE value->>'group' IN ('identity','payments')""")
             == "0"
         )
-    assert sql("SELECT version_num FROM alembic_version") == "0013"
+    assert sql("SELECT version_num FROM alembic_version") == "0016"
     assert sql("SELECT to_regnamespace('phase2_saved') IS NULL") == "t"
     assert saved_state("shop") == before
 
@@ -168,8 +182,15 @@ def test_wallet() -> None:
     run_probe("wallet")
     query = "SELECT jsonb_agg(j ORDER BY id) FROM {}.journal j"
     before = sql(query.format("shop"))
+    # The legacy schema has no references to phase four. Compare every
+    # legacy field there and the complete row again after upgrading.
+    legacy = sql(
+        query.replace("agg(j ", "agg(to_jsonb(j)-'order_id'-'ton_invoice_id' ").format(
+            "shop"
+        )
+    )
     with downgraded("0003"):
-        assert sql(query.format("phase3_saved")) == before
+        assert sql(query.format("phase3_saved")) == legacy
     assert sql(query.format("shop")) == before
     assert sql("SELECT count(*) FROM shop.deposit_events WHERE state='settled'") == "6"
 
@@ -232,3 +253,13 @@ def test_receipt_flow() -> None:
 
 def test_channel_activation() -> None:
     run_probe("channel")
+
+
+def test_ton_trade() -> None:
+    with downgraded("0013"):
+        assert sql("SELECT to_regclass('shop.orders') IS NULL") == "t"
+    run_probe("ton_deposit")
+    run_probe("ton_sale")
+    run_probe("ton_admin")
+    run_probe("ton_worker")
+    run_probe("ton_wallet")

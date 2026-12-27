@@ -34,6 +34,12 @@ function confirm() {
 </script>
 
 <template>
+  <details class="panel mb-4">
+    <summary class="cursor-pointer font-bold">دسترسی‌های TON</summary>
+    <p class="mt-3">فقط مالک گزارش سفارش و واریز، مغایرت‌ها و وضعیت اتصال رو می‌بینه.</p>
+    <p>برای تغییر فاصله دریافت نرخ، به مدیر دسترسی مشاهده و ویرایش تنظیمات بدین. بقیه تنظیمات TON دست مالکه.</p>
+    <p>برای دیدن سابقه TON، مشاهده تنظیمات و تاریخچه لازمه. متن و ظاهر ربات رو از تلگرام عوض کنین.</p>
+  </details>
   <div class="access-grid">
     <section class="panel members">
       <h2 class="mb-4">اعضای فروشگاه</h2>

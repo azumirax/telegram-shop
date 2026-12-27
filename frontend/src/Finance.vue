@@ -4,6 +4,8 @@ import { ArrowRight, ChevronLeft, CircleCheck, Clock3, FileClock, Plus, RefreshC
 import ReceiptReview from './ReceiptReview.vue'
 import FinanceAction from './FinanceAction.vue'
 import Pager from './Pager.vue'
+import TonFinance from './TonFinance.vue'
+import TonSupply from './TonSupply.vue'
 import { gatewayStatus, latin, level, methodNames, rial, stamp, stateNames, validQuery, validUser, type Customer,
   type Deposit, type FinancialSummary, type Journal, type Reconciliation } from './business'
 import { digits } from './model'
@@ -23,6 +25,9 @@ const heading = {
   reconciliation: ['شناسه کاربر', 'موجودی', 'جمع دفترکل', 'جمع واریزها'],
 }
 const users = props.section === 'customers'
+const initialTon = props.owner && !users && location.hash === '#ton'
+const ton = ref<'orders' | 'deposits' | 'supply' | ''>(initialTon ? 'orders' : '')
+if (initialTon) history.replaceState(history.state, '', location.pathname + location.search)
 const tab = ref<Tab>(users ? 'customers' : 'deposits')
 const detail = shallowRef<Detail>()
 const back = shallowRef<Detail>()
@@ -31,6 +36,7 @@ const stateFilter = ref(''), query = ref(''), filter = ref(''), success = ref(''
 const permitsId = computed(() => tab.value === 'deposits' || tab.value === 'journal')
 const valid = computed(() => !query.value.trim() || (permitsId.value ? validQuery(query.value) : validUser(query.value)))
 const { loading, failure, data, page, retry, size } = useListing<Row, FinancialSummary>(() => {
+  if (ton.value) return ''
   const params = new URLSearchParams({ q: filter.value })
   if (tab.value === 'deposits' && stateFilter.value) params.set('state', stateFilter.value)
   return tab.value + '?' + params
@@ -51,6 +57,7 @@ function backToDetails() {
   returnTo.value = undefined
 }
 function select(target: Tab, q = '') {
+  ton.value = ''
   if (target !== 'journal') returnTo.value = undefined
   query.value = filter.value = q
   stateFilter.value = success.value = ''
@@ -83,17 +90,26 @@ function close(msg = '') {
     <header class="split mb-5 flex-wrap">
       <div>
         <h1>{{ users && tab === 'customers' ? 'کاربران' : 'امور مالی' }}</h1>
-        <p v-if="!users" class="hidden md:block">واریزها را بررسی کنید و تغییرات کیف پول را ببینید.</p>
+        <p v-if="ton === 'supply'">عددهای رسید خرید رو وارد کنین و قبل از ثبت، جمع هزینه رو بررسی کنین.</p>
+        <p v-else-if="ton" class="hidden md:block">برای دیدن رسید و وضعیت، روی جزئیات بزنین.</p>
+        <p v-else-if="!users" class="hidden md:block">واریزها را بررسی کنید و تغییرات کیف پول را ببینید.</p>
       </div>
       <button v-if="returnTo" class="btn white" @click="backToDetails"><ArrowRight />بازگشت</button>
       <button v-else-if="users && tab !== 'customers'" class="btn white" @click="select('customers')"><ArrowRight />بازگشت به کاربران</button>
-      <button v-else-if="tab === 'deposits' && credit" class="btn" :disabled="pending" @click="open({ mode: 'credit' })"><Plus />شارژ دستی</button>
+      <button v-else-if="!ton && tab === 'deposits' && credit" class="btn" :disabled="pending" @click="open({ mode: 'credit' })"><Plus />شارژ دستی</button>
     </header>
     <slot v-if="users && tab === 'customers'" />
     <div v-if="!users && owner" class="subnav">
-      <button v-for="(label, key) in tabs" :key="key" :aria-current="tab === key ? 'page' : undefined"
-        @click="select(key)">{{ label }}</button>
+      <button v-for="(label, key) in tabs" :key="key" :aria-current="!ton && tab === key ? 'page' : undefined"
+        :disabled="pending" @click="select(key)">{{ label }}</button>
+      <button :disabled="pending" :aria-current="ton === 'orders' ? 'page' : undefined" @click="ton = 'orders'">سفارش‌های TON</button>
+      <button :disabled="pending" :aria-current="ton === 'deposits' ? 'page' : undefined" @click="ton = 'deposits'">واریزهای TON</button>
+      <button :disabled="pending" :aria-current="ton === 'supply' ? 'page' : undefined" @click="ton = 'supply'">ثبت تامین TON</button>
     </div>
+    <TonSupply v-if="owner && ton === 'supply'" :csrf="csrf" v-model:pending="pending" @unauthorized="emit('unauthorized')" />
+    <TonFinance v-else-if="owner && ton && ton !== 'supply'" :key="ton" :type="ton" :csrf="csrf"
+      v-model:pending="pending" @unauthorized="emit('unauthorized')" />
+    <template v-else>
     <div v-if="owner && tab === 'deposits' && data?.summary" class="stats">
       <div class="panel"><div class="icon peach"><Clock3 /></div><div><small>در انتظار بررسی</small>
         <strong>{{ digits(data.summary.review) }}</strong> رسید</div></div>
@@ -186,6 +202,7 @@ function close(msg = '') {
       </template>
       <p v-else class="mt-6">موردی پیدا نشد.</p>
     </section>
+    </template>
   </template>
 </template>
 

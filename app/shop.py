@@ -22,6 +22,8 @@ _GRANT_LABELS = {
 _COLORS = {"primary": "آبی", "success": "سبز", "danger": "قرمز", "default": "پیش‌فرض"}
 _GROUPS = {
     "labels": "عنوان پیام‌ها",
+    "ton": "خرید و واریز TON",
+    "ton_admin": "مدیریت TON",
     "finance": "امور مالی",
     "menus": "گروه‌های ظاهر",
     "editor_tools": "ابزار ویرایش",

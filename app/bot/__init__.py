@@ -3,10 +3,11 @@
 import asyncio
 import logging
 import secrets
+import time
 from contextlib import suppress
 
 from aiogram import Bot, Dispatcher
-from aiogram.exceptions import TelegramAPIError
+from aiogram.exceptions import TelegramAPIError, TelegramRetryAfter
 from aiogram.types import CallbackQuery, Message, Update
 from pydantic import SecretStr, ValidationError
 from redis.asyncio import Redis
@@ -14,17 +15,18 @@ from redis.exceptions import RedisError
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.appearance import CUSTOMER, Appearance, system
-from app.bot import finance
+from app.bot import finance, ton_customer, ton_management
 from app.bot.customer import CustomerFlow, is_form, step
 from app.bot.dialog import CUSTOMER_PAGES, Dialog, can_edit, can_open_web, labels, staff
-from app.bot.telegram import display, remove, same_channel_buttons
-from app.bot.views import render, unavailable
+from app.bot.telegram import deposit_progress, display, remove, same_channel_buttons
+from app.bot.views import View, render, unavailable
 from app.cards import EMPTY, Card
 from app.channels import serve_checks
 from app.gateway import BezanCard
 from app.identity import Identity
 from app.phone import PhoneVerification
 from app.shop import ConflictError, Shop, Snapshot, pledge_changed
+from app.ton_runtime import TonRuntime
 
 logger = logging.getLogger(__name__)
 _NO_KEY = SecretStr("")
@@ -100,6 +102,7 @@ def _message(d: Dialog, msg: Message, snap: Snapshot) -> bool:
 def _revoked(d: Dialog, snap: Snapshot, actor: int) -> bool:
     return (
         (d.editing and not can_edit(snap, actor))
+        or (d.page == "ton_admin" and actor != snap.policy.owner_id)
         or (d.page in {"manage", "settings"} and not staff(snap, actor))
         or (d.page == "panel" and not can_open_web(snap, actor))
     )
@@ -109,6 +112,15 @@ async def _answer(bot: Bot, cb: CallbackQuery, text: str = "") -> None:
     # Older editable notices could be longer than Telegram's toast limit.
     with suppress(TelegramAPIError, OSError):
         await bot.answer_callback_query(cb.id, text=text[:200] or None)
+
+
+def _issued(view: View) -> list[str]:
+    return [
+        item.action
+        for row in view.keys
+        for item in row
+        if not item.url and not item.copy_value
+    ]
 
 
 class Worker:
@@ -123,6 +135,7 @@ class Worker:
         identity: Identity | None = None,
         data_key: SecretStr = _NO_KEY,
         gateway: BezanCard | None = None,
+        ton: TonRuntime | None = None,
     ) -> None:
         self.customer = CustomerFlow(
             shop,
@@ -131,6 +144,7 @@ class Worker:
             identity,
             data_key,
             gateway,
+            ton,
         )
         self._last_appearance: Appearance | None = None
         self.shop = shop
@@ -138,6 +152,9 @@ class Worker:
         self.panel_url = panel_url
         # One poller. Bounded lock striping preserves order without per-user growth.
         self._locks = [asyncio.Lock() for _ in range(256)]
+        self._deposit_reads: set[int] = set()
+        self._invoice_changed = asyncio.Event()
+        self._indicators: set[tuple[int, int]] = set()
 
     async def handle(
         self, event: Message | CallbackQuery, bot: Bot, event_update: Update
@@ -155,6 +172,30 @@ class Worker:
             return
         actor = user.id
         prefix = f"tg:{bot.id}:"
+        if isinstance(event, CallbackQuery) and (event.data or "").partition(":")[
+            2
+        ] in {"ton_check_deposit", "ton_follow"}:
+            # Answer the tap even if another operation already owns the chat lock.
+            with suppress(TimeoutError):
+                async with asyncio.timeout(2):
+                    await _answer(bot, event)
+            if actor in self._deposit_reads:
+                return
+            self._deposit_reads.add(actor)
+            try:
+                await self._deposit_read(bot, event, prefix, event_update.update_id)
+            except (
+                RedisError,
+                SQLAlchemyError,
+                TelegramAPIError,
+                OSError,
+                ValidationError,
+            ):
+                logger.warning("Deposit status unavailable")
+            finally:
+                self._deposit_reads.discard(actor)
+                self._indicators.discard((actor, msg.message_id))
+            return
         async with self._locks[actor % len(self._locks)]:
             try:
                 if not await self.cache.set(
@@ -187,8 +228,184 @@ class Worker:
                 # Avoid framework tracebacks containing private request data.
                 logger.error("Bot update failed (%s)", type(exc).__name__)
 
+    async def _deposit_read(
+        self, bot: Bot, cb: CallbackQuery, prefix: str, update_id: int
+    ) -> None:
+        actor = cb.from_user.id
+        key = prefix + "chat:" + str(actor)
+        lock = self._locks[actor % len(self._locks)]
+        nonce, _, cmd = (cb.data or "").partition(":")
+        async with lock:
+            if not await self.cache.set(
+                prefix + "seen:" + str(update_id), "1", nx=True, ex=86400
+            ):
+                return
+            raw = await self.cache.get(key)
+            if not raw:
+                return
+            previous = Dialog.model_validate_json(raw)
+            if not (
+                cb.message
+                and previous.active
+                and cb.message.message_id == previous.active
+                and nonce
+                and nonce == previous.nonce
+                and cmd in previous.issued
+                and previous.page == "ton"
+                and previous.ton_id
+                and previous.ton_step in {"invoice", "checking", "late", "review"}
+            ):
+                return
+            if previous.ton_step == "checking" and not await self.cache.set(
+                key + ":ton:retry:" + previous.ton_id.hex, "1", nx=True, ex=3
+            ):
+                return
+            try:
+                async with asyncio.timeout(4):
+                    snap = await self.shop.snapshot()
+            except (SQLAlchemyError, OSError):
+                # This generic message discloses no cached balance or address.
+                app = self._last_appearance or Appearance()
+                previous.active = await display(
+                    bot, actor, ton_customer.read_error(app, cmd), previous
+                )
+                previous.issued = [k for k in previous.issued if k in {cmd, "ton_back"}]
+                await self._remember(key, previous)
+                return
+            if previous.revision != snap.revision:
+                d = previous.model_copy(deep=True)
+                d.start("home")
+                d.hint = "stale"
+                await self._show(
+                    bot, actor, cb.from_user.first_name, key, d, previous, snap
+                )
+                return
+            delay = 0
+            visible_until = 0.0
+            started = time.time()
+            try:
+                progress = deposit_progress(cb, snap.appearance)
+                if progress:
+                    self._indicators.add((actor, previous.active))
+                    async with asyncio.timeout(2):
+                        await bot.edit_message_text(
+                            chat_id=actor,
+                            message_id=previous.active,
+                            rich_message=progress,
+                            parse_mode=None,
+                        )
+                    visible_until = time.monotonic() + 1 + secrets.randbelow(501) / 1000
+            except TelegramRetryAfter as err:
+                delay = err.retry_after
+            except (ValidationError, TelegramAPIError, OSError):
+                # Best effort only. Never send a separate progress message.
+                logger.info("Skipped deposit indicator")
+
+        # No Telegram edits inside a customer transaction. Navigation stays available.
+        d = previous.model_copy(deep=True)
+        name = cb.from_user.first_name
+        try:
+            async with asyncio.timeout(8):
+                view = await self.customer.render(bot, actor, name, d, snap, cmd, None)
+        except (SQLAlchemyError, OSError):
+            d = previous.model_copy(deep=True)
+            view = ton_customer.read_error(snap.appearance, cmd)
+        if view is None:
+            return
+        if (remaining := visible_until - time.monotonic()) > 0:
+            await asyncio.sleep(remaining)
+        for attempt in range(2):
+            if delay:
+                await asyncio.sleep(delay)
+            async with lock:
+                if await self.cache.get(key) != raw:
+                    return
+                # The deadline may have passed during loading or a Telegram retry.
+                if started < d.ton_refresh <= time.time():
+                    view = await self.customer.render(
+                        bot, actor, name, d, snap, cmd, None
+                    )
+                    if view is None:
+                        return
+                try:
+                    await self._show(
+                        bot, actor, name, key, d, previous, snap, cmd, prepared=view
+                    )
+                    return
+                except TelegramRetryAfter as err:
+                    if attempt:
+                        raise
+                    delay = err.retry_after
+
     async def _remember(self, key: str, d: Dialog) -> None:
-        await self.cache.set(key, d.model_dump_json(exclude_defaults=True), ex=3600)
+        active = d.page == "ton" and d.ton_step in {"invoice", "checking"}
+        if not active:
+            d.ton_expires = d.ton_refresh = 0
+        lifetime = 3600 + max(0, int(d.ton_expires - time.time()))
+        await self.cache.set(key, d.model_dump_json(exclude_defaults=True), ex=lifetime)
+        if active:
+            self._invoice_changed.set()
+
+    async def _tick(
+        self, bot: Bot, actor: int, *, restarting: bool = False
+    ) -> float | None:
+        """One active private trial page, persisted with the existing Redis AOF dialog."""
+        key = f"tg:{bot.id}:chat:{actor}"
+        async with self._locks[actor % len(self._locks)]:
+            raw = await self.cache.get(key)
+            if not raw:
+                return None
+            d = Dialog.model_validate_json(raw)
+            if not (
+                d.active
+                and d.page == "ton"
+                and d.ton_id
+                and d.ton_step in {"invoice", "checking"}
+            ):
+                return None
+            if not restarting and (delay := d.ton_refresh - time.time()) > 0:
+                return delay
+            if actor in self._deposit_reads:
+                return 0.25
+            snap = await self.shop.snapshot()
+            if actor != snap.policy.owner_id or actor != self.shop.trial_owner_id:
+                return None
+            # Never create a new message, reissue a payment or change the keyboard anchor.
+            cmd = "ton_check_deposit" if d.ton_step == "checking" else ""
+            view = await self.customer.render(bot, actor, "", d, snap, cmd, None)
+            if (
+                not view
+                or d.page != "ton"
+                or d.ton_step
+                not in {"invoice", "checking", "late", "review", "credited"}
+                or not d.active
+                or await self.cache.get(key) != raw
+            ):
+                return 15
+            d.revision = snap.revision
+            d.issued = _issued(view)
+            # Keep the nonce for the same actions, including recovery of an interrupted edit.
+            await display(bot, actor, view, d, retry_delay=False, edit_only=True)
+            await self._remember(key, d)
+            return max(0.05, d.ton_refresh - time.time()) if d.ton_refresh else None
+
+    async def countdown(self, bot: Bot) -> None:
+        # Only the trial owner can issue TON invoices. No scans or per-invoice timers.
+        actor = self.shop.trial_owner_id
+        restarting = True
+        while actor:
+            self._invoice_changed.clear()
+            try:
+                delay = await self._tick(bot, actor, restarting=restarting)
+                restarting = False
+            except TelegramRetryAfter as error:
+                await asyncio.sleep(max(1, error.retry_after))
+                continue
+            except (TelegramAPIError, SQLAlchemyError, RedisError, ValueError, OSError):
+                logger.warning("Invoice display refresh unavailable")
+                delay = 10
+            with suppress(TimeoutError):
+                await asyncio.wait_for(self._invoice_changed.wait(), delay)
 
     async def _commit(
         self, key: str, d: Dialog, actor: int, snap: Snapshot
@@ -245,7 +462,14 @@ class Worker:
                     await self._remember(key, d)
                     await remove(bot, actor, old_menu, inline_menu=True)
                 else:
-                    if d.page in {"kyc", "contact", "otp", "finance"}:
+                    if d.page in {
+                        "kyc",
+                        "contact",
+                        "otp",
+                        "finance",
+                        "ton",
+                        "ton_admin",
+                    }:
                         await remove(bot, actor, event.message_id)
                     await bot.send_message(
                         actor, system(self._last_appearance, "unavailable")
@@ -289,7 +513,7 @@ class Worker:
                 and nonce == d.nonce
                 and (
                     candidate in d.issued
-                    if d.page in CUSTOMER_PAGES or d.page == "finance"
+                    if d.page in CUSTOMER_PAGES or d.page in {"finance", "ton_admin"}
                     else render(d, snap, actor, name, self.panel_url).accepts(candidate)
                 )
             ):
@@ -315,7 +539,16 @@ class Worker:
             if action == "save":
                 snap = await self._commit(key, d, actor, snap)
             elif action:
-                if action in {"receipt_queue", "manual_credit"}:
+                if action == "ton_admin":
+                    d.start("ton_admin")
+                elif d.page == "ton_admin":
+                    if action == "ta_editor" and can_edit(snap, actor):
+                        d.start("manage")
+                        d.goto("settings")
+                        d.goto("appearance")
+                    elif action in {"ta_back", "ta_cancel"}:
+                        d.start("ton_admin" if d.ton_admin else "manage")
+                elif action in {"receipt_queue", "manual_credit"}:
                     d.start("finance")
                 elif d.page == "finance":
                     if action in {"back", "cancel", "manage"}:
@@ -331,7 +564,13 @@ class Worker:
             ):
                 text = (event.text or "").strip()
                 cancel = snap.appearance.buttons["cancel"]
-                if d.page == "finance":
+                if d.page == "ton_admin":
+                    if text in {"/back", "/cancel"}:
+                        d.start("ton_admin" if d.ton_admin else "manage")
+                    elif d.ton_admin == "reason" or d.ton_admin.startswith("find:"):
+                        incoming = event
+                        temporary = True
+                elif d.page == "finance":
                     if text in {"/back", "/cancel"}:
                         d.start("manage")
                     else:
@@ -340,7 +579,8 @@ class Worker:
                 elif (
                     event.photo
                     and d.page in CUSTOMER_PAGES
-                    and d.page not in {"kyc", "payment", "join", "otp", "contact"}
+                    and d.page
+                    not in {"kyc", "payment", "join", "otp", "contact", "ton"}
                 ):
                     d.start("account")
                     d.goto("history")
@@ -349,12 +589,16 @@ class Worker:
                     text in {"/cancel", "/back"}
                     or (d.page == "contact" and text in {cancel.label, cancel.title})
                 ):
-                    action = "back" if d.page == "kyc" and text == "/back" else "cancel"
+                    action = (
+                        "back"
+                        if d.page in {"kyc", "ton"} and text == "/back"
+                        else "cancel"
+                    )
                     step(d, action, snap.appearance)
                 elif is_form(d):
                     d.hint = ""
                     incoming = event
-                    temporary = d.page in {"contact", "otp", "amount", "kyc"}
+                    temporary = d.page in {"contact", "otp", "amount", "kyc", "ton"}
                 else:
                     temporary = _message(d, event, snap)
             if d.draft:
@@ -385,6 +629,8 @@ class Worker:
         action: str = "",
         incoming: Message | None = None,
         recheck: CallbackQuery | None = None,
+        *,
+        prepared: View | None = None,
     ) -> None:
         d.nonce = secrets.token_urlsafe(9)
         d.revision = snap.revision
@@ -399,12 +645,23 @@ class Worker:
         ):
             await self.customer.phone.cancel(actor, previous.challenge)
             d.challenge = 0
-        view = None
-        if d.page == "finance":
+        view = prepared
+        if d.page == "ton_admin":
+            view = await ton_management.render(
+                self.shop,
+                actor,
+                d,
+                snap,
+                action,
+                incoming,
+                self.customer.ton,
+                self.panel_url,
+            )
+        elif d.page == "finance":
             view = await finance.render(
                 self.shop, bot, actor, d, snap, action, incoming, self.customer.data_key
             )
-        elif d.page in CUSTOMER_PAGES or not manager:
+        elif prepared is None and (d.page in CUSTOMER_PAGES or not manager):
             try:
                 # Leave time for Telegram to receive the one callback answer.
                 async with asyncio.timeout(8 if recheck else None):
@@ -432,7 +689,27 @@ class Worker:
             view = render(d, snap, actor, name, self.panel_url)
         elif d.hint:
             view.notice(d.hint, snap.appearance, d.hint_fields)
-        d.issued = [item.action for row in view.keys for item in row if not item.url]
+        d.issued = _issued(view)
+        retained = (
+            previous.active
+            if previous.page == "ton"
+            and (
+                previous.ton_step in {"receipt", "credited"}
+                or (previous.ton_step == "invoice" and d.ton_step == "blocked")
+            )
+            and (actor, previous.active) not in self._indicators
+            and not (
+                prepared is not None
+                and d.page == "ton"
+                and d.ton_step in {"checking", "late", "review", "credited", "invoice"}
+                and previous.ton_id == d.ton_id
+            )
+            and (d.page, d.ton_step, d.ton_id)
+            != (previous.page, previous.ton_step, previous.ton_id)
+            else 0
+        )
+        if retained:
+            d.active = 0
         home = d.page == "home"
         d.keyboard_shown = not (view.hide_keyboard or view.contact)
         if not d.keyboard_shown:
@@ -475,12 +752,14 @@ class Worker:
                 )
                 d.active = 0
             if not home:
-                d.active = await display(bot, actor, view, d)
+                d.active = await display(
+                    bot, actor, view, d, retry_delay=prepared is None
+                )
         # Publish the new message IDs before retiring only our old menu messages.
         # A failed delivery leaves the previous page usable and a save consumed.
         await self._remember(key, d)
         for message_id in (previous.active, previous.anchor):
-            if message_id and message_id not in (d.active, d.anchor):
+            if message_id and message_id not in (d.active, d.anchor, retained):
                 await remove(
                     bot, actor, message_id, inline_menu=message_id == previous.active
                 )
@@ -496,8 +775,10 @@ async def run(
     identity: Identity | None = None,
     data_key: SecretStr = _NO_KEY,
     gateway: BezanCard | None = None,
+    ton: TonRuntime | None = None,
 ) -> None:
     from app.notifications import deliver
+    from app.ton_worker import serve
 
     worker = Worker(
         shop,
@@ -507,6 +788,7 @@ async def run(
         identity=identity,
         data_key=data_key,
         gateway=gateway,
+        ton=ton,
     )
     dp = Dispatcher(disable_fsm=True)
     dp.message.register(worker.handle)
@@ -517,6 +799,8 @@ async def run(
     async with Bot(token) as bot, asyncio.TaskGroup() as group:
         channel_checks = group.create_task(serve_checks(cache, bot))
         notifications = group.create_task(deliver(shop, bot, data_key))
+        trial = group.create_task(serve(shop, ton, bot, panel_url)) if ton else None
+        countdown = group.create_task(worker.countdown(bot)) if ton else None
         try:
             await dp.start_polling(
                 bot,
@@ -527,3 +811,7 @@ async def run(
         finally:
             channel_checks.cancel()
             notifications.cancel()
+            if countdown:
+                countdown.cancel()
+            if trial:
+                trial.cancel()

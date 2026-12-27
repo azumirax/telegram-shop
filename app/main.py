@@ -26,6 +26,11 @@ from app.panel import router
 from app.payment_api import router as payment_router
 from app.provider_api import router as provider_router
 from app.shop import ConflictError
+from app.swapwallet import SwapObserver
+from app.ton_api import router as ton_router
+from app.ton_market import run_display
+from app.ton_operations import router as operations_router
+from app.ton_risk import router as risk_router
 from app.wallet import DuplicateTransfer, LimitExceeded
 
 logger = logging.getLogger("uvicorn.error")
@@ -42,8 +47,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             max_connections=5,
             socket_timeout=settings.timeout,
         ) as cache:
+            app.state.ton_observer = SwapObserver()
             app.state.phone_ready = settings.phone_ready == "true"
             app.state.panel_origin = settings.panel_origin
+            app.state.ton_trial_receiver = settings.ton_trial_receiver
             app.state.data_key = settings.data_key
             app.state.engine = engine
             app.state.cache = cache
@@ -77,11 +84,18 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                         else 0,
                         production_allowed=settings.production_allowed,
                     )
+                    display = None
+                    if app.state.shop and app.state.shop.trial_owner_id:
+                        display = tasks.create_task(
+                            run_display(engine, app.state.ton_observer)
+                        )
                     worker = tasks.create_task(gateway.run())
                     try:
                         yield
                     finally:
                         worker.cancel()
+                        if display:
+                            display.cancel()
     finally:
         await engine.dispose()
 
@@ -92,6 +106,9 @@ app.include_router(finance_router)
 app.include_router(identity_router)
 app.include_router(provider_router)
 app.include_router(payment_router)
+app.include_router(ton_router)
+app.include_router(risk_router)
+app.include_router(operations_router)
 assets = Path(__file__).resolve().parent.parent / "frontend" / "dist"
 if assets.is_dir():
     # Use the compiled panel typography without loading its application or session.
@@ -153,7 +170,7 @@ async def live() -> dict[str, str]:
 async def check_database(engine: AsyncEngine) -> bool:
     async with engine.connect() as conn:
         return bool(
-            await conn.scalar(text("SELECT version_num FROM alembic_version")) == "0013"
+            await conn.scalar(text("SELECT version_num FROM alembic_version")) == "0016"
         )
 
 

@@ -13,6 +13,7 @@ from app.gateway import BezanCard
 from app.identity import Identity
 from app.phone import PhoneVerification
 from app.providers import PanelSms
+from app.ton_simulation import build
 
 
 async def main() -> None:
@@ -79,6 +80,7 @@ async def main() -> None:
                 gateway=gateway,
                 data_key=settings.data_key,
                 identity=identity,
+                ton=build(settings, shop),
             )
     finally:
         await engine.dispose()

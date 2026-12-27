@@ -14,8 +14,11 @@ from app.appearance_text import (
     MANAGEMENT_TEXT,
     MESSAGE_GROUPS,
     SYSTEM_TEXT,
+    WELCOME_TEXT,
 )
 from app.payment_text import PAYMENT_BUTTONS, PAYMENT_TEXT
+from app.ton_admin_text import ADMIN_BUTTONS, ADMIN_TEXT
+from app.ton_text import TON_BUTTONS, TON_PRIMARY, TON_TEXT
 
 Color = Literal["default", "primary", "success", "danger"]
 CONTROLS = re.compile(r"[\x00-\x09\x0b-\x1f\x7f\u202a-\u202e\u2066-\u2069]")
@@ -79,11 +82,35 @@ class Model(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
 
 
+BACK_ACTIONS = frozenset(
+    {
+        "home",
+        "back",
+        "gw_history",
+        "gw_back",
+        "kyc_account",
+        "f_queue",
+        "return_manage",
+        "return_edit",
+        "ton_back",
+        "ton_buy_again",
+        "ta_back",
+    }
+)
+_RETIRED_COPY = {
+    "ton_copy_quantity",
+    "ton_copy_paid",
+    "ta_copy",
+    "ta_tx",
+}
+
+
 class Button(Model):
     title: str = Field(min_length=1, max_length=32)
     emoji: str = Field(default="", max_length=24)
     custom_emoji_id: str = Field(default="", pattern=r"^([1-9][0-9]{0,19})?$")
     color: Color = "default"
+    custom_color: bool = Field(default=False, exclude_if=lambda value: not value)
     group: str
     row: int = Field(ge=1, le=99)
     position: int = Field(ge=1, le=8)
@@ -209,8 +236,11 @@ def _buttons() -> dict[str, Button]:
             ],
             [("settings", "تنظیمات", "")],
             [("panel", "پنل وب فروشگاه", "")],
+            [("ton_admin", "مدیریت TON", "💎")],
         ],
         "finance": PAYMENT_BUTTONS,
+        "ton": TON_BUTTONS,
+        "ton_admin": ADMIN_BUTTONS,
         "settings": [[("web_settings", "تنظیمات فروشگاه در وب", "")]],
         "editor_tools": EDITOR_BUTTONS,
         "menus": [
@@ -251,6 +281,9 @@ def _buttons() -> dict[str, Button]:
             [("gw_history", "بازگشت به سوابق", "")],
             [("gw_back", "بازگشت به افزایش موجودی", "")],
             [("gw_production", "بزن به کارت", "🏦")],
+            [("copy_card", "کپی شماره کارت", "")],
+            [("copy_trace", "کپی شناسه پیگیری", "")],
+            [("copy_uid", "کپی شناسه کاربری", "")],
         ],
         "kyc": [
             [("kyc_start", "شروع احراز", "")],
@@ -291,6 +324,10 @@ def _buttons() -> dict[str, Button]:
         "kyc_submit": "success",
         "kyc_discard": "danger",
         "cancel_invoice": "danger",
+        "ton_confirm": "success",
+        "ton_cancel": "danger",
+        "ta_pause": "danger",
+        "ta_stop": "danger",
     }
     for key in (
         "receipt_queue",
@@ -327,6 +364,11 @@ def _buttons() -> dict[str, Button]:
         "gateway",
         "pay_gateway",
         "track",
+        "ton_admin",
+        "ta_orders",
+        "ta_issues",
+        "ta_check",
+        *TON_PRIMARY,
     ):
         colors[key] = "primary"
     return {
@@ -336,7 +378,7 @@ def _buttons() -> dict[str, Button]:
             group=group,
             row=r,
             position=i,
-            color=colors.get(key, "default"),
+            color="danger" if key in BACK_ACTIONS else colors.get(key, "default"),
         )
         for group, rows in groups.items()
         for r, row in enumerate(rows, 1)
@@ -355,7 +397,8 @@ def _message(rich: str) -> Message:
 
 MESSAGES = {
     "welcome": _message(
-        "<b>سلام {first_name}، به فروشگاه {shop_name} خوش اومدی!</b> 👋\nیکی از گزینه‌های پایین رو انتخاب کن."
+        "<b>✨ سلام {first_name} عزیز، خوش اومدی!</b>\n"
+        "به {shop_name}، فروشگاه خدمات تلگرام، خوش اومدی."
     ),
     "services": _message("هنوز خدمتی برای سفارش در دسترس نیست."),
     "account": _message("👤 حساب کاربری"),
@@ -532,6 +575,9 @@ for _group, _catalog in (
     ("settings", MANAGEMENT_TEXT),
     ("editor", EDITOR_TEXT),
     ("", PAYMENT_TEXT),
+    ("ton", TON_TEXT),
+    ("ton_admin", ADMIN_TEXT),
+    ("main", WELCOME_TEXT),
 ):
     for _id, (_label, _body) in _catalog.items():
         if _id in MESSAGES:
@@ -543,17 +589,25 @@ for _group, _catalog in (
 
 # The editor lists labels in subject order. IDs remain unrelated to editable text.
 for _index, (_id, _label) in enumerate(MESSAGE_LABELS.items()):
+    # Keep existing label coordinates stable for saved phase-three editors.
+    _row, _col = divmod(_index % 396, 4)
     BUTTONS["label_" + _id] = Button(
-        title=_label, group="labels", row=_index // 4 + 1, position=_index % 4 + 1
+        title=_label,
+        group="labels",
+        row=_row + 1,
+        position=_col + 1 + 4 * (_index // 396),
     )
 
 
 def optional_fields(key: str) -> set[str]:
     if (
         key in SYSTEM_TEXT
+        or key in WELCOME_TEXT
         or key in EDITOR_TEXT
         or key in ERROR_TEXT
         or key in PAYMENT_TEXT
+        or key in TON_TEXT
+        or key in ADMIN_TEXT
     ):
         return set()
     if key in MANAGEMENT_TEXT:
@@ -591,7 +645,7 @@ def message_limit(key: str) -> int:
         "pay_unknown",
     }:
         return 96
-    if key in {"acct_unit", "gw_rial"}:
+    if key in {"acct_unit", "gw_rial", "ton_unit", "ta_usdt"}:
         return 32
     if key in {
         "edit_visible",
@@ -648,6 +702,7 @@ class Appearance(Model):
     def extend_legacy_buttons(cls, value: dict[str, Button]) -> dict[str, Button]:
         # تنظیمات ذخیره شده و پیش‌نویس باز فاز دوم گروه‌های تازه را ندارند.
         legacy = {
+            "ton_new": "ساخت فاکتور تازه",
             "unpaid": "هنوز پرداخت نکردم",
             "cancel_invoice": "لغو فاکتور",
             "gateway": "بزن به کارت",
@@ -658,6 +713,13 @@ class Appearance(Model):
                 value[name] = value[name].model_copy(
                     update={"title": BUTTONS[name].title}
                 )
+        for key in _RETIRED_COPY:
+            value.pop(key, None)
+        for key in BACK_ACTIONS & value.keys():
+            button = value[key]
+            old_color = "primary" if key == "ton_buy_again" else "default"
+            if not button.custom_color and button.color == old_color:
+                value[key] = button.model_copy(update={"color": "danger"})
         occupied = {(b.group, b.row, b.position) for b in value.values()}
         for key, default in BUTTONS.items():
             if key in value or not (
@@ -667,19 +729,30 @@ class Appearance(Model):
                     "payments",
                     "kyc",
                     "finance",
+                    "ton",
+                    "ton_admin",
                     "editor_tools",
                     "settings",
                     "menus",
                     "labels",
                 }
-                or key in {"receipt_queue", "manual_credit", "settings"}
+                or key in {"receipt_queue", "manual_credit", "settings", "ton_admin"}
             ):
                 continue
             button = default.model_copy()
-            # Existing phase-two customer controls can occupy any admin position.
-            while (button.group, button.row, button.position) in occupied:
-                button.row += 1
-                if button.row > 99:
+            # Older catalogs fill all 99 rows of a label column. Keep saved
+            # coordinates and find another free cell for the new label only.
+            if (button.group, button.row, button.position) in occupied:
+                slots = (
+                    ((r, c) for r in range(1, 100) for c in range(1, 9))
+                    if button.group == "labels"
+                    else ((r, button.position) for r in range(button.row + 1, 100))
+                )
+                for r, c in slots:
+                    if (button.group, r, c) not in occupied:
+                        button.row, button.position = r, c
+                        break
+                else:
                     raise ValueError("No free menu row")
             occupied.add((button.group, button.row, button.position))
             value[key] = button
@@ -691,8 +764,19 @@ class Appearance(Model):
         old = _message("فقط اگه پولی نفرستادی، درخواست رو لغو کن.")
         if value.get("pay_cancel") == old:
             value["pay_cancel"] = MESSAGES["pay_cancel"].model_copy()
+        previous = {
+            "welcome": "<b>سلام {first_name}، به فروشگاه {shop_name} خوش اومدی!</b> 👋\nیکی از گزینه‌های پایین رو انتخاب کن.",
+            "ton_copy_hint": "برای کپی، کافیه یک بار روی آدرس یا ممو بزنی.",
+            "ton_pending": "⏳ منتظر تایید واریزیم",
+            "ton_waiting": "هنوز دریافت نهایی تایید نشده. اگه واریز کردی، دوباره چیزی نفرست.",
+            "ton_review": "🔎 داریم واریزت رو بررسی می‌کنیم",
+            "ton_memo_warning": "فقط TON آزمایشی بفرست و شناسه پرداخت رو دقیقا توی قسمت Comment بذار. بدون این شناسه، کیف پولت خودکار شارژ نمی‌شه.",
+        }
+        for key, original in previous.items():
+            if value.get(key) == _message(original):
+                value[key] = MESSAGES[key].model_copy()
         for key, group in MESSAGE_GROUP.items():
-            if group != "main" and key not in value:
+            if (group != "main" or key in WELCOME_TEXT) and key not in value:
                 value[key] = MESSAGES[key].model_copy()
         for key, message in value.items():
             validate_message(key, message)

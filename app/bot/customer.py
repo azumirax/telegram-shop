@@ -1,8 +1,8 @@
 """Private customer navigation. Store operation IDs, never codes or payment data, in Redis."""
 
-import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from html import escape
+from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
@@ -18,7 +18,7 @@ from pydantic import SecretStr
 
 from app import cards, identity, wallet
 from app.appearance import CUSTOMER, MESSAGES, Appearance
-from app.bot import checkout, verification
+from app.bot import checkout, ton_customer, verification
 from app.bot.dialog import Dialog, rows
 from app.bot.formatting import rich_text
 from app.bot.payment_views import DIGITS as _DIGITS
@@ -29,12 +29,19 @@ from app.bot.payment_views import (
     line,
     money,
     paginate,
+    parse_amount,
     phrase,
     table,
 )
-from app.bot.views import View, choice
+from app.bot.views import View, choice, greeting
 from app.cards import Card
-from app.customers import TRIAL_LIMIT, CustomerAction, Customers, MembershipRequired
+from app.customers import (
+    TRIAL_LIMIT,
+    CustomerAction,
+    Customers,
+    MembershipRequired,
+    Profile,
+)
 from app.gateway import BezanCard
 from app.identity import Identity
 from app.phone import PhoneResult, PhoneVerification, own_mobile
@@ -42,20 +49,25 @@ from app.providers import sms_enabled
 from app.receipts import Photo
 from app.rules import Method, Rules
 from app.shop import ConflictError, Shop, Snapshot
+from app.ton_settings import load_settings
 from app.wallet import Deposit, State, Statement
+
+if TYPE_CHECKING:
+    from app.ton_runtime import TonRuntime
+
+__all__ = ["CustomerFlow", "Screen", "is_form", "membership", "parse_amount", "step"]
 
 _TEHRAN = ZoneInfo("Asia/Tehran")
 _NO_KEY = SecretStr("")
 _FORMS = {"contact", "otp", "amount", "payment", "kyc"}
 
 
-def parse_amount(value: str) -> int:
-    value = value.strip().translate(
-        str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩٬", "01234567890123456789,")
-    )
-    if not re.fullmatch(r"(?:[0-9]{1,16}|[0-9]{1,3}(?:,[0-9]{3}){1,5})", value):
-        return 0
-    return int(value.replace(",", ""))
+def _level(p: Profile) -> str:
+    if p.trial:
+        return "acct_trial"
+    if p.full_at:
+        return "acct_full"
+    return "acct_verified" if p.eligible else "acct_unverified"
 
 
 def _start_clock(rules: Rules) -> str:
@@ -64,7 +76,7 @@ def _start_clock(rules: Rules) -> str:
 
 
 def is_form(d: Dialog) -> bool:
-    return d.page in _FORMS
+    return d.page in _FORMS or (d.page == "ton" and d.ton_step in ton_customer.FORMS)
 
 
 def can_close(r: Deposit) -> bool:
@@ -80,7 +92,9 @@ def can_close(r: Deposit) -> bool:
 def step(d: Dialog, command: str, app: Appearance) -> None:
     """Only invoked after matching the issued callback, message and nonce."""
     d.hint = ""
-    if command in {"upgrade", "kyc_status"}:
+    if d.page == "ton" or command.startswith(("ton_", "to.", "ti.")):
+        ton_customer.navigate(d, command)
+    elif command in {"upgrade", "kyc_status"}:
         d.goto("kyc")
         d.case_step = d.case_return = ""
     elif d.page == "kyc":
@@ -191,6 +205,48 @@ class Screen:
             return v
         return self.back(v)
 
+    async def home(
+        self, a: CustomerAction, snap: Snapshot, name: str, trial_services: bool
+    ) -> View:
+        app, p = self.app, a.profile
+        view = greeting(snap, p.user_id, name)
+        funds = await wallet.statement(a, sandbox=p.trial)
+        if not funds.matches:
+            line(view, app, "pay_mismatch")
+            line(view, app, "pay_later")
+            return view
+        table(
+            view,
+            app,
+            ("acct_funds", money(funds.balance, app)),
+            ("welcome_status", phrase(app, _level(p)).plain),
+        )
+        actions = False
+        if trial_services:
+            settings = (await load_settings(a.db)).value
+            actions = (
+                settings.sale_enabled
+                and settings.deposit_enabled
+                and all(
+                    app.buttons[key].visible and app.buttons[key].group == "main"
+                    for key in ("services", "topup", "orders")
+                )
+                and all(app.buttons[key].visible for key in ("ton_buy", "ton_deposit"))
+                and (
+                    app.buttons["ton_budget"].visible
+                    or app.buttons["ton_amount"].visible
+                )
+            )
+            if settings.sale_enabled or settings.deposit_enabled:
+                line(view, app, "welcome_trial")
+        line(view, app, "welcome_actions" if actions else "welcome_menu")
+        return view
+
+    def copy(self, v: View, key: str, value: str) -> None:
+        b = self.app.buttons[key]
+        if b.visible:
+            v.keys.append([choice(b, key, copy_value=value)])
+
     def account(
         self,
         action: CustomerAction,
@@ -210,16 +266,10 @@ class Screen:
             plain=m.plain + suffix,
             blocks=[InputRichBlockSectionHeading(text=rich_text(title), size=3)],
         )
-        level = (
-            "acct_trial"
-            if p.trial
-            else "acct_full"
-            if p.full_at
-            else "acct_verified"
-            if p.eligible
-            else "acct_unverified"
-        )
-        info = [("acct_uid", str(p.user_id)), ("acct_level", phrase(app, level).plain)]
+        info = [
+            ("acct_uid", str(p.user_id)),
+            ("acct_level", phrase(app, _level(p)).plain),
+        ]
         if p.phone_suffix:
             info.append(("acct_phone", f"09•• ••• {p.phone_suffix}"))
         table(v, app, *info)
@@ -228,6 +278,13 @@ class Screen:
         funds = [
             ("acct_trial_balance" if p.trial else "acct_funds", money(s.balance, app))
         ]
+        if s.purchase_hold:
+            funds.extend(
+                [
+                    ("ton_hold", money(s.purchase_hold, app)),
+                    ("ton_available", money(s.available, app)),
+                ]
+            )
         limit = (
             TRIAL_LIMIT
             if p.trial
@@ -252,6 +309,7 @@ class Screen:
         if pending:
             self.add(v, "track")
         self.add(v, "history")
+        self.copy(v, "copy_uid", str(p.user_id))
         if self.has_case:
             self.add(v, "kyc_status")
         elif self.upgrade:
@@ -324,9 +382,9 @@ class Screen:
                 and r.destination == card.fingerprint
                 and Method.CARD in self.rules.methods
             ):
-                number = phrase(
-                    app, "pay_copy", card_number=card.number.get_secret_value()
-                )
+                raw = card.number.get_secret_value()
+                number = phrase(app, "pay_copy", card_number=raw)
+                self.copy(v, "copy_card", raw)
                 holder = phrase(
                     app, "pay_holder", holder=card.holder.get_secret_value()
                 )
@@ -395,6 +453,7 @@ class Screen:
             elif r.method == Method.CARD and not r.followed:
                 self.add(v, "f_claim")
             self.support(v)
+        self.copy(v, "copy_trace", str(r.id))
         if d.trail and d.trail[-1] == "topup":
             self.add(v, "home")
             return v
@@ -506,6 +565,7 @@ class CustomerFlow:
     verification_service: Identity | None = None
     data_key: SecretStr = _NO_KEY
     gateway: BezanCard | None = None
+    ton: "TonRuntime | None" = None
 
     async def render(
         self,
@@ -578,6 +638,8 @@ class CustomerFlow:
                 screen.rules = action.policy.rules
                 d.policy_revision = action.policy.revision
                 return await self._page(action, screen, snap, name, "", None, False)
+        except ton_customer.Interrupted as error:
+            return error.view
         except MembershipRequired as error:
             if d.page != "join":
                 # Only remember a public entry point. Never replay a payment or form on rejoin.
@@ -797,6 +859,19 @@ class CustomerFlow:
         photo: Photo | None = None,
     ) -> View | None:
         d, app, rules = screen.dialog, screen.app, screen.rules
+        # Only the TON flow can use this short-lived copy. Verification, normal
+        # checkout and the real journal must keep the original profile.
+        show_ton = a.profile.trial or (
+            a.profile.user_id
+            == snap.policy.owner_id
+            == getattr(self.shop, "trial_owner_id", 0)
+        )
+        if d.page == "home":
+            return await screen.home(a, snap, name, show_ton and self.ton is not None)
+        if d.page == "ton" or (show_ton and d.page in {"services", "orders"}):
+            if show_ton and self.ton is not None and not a.profile.trial:
+                a = replace(a, profile=replace(a.profile, trial=True))
+            return await ton_customer.process(a, d, snap, name, self.ton, cmd, msg)
         if d.page == "support":
             body = app.messages["support"].render(snap.shop_name, name)
             if (
@@ -905,6 +980,8 @@ class CustomerFlow:
                 screen.add(v, "track")
             if gateway:
                 screen.add(v, gateway_button)
+            if show_ton:
+                screen.add(v, "ton_deposit", "ton_invoices")
             return screen.back(v)
         destination = (
             await self._card(a) if Method.CARD in rules.methods else cards.EMPTY
@@ -916,6 +993,12 @@ class CustomerFlow:
             and bool(a.profile.eligible or sms)
         )
         if not card and not (gateway and d.page == "topup"):
+            if show_ton and d.page == "topup":
+                v = heading(app, "pay_method")
+                if a.profile.trial:
+                    table(v, app, ("ton_available", money(s.available, app)))
+                screen.add(v, "ton_deposit", "ton_invoices")
+                return screen.back(v)
             d.start("topup")
             return None
         if not a.profile.eligible:
@@ -927,7 +1010,7 @@ class CustomerFlow:
             d.start("topup")
             d.hint = "pay_change"
         if d.page == "topup":
-            if s.remaining < (rules.minimum or 0) and not gateway:
+            if s.remaining < (rules.minimum or 0) and not gateway and not show_ton:
                 return screen.limit(s.remaining)
             v = heading(app, "pay_method")
             if card:
@@ -937,6 +1020,10 @@ class CustomerFlow:
                 table(v, app, ("acct_left", money(sandbox.remaining, app)))
             methods = (["card"] if card else []) + ([gateway_button] if gateway else [])
             screen.add(v, *methods)
+            if show_ton:
+                if a.profile.trial:
+                    table(v, app, ("ton_available", money(s.available, app)))
+                screen.add(v, "ton_deposit", "ton_invoices")
             return screen.back(v)
         if cmd == "get_card" and d.deposit:
             try:

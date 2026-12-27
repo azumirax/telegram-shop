@@ -2,7 +2,7 @@ import { ref, shallowRef, watch } from 'vue'
 import { ApiError, errorMessage, request } from './api'
 import type { Page } from './business'
 
-export function useListing<T, Extra = unknown>(endpoint: () => string, unauthorized: () => void, size = 10) {
+export function useListing<T, Extra = unknown>(endpoint: () => string, unauthorized: () => void, size = 10, message = errorMessage) {
   const page = ref(1)
   const data = shallowRef<Page<T> & Extra>()
   const loading = ref(false)
@@ -10,6 +10,7 @@ export function useListing<T, Extra = unknown>(endpoint: () => string, unauthori
   const retry = ref(0)
   watch(endpoint, () => { page.value = 1 })
   watch([endpoint, page, retry], async ([path, current], _, cleanup) => {
+    if (!path) return
     const controller = new AbortController()
     cleanup(() => controller.abort())
     data.value = undefined
@@ -23,7 +24,7 @@ export function useListing<T, Extra = unknown>(endpoint: () => string, unauthori
       else data.value = result
     } catch (error) {
       if (controller.signal.aborted) return
-      failure.value = errorMessage(error)
+      failure.value = message(error)
       if (error instanceof ApiError && [401, 403].includes(error.status)) unauthorized()
     } finally {
       if (!controller.signal.aborted) loading.value = false

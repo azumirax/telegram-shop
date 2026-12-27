@@ -14,7 +14,7 @@
 
 ## اولویت جاری
 
-فازهای اول تا سوم با پذیرش مالک تکمیل شده‌اند. وضعیت [ادغام نهایی فاز سوم](https://github.com/azumirax/telegram-shop/pull/10) و [تحویل](HANDOFF.md#phase3-accepted) مرجع شروع از main است. موارد معوق و شرط‌های قبل از انتشار در [Issue ۹](https://github.com/azumirax/telegram-shop/issues/9) ثبت شده‌اند؛ [Issue ۸](https://github.com/azumirax/telegram-shop/issues/8) مستقل باز است. پس از ادغام و نتیجه معتبر CI مرتبط، فاز چهارم فقط با دستور مالک از قیمت‌گذاری و سفارش TON آغاز می‌شود. انتشار عملیاتی و تراکنش واقعی تصمیم و مجوز جداگانه می‌خواهند.
+فازهای اول تا چهارم در محدوده آزمایشی به پذیرش مالک رسیدند. [PR ۱۲](https://github.com/azumirax/telegram-shop/pull/12) مرجع ادغام فاز چهارم و [تحویل](HANDOFF.md#phase4) مرجع نسخه و آزمون‌هاست. فاز پنجم شروع نشده و به دستور جدا نیاز دارد. راه‌اندازی واقعی TON تا احراز [شرط‌های انتشار](https://github.com/azumirax/telegram-shop/issues/11) و مجوز صریح مالک بسته است. [Issue ۸](https://github.com/azumirax/telegram-shop/issues/8) و [Issue ۹](https://github.com/azumirax/telegram-shop/issues/9) مستقل بازند.
 
 [فروشگاه مستقل](https://github.com/azumirax/telegram-shop/blob/feature/starino-website/docs/website/HANDOFF.md) برنامه و استقرار جدا دارد. انتشار سایت به معنی پذیرش ربات نیست.
 

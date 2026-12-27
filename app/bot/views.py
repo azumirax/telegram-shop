@@ -8,7 +8,9 @@ from aiogram.types import InputRichBlockUnion
 
 from app.access import Permission
 from app.appearance import (
+    BACK_ACTIONS,
     BUTTONS,
+    CONTROLS,
     CUSTOMER,
     MESSAGE_GROUP,
     Appearance,
@@ -49,6 +51,8 @@ class Option:
     custom: str = ""
     fallback: str = ""
     url: str = ""
+    is_back: bool = False
+    copy_value: str = field(default="", repr=False)
 
 
 @dataclass(slots=True)
@@ -83,12 +87,20 @@ class View:
 
     def accepts(self, action: str) -> bool:
         return any(
-            item.action == action and not item.url for row in self.keys for item in row
+            item.action == action and not item.url and not item.copy_value
+            for row in self.keys
+            for item in row
         )
 
 
 def choice(
-    b: Button, action: str, *, show_hidden: bool = False, url: str = ""
+    b: Button,
+    action: str,
+    *,
+    show_hidden: bool = False,
+    url: str = "",
+    origin: str = "",
+    copy_value: str = "",
 ) -> Option:
     suffix = " ◌" if show_hidden and not b.visible else ""
     return Option(
@@ -98,6 +110,8 @@ def choice(
         b.custom_emoji_id,
         b.label + suffix,
         url,
+        (origin or action) in BACK_ACTIONS,
+        copy_value,
     )
 
 
@@ -105,7 +119,7 @@ def _key(app: Appearance, key: str, action: str = "", *, suffix: str = "") -> Op
     b = app.buttons[key]
     if suffix:
         b = b.model_copy(update={"title": b.title + suffix})
-    return choice(b, action or key)
+    return choice(b, action or key, origin=key)
 
 
 def _controls(app: Appearance, *keys: str) -> list[Option]:
@@ -448,6 +462,7 @@ def _management(shop: "Snapshot", actor: int, page: str, panel_url: str) -> View
                 "receipt_queue": shop.policy.allows(actor, Permission.REVIEW_RECEIPT),
                 "manual_credit": shop.policy.allows(actor, Permission.MANUAL_CREDIT),
                 "settings": editor or web,
+                "ton_admin": actor == shop.policy.owner_id,
                 "panel": web,
             }
             ids = [k for k in group_keys(app, "admin") if allowed.get(k, k in CUSTOMER)]
@@ -468,19 +483,28 @@ def _management(shop: "Snapshot", actor: int, page: str, panel_url: str) -> View
     return view
 
 
+def greeting(shop: "Snapshot", actor: int, name: str) -> View:
+    """Keyboard refreshes outside the customer flow must not invent account data."""
+    app = shop.appearance
+    clean = CONTROLS.sub("", name).translate(
+        str.maketrans("", "", "\u061c\u200b\u200e\u200f\ufeff")
+    )
+    clean = " ".join(clean.split())[:64].strip(" ‌‍")
+    first = clean or system(app, "welcome_guest")
+    m = app.messages["welcome"].render(shop.shop_name, first)
+    if can_edit(shop, actor) and not all(
+        app.buttons[k].visible for k in ("manage", "settings", "appearance")
+    ):
+        hint = app.messages["menu_recovery"]
+        return View(m.html + "\n\n" + hint.html, plain=m.plain + "\n\n" + hint.plain)
+    return _page(m)
+
+
 def render(d: Dialog, shop: "Snapshot", actor: int, name: str, panel_url: str) -> View:
     app = shop.appearance
     page = "denied" if d.editing and not can_edit(shop, actor) else d.page
     if page == "home":
-        m = app.messages["welcome"].render(shop.shop_name, name)
-        view = _page(m)
-        if can_edit(shop, actor) and not all(
-            app.buttons[k].visible for k in ("manage", "settings", "appearance")
-        ):
-            hint = app.messages["menu_recovery"]
-            view = View(
-                m.html + "\n\n" + hint.html, plain=m.plain + "\n\n" + hint.plain
-            )
+        view = greeting(shop, actor, name)
     elif page in CUSTOMER:
         b = app.buttons[page]
         msg = app.messages[page].render(shop.shop_name, name)
@@ -543,11 +567,17 @@ def render(d: Dialog, shop: "Snapshot", actor: int, name: str, panel_url: str) -
     else:
         view = _editor(d, app, shop.shop_name)
         if page != "confirm":
-            view.keys.append(
-                _controls(app, "back", "cancel")
-                if d.draft and page != "button"
-                else _controls(app, "back")
-            )
+            # Reset maps back to cancel. At the editor root both pop one page.
+            controls = _controls(app, "back")
+            if d.draft and page != "button":
+                origin = "message" if d.is_message else "button"
+                if origin not in d.trail:
+                    controls = controls or _controls(app, "cancel")
+                elif d.reset or (d.trail[-1] == origin and page != "preview"):
+                    controls = _controls(app, "cancel") or controls
+                else:
+                    controls = _controls(app, "back", "cancel")
+            view.keys.append(controls)
     if d.hint:
         if d.hint == "missing_fields" and d.extra_fields:
             view.notice("extra_fields", app, d.extra_fields)

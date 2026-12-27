@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 
 from app.access import Permission, Role
 from app.appearance import (
+    BACK_ACTIONS,
     BUTTONS,
     CUSTOMER,
     MESSAGES,
@@ -147,6 +148,7 @@ CUSTOMER_PAGES = {
     "quote",
     "payment",
     "unpaid",
+    "ton",
 }
 
 
@@ -179,6 +181,21 @@ class Dialog(BaseModel):
     case_step: str = ""
     case_return: str = ""
     case_editing: bool = False
+    ton_admin: str = ""
+    ton_admin_query: str = ""
+    ton_admin_current: str = ""
+    ton_admin_page: int = 1
+    ton_admin_reason: str = ""
+    ton_admin_revision: int = 0
+    ton_expires: float = 0
+    ton_refresh: float = 0
+    ton_step: str = ""
+    ton_mode: str = ""
+    ton_page: int = 1
+    ton_id: UUID | None = None
+    ton_previous: UUID | None = None
+    ton_value: int = 0
+    ton_address: str = Field(default="", repr=False)
     finance_step: str = ""
     finance_id: UUID | None = None
     finance_page: int = 1
@@ -201,6 +218,7 @@ class Dialog(BaseModel):
             "manage",
             "settings",
             "finance",
+            "ton_admin",
             "denied",
             "panel",
             "unavailable",
@@ -221,6 +239,14 @@ class Dialog(BaseModel):
 
     def start(self, page: str = "home") -> None:
         self.page = page
+        self.ton_admin = self.ton_admin_query = self.ton_admin_reason = ""
+        self.ton_admin_current = ""
+        self.ton_admin_revision = 0
+        self.ton_admin_page = self.ton_page = 1
+        self.ton_step = self.ton_mode = self.ton_address = ""
+        self.ton_expires = self.ton_refresh = 0
+        self.ton_id = self.ton_previous = None
+        self.ton_value = 0
         self.finance_step = self.finance_data = ""
         self.finance_id = None
         self.finance_revision = self.finance_user = 0
@@ -309,7 +335,7 @@ class Dialog(BaseModel):
             return
         b = app.buttons[self.key]
         if command == "paint":
-            self._change(color=value)
+            self._change(color=value, custom_color=self.key in BACK_ACTIONS)
         elif command == "clear_icon":
             self._change(emoji="", custom_emoji_id="")
         elif command == "hide":

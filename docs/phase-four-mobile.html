@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>استارینو · بررسی واریز و حساب کاربری</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f1f5fa;color:#192d44;font:15px/1.7 Vazirmatn,Tahoma,"Noto Sans Arabic",sans-serif}
+button,select,summary,code{cursor:pointer}button,select{font:inherit;color:inherit;border:0;background:none}
+main{max-width:904px;margin:auto;display:grid;grid-template-columns:1fr 388px;gap:60px;align-items:center;min-height:100svh;padding:24px}
+aside>small{color:#176391;font-weight:bold}h1{font-size:27px;line-height:1.5;margin:10px 0 6px}p{margin:5px 0}
+aside p,aside details{font-size:14px;color:#4b6076}nav{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin:24px 0 10px}
+nav button,select{border:1px solid #d3dfe9;background:white;border-radius:12px;padding:9px 3px;font-size:14px;font-weight:600}
+nav [aria-pressed=true]{background:#185c99;color:white;border-color:#185c99}
+select{width:100%;padding-inline:12px}aside details{margin-top:16px;border-top:1px solid #d1dbe5;padding:12px 0}
+summary{color:#165fa0;font-weight:600}#hint{margin-top:14px;min-height:72px}
+.phone{direction:ltr;border:7px solid #141b25;box-shadow:0 24px 68px #1e3c5f28;border-radius:46px;overflow:hidden;isolation:isolate;position:relative;background:linear-gradient(135deg,#c5e4b1,#f3e9b6 46%,#a0dbbe);color:#171b20;font-size:15px;line-height:1.64}
+.wall{position:absolute;inset:0;z-index:-1;opacity:.15;width:100%;height:100%}
+header,footer{background:#fafdfaec;backdrop-filter:blur(9px)}.status,.head,footer,.input{display:flex;align-items:center;justify-content:space-between}
+.status{height:35px;padding:5px 24px 0;font:600 14px Arial}.head{height:60px;padding:6px 13px 9px;text-align:center;line-height:1.3}
+.head small{display:block;color:#747e88;font:13px Arial}.avatar{background:linear-gradient(145deg,#103865,#208bd2);border-radius:50%;width:40px;height:40px;display:grid;place-items:center;color:white;font-size:26px}
+.chat{height:625px;display:flex;flex-direction:column;justify-content:safe end;overflow:auto;padding:10px 10px 12px;scrollbar-width:thin}
+.today, .sent,article,.keys{flex-shrink:0}.today{align-self:center;background:#40604b66;border-radius:20px;color:white;padding:1px 12px;font-size:12px}
+.sent{direction:rtl;align-self:flex-end;margin:9px 0;background:#e1ffcd;border-radius:16px 16px 4px 16px;padding:5px 12px;box-shadow:0 1px 1px #1222}
+time{direction:ltr;font:11px Arial;color:#75848a;white-space:nowrap}.sent time{color:#398943;margin-inline-start:10px}
+article,.keys{width:95%;direction:rtl}article{background:white;border-radius:17px 17px 6px 6px;box-shadow:0 1px 2px #182d3926;padding:10px 13px 5px;text-align:right}
+article time{display:block;text-align:right;margin-top:5px}h2{font-size:16px;margin:0 0 8px}article small{display:block;color:#596967;margin-top:8px}
+code{font:14px/1.5 monospace;direction:ltr;unicode-bidi:isolate;color:#096aaa;user-select:all;overflow-wrap:anywhere}
+.raw{display:block;text-align:left;margin-bottom:8px}.grid{border:1px solid #e3e8ec;border-radius:10px;overflow:hidden;margin:8px 0;font-size:14px}
+.row, .pair{display:flex;align-items:center;justify-content:space-between;gap:3px 9px;flex-wrap:wrap}
+.row{padding:6px 8px}.row+.row{border-top:1px solid #e6ebed}.row:nth-child(even){background:#f4f7f9}
+.row>span:last-child,.pair>span:last-child{text-align:left;margin-inline-start:auto;font-weight:600;unicode-bidi:isolate}
+.row>span:first-child,.pair>span:first-child{text-align:right}.pair{margin:4px 0}.pairs{margin:9px 0}
+.keys{display:grid;gap:3px;margin-top:3px}.keys button{font-weight:bold;background:#40614993;border-radius:7px;padding:7px;color:#fff;min-height:41px;font-size:14px}
+.keys button:last-child{border-radius:7px 7px 16px 16px}.keys .danger{background:#d84446}article .primary{background:#2184da;display:block;width:100%;border-radius:10px;padding:7px;color:white;font-weight:600;margin-top:9px}
+.keys button:active{filter:brightness(.9)}.progress{font-size:14px;text-align:center;margin:6px auto;color:#192d44}.progress span{display:block;color:#176391;font:18px monospace}
+footer{padding:7px 10px 23px;gap:10px;color:#697682}footer:after{content:"";position:absolute;bottom:7px;left:33%;width:34%;height:4px;border-radius:4px;background:#111}
+.input{flex:1;background:white;border-radius:24px;border:1px solid #d4dce0;font:16px Arial;padding:9px 13px;color:#a1a9b0}
+.menu{background:#208adb;color:white;border-radius:22px;font:600 13px Arial;padding:8px 10px}
+#toast{position:absolute;bottom:100px;left:12px;right:12px;text-align:center;border-radius:12px;background:#193443ee;color:white;padding:7px;direction:rtl}
+@media(max-width:760px){main{display:flex;flex-direction:column;padding:10px;gap:12px}aside,.phone{width:min(100%,390px)}h1,aside>p:first-of-type,aside>small{display:none}nav{margin:0 0 6px}
+#hint{margin-top:8px;min-height:0;font-size:12px}aside details{margin:6px 0 0;padding:4px 0;font-size:12px}.phone{border:0;border-radius:22px}.chat{height:auto;min-height:430px}.status{display:none}}
+@media(max-width:365px){article,.keys{width:100%}.phone{font-size:14px}.row{font-size:13px}article{padding-inline:10px}code{font-size:13px}}
+</style>
+<main>
+<aside>
+<small>استارینو　 /　 بازبینی فاز چهارم</small>
+<h1>از فاکتور تا نتیجه واریز</h1>
+<p>این نمونه با داده ساختگی کار می‌کنه. هیچ درخواستی به تلگرام، کیف پول یا شبکه نمی‌فرسته.</p>
+<nav aria-label="نماها">
+<button data-page="bill">فاکتور و کپی</button><button data-page="start">بررسی واریز</button>
+<button data-page="account">حساب کاربری</button><button data-page="admin">مدیریت ربات</button>
+</nav>
+<select id="scene" aria-label="وضعیت نمونه">
+<option value="bill">فاکتور آزمایشی</option>
+<option value="start">بررسی واریز در همان پیام</option>
+
+<option value="empty">نتیجه · واریزی ثبت نشده</option>
+<option value="wait">نتیجه · در انتظار شبکه (فقط طرح)</option>
+<option value="done">نتیجه · اعتبار قبلا ثبت شده</option>
+<option value="review">نتیجه · اختلاف مبلغ</option>
+<option value="late">نتیجه · مهلت تموم شده</option>
+<option value="error">نتیجه · خطای خواندن</option>
+<option value="account">حساب کاربری</option>
+<option value="admin">مدیریت ربات</option>
+<option value="history">سوابق واریز</option>
+</select>
+<p id="hint"></p>
+<details><summary>چطور نمونه رو بررسی کنم؟</summary>
+<p>روی آدرس یا ممو بزن و متن رو توی یادداشت گوشی بچسبون. آدرس نمونه عمدا نامعتبره. با «بررسی واریز» شروع کن و مرحله یا نتیجه رو از فهرست بالا انتخاب کن. هیچ زمان‌سنجی مرحله رو جلو نمی‌بره.</p>
+<p>توی ربات فقط نتیجه موجود در سوابق خونده می‌شه. طرح انتظار شبکه به داده‌ای نیاز داره که فعلا در دسترس نیست. رنگ، کپی و چینش نهایی به نسخه تلگرام بستگی دارن.</p></details>
+</aside>
+<section class="phone" aria-label="نمونه موبایل تلگرام">
+<svg class="wall" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><defs>
+<pattern id="doodle" width="148" height="139" patternUnits="userSpaceOnUse" patternTransform="rotate(-14)">
+<g fill="none" stroke="#49764e" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+<path d="M15 13l5 8 10-2-6 9 4 9-10-3-8 7 1-11-8-5 10-3zM84 82l7-5 13 3 4 10-18 13zM84 82l24 8m-18 13 7-17-6-9m6 9 7-6"/>
+<path d="M58 43q-7-13 5-25t22 4-2 23l-12 8zm6-10 14 7M72 53l-3 5 7 1 4-4M24 108q-8-16 6-25l4-9 4 8q16-1 15 14t-13 15-16-3zM35 92h1m9 2h1m-11 5q3 4 6 1"/>
+<path d="M104 22l32-12-9 29-9-9-6 4-1-8zM111 26l18-10-11 14M4 66q5-9 9-3t8-4m40 56q4-7 8 0t7-2m39 4 5-5 3 7 6-4m-110 8v7m-4-4h8m93-68v9m-4-5h9"/>
+<circle cx="60" cy="70" r="3"/><circle cx="42" cy="48" r="2"/><circle cx="135" cy="99" r="4"/><circle cx="89" cy="129" r="3"/>
+</g></pattern></defs><rect width="100%" height="100%" fill="url(#doodle)"/></svg>
+<header>
+<div class="status">9:41<svg width="70" height="16" viewBox="0 0 70 16" fill="#141b25"><path d="M1 14v-4h3v4zm5 0V7h3v7zm5 0V4h3v10zm5 0V1h3v13zM24 5q8-8 17 0l-2 2q-7-6-13 0zm3 3q5-5 11 0l-2 2q-4-3-7 0zm3 3q2-2 5 0l-2.5 3z"/><rect x="46" y="3" width="21" height="11" fill="none" stroke="currentColor" rx="3"/><rect x="48" y="5" width="17" height="7" rx="1.5"/><rect x="68" y="6" width="2" height="5" rx="1"/></svg></div>
+<div class="head"><svg width="40" height="26" viewBox="0 0 40 26"><path d="M15 3 5 13l10 10" stroke="#1489f9" stroke-width="3" fill="none" stroke-linecap="round"/></svg><div><strong>استارینو</strong><small>bot</small></div><div class="avatar">✦</div></div>
+</header>
+<div class="chat"><div class="today">امروز</div><div class="sent"><span id="request"></span><time>9:40 ✓✓</time></div>
+<article aria-live="polite"></article><div class="keys"></div></div>
+<footer><span class="menu">☰ Menu</span><svg width="22" height="25" viewBox="0 0 22 25"><path d="M16 10 9 18Q5 21 4 17L16 4Q22 0 21 8L9 21Q1 27 1 16L13 2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="input">Message<span>◴</span></span><svg width="24" height="25" viewBox="0 0 24 25" stroke="currentColor" stroke-width="1.8" fill="none"><rect x="8" y="1" width="8" height="15" rx="4"/><path d="M4 11q0 9 8 9t8-9M12 20v4m-4 0h8"/></svg></footer>
+<div id="toast" role="status" hidden></div></section></main>
+<script>
+const el=s=>document.querySelector(s),address='kQ__DEMO_ONLY_INVALID_ADDRESS_8gYx2Kd9hR3wL6vEa0',memo='81A5D039BE7393F2122F86B04ACC704D';
+const code=(v,cls='')=>'<code class="'+cls+'" dir="ltr" tabindex="0" role="button">'+v+'</code>';
+const rows=(r,grid=false)=>'<div class="'+(grid?'grid':'pairs')+'">'+r.map(([a,b])=>'<div class="'+(grid?'row':'pair')+'"><span>'+a+'</span><span>'+b+'</span></div>').join('')+'</div>';
+const amt='<bdi dir="ltr">0.1 TON</bdi>',price='۷۰٬۸۰۰ تومان',id='<p>شناسه پرداخت (ممو)</p>'+code(memo,'raw');
+const back=['بازگشت','history','danger'],check=['بررسی واریز','start','primary'];
+const note='پیش‌نمایش با داده ساختگی · مرحله یا نتیجه رو از فهرست بالا انتخاب کن.';
+const states={
+bill:['💎 فاکتور واریز TON',rows([['مقدار دقیق واریز',amt],['مبلغ شارژ بعد از تایید',price],['مهلت واریز','تا ساعت ۹:۵۰ تهران']])+'آدرس واریز در شبکه آزمایشی TON'+code(address,'raw')+id+'<p>برای کپی، کافیه یک بار روی آدرس یا ممو بزنی.</p><small>این فاکتور نمونه‌ست. چیزی به این آدرس نفرست.</small>',[check,back],'نمونه ساختگیه. برای امتحان کپی روی خود آدرس یا ممو بزن. برای دیدن مرحله اول «بررسی واریز» رو بزن.'],
+start:['','',[], 'فقط زیر دکمه بررسی واریز. پذیرش درخواست انجام شده و نتیجه سوابق هنوز نرسیده. نتیجه رو از فهرست انتخاب کن.'],
+empty:['هنوز واریزی ثبت نشده','<p>اگه واریز کردی، دوباره چیزی نفرست. کمی بعد دوباره بررسی کن.</p>'+id,[check,back],note],
+wait:['⏳ منتظر تایید شبکه‌ایم','واریزت دیده شده، ولی هنوز قطعی نشده. دوباره واریز نکن.'+id,[check,back],'فقط طرح آینده‌ست. تا وقتی منبع معتبر وضعیت شبکه رو گزارش نکنه، این پیام رو نشون نمی‌دیم.'],
+done:['✅ کیف پول آزمایشیت شارژ شد','<p>'+price+' به اعتبار آزمایشیت اضافه شد.</p>'+rows([['مقدار واریز',amt],['اعتبار قابل استفاده','۴۲۰٬۸۰۰ تومان']])+id,[['خرید TON','', 'primary'],['منوی اصلی','']],'رسید نمونه برای واریزی که قبلا ثبت شده. بررسی دوباره، اعتبار جدیدی اضافه نمی‌کنه.'],
+review:['🔎 واریزت نیاز به بررسی داره',rows([['مقدار فاکتور',amt],['مقدار واریز','<bdi dir="ltr">0.08 TON</bdi>']])+'مقدار واریز فرق داره. هنوز اعتباری اضافه نشده. دوباره واریز نکن. مدیر بررسی می‌کنه.'+id,[['پیگیری','start'],back],note],
+late:['مهلت فاکتور تموم شد','اگه قبلا واریز کردی، دوباره چیزی نفرست. برای بررسی با پشتیبانی تماس بگیر.'+id,[['پیگیری','start'],back],note],
+error:['نشد وضعیت واریز رو بخونیم','کمی بعد دوباره بررسی کن. اگه واریز کردی، دوباره چیزی نفرست.',[check,back],note],
+account:['👤 حساب کاربری · نازنین',rows([['شناسه کاربری',code('1048793652')],['سطح حساب','آزمایشی']],true)+rows([['موجودی آزمایشی','۴۲۰٬۸۰۰ تومان'],['رزرو خرید','۷۴٬۳۴۰ تومان'],['اعتبار قابل استفاده','۳۴۶٬۴۶۰ تومان']],true),[['سوابق واریز','history'],['بازگشت','','danger']],'نمونه جدول Rich با عنوان در سمت راست و مقدار در سمت چپ. برای کپی، خود شناسه رو لمس کن.'],
+admin:['مدیریت TON','کدوم بخش رو می‌خوای بررسی کنی؟',[['سفارش‌ها',''],['واریزها',''],['موجودی و نرخ',''],['بازگشت','','danger']],'نمونه دکمه بازگشت در مدیریت. رنگ پیش‌فرض قرمزه و از ویرایشگر مرکزی قابل تغییره.'],
+history:['🧾 سوابق واریز TON',rows([['مقدار فاکتور',amt],['وضعیت','در انتظار واریز']],true),[['نمایش فاکتور','bill'],['بازگشت','account','danger']],'مسیر بازگشت نمونه‌ست. توی ربات مسیر واقعی هر کاربر حفظ می‌شه.']
+};
+function show(key){
+ const [title,body,buttons]=states[key==="start"?"bill":key],hint=states[key][3];el('#toast').hidden=true;el('#scene').value=key;
+ el('#hint').textContent=hint;el('#request').textContent=({account:'حساب کاربری',admin:'مدیریت',history:'سوابق واریز TON'})[key]||'افزایش موجودی';
+ el('article').innerHTML='<h2>'+title+'</h2>'+body+'<time>'+(['bill','account','admin','history'].includes(key)?'':'edited ')+'9:41</time>';
+ el('.keys').innerHTML=buttons.map(([title,to,style])=>'<button data-to="'+to+'" class="'+(style||'')+'">'+title+'</button>').join('');
+ document.querySelectorAll('nav button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.page===(['bill','account','admin','history'].includes(key)?key:'start')));
+ if(['bill','start'].includes(key)){
+   const button=el('.keys .primary');
+   el('article time').before(button);
+   if(key==='start'){
+      button.disabled=true;
+      button.insertAdjacentHTML('afterend','<div class="progress">در حال بررسی واریزی<span dir="ltr">━━━━━ ─────</span></div>');
+   }
+ }
+ el('.chat').scrollTop=el('.chat').scrollHeight;
+}
+function toast(text){const p=el('#toast');p.textContent=text;p.hidden=false;clearTimeout(toast.stop);toast.stop=setTimeout(()=>p.hidden=true,1900)}
+document.addEventListener('click',async e=>{
+ const t=e.target;
+ if(t.dataset.page)show(t.dataset.page);
+ if('to' in t.dataset)t.dataset.to?show(t.dataset.to):toast('این مسیر فقط برای نمایش دکمه‌ست.');
+ if(t.matches('code')){try{await navigator.clipboard.writeText(t.textContent);toast('کپی شد')}catch{const range=document.createRange();range.selectNodeContents(t);getSelection().removeAllRanges();getSelection().addRange(range);toast('متن انتخاب شد. گزینه کپی رو بزن.');}}
+});
+document.addEventListener('keydown',e=>{if(e.target.matches('code')&&['Enter',' '].includes(e.key)){e.preventDefault();e.target.click()}});
+el('#scene').onchange=e=>show(e.target.value);show('bill');
+</script>
+</html>

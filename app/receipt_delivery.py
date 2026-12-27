@@ -20,6 +20,7 @@ from sqlalchemy import text
 
 from app.access import AccessPolicy, Permission
 from app.bot.dialog import rows
+from app.bot.formatting import code_entities, rtl_prose
 from app.bot.payment_views import DIGITS, money
 from app.bot.telegram import _unsupported, inline
 from app.bot.views import View, choice
@@ -48,7 +49,9 @@ class _Photo:
     def markup(self, simple: bool) -> InlineKeyboardMarkup | None:
         if not self.view.keys:
             return None
-        return inline(self.view, f"rc:{self.key.hex}:{self.revision}", simple)
+        return inline(
+            self.view, f"rc:{self.key.hex}:{self.revision}", simple, no_styles=simple
+        )
 
 
 async def _photo(
@@ -118,7 +121,8 @@ async def _publish(
     while True:
         # Recheck access and current revision before the fallback as well.
         photo = await _photo(shop, actor, key, automatic=automatic)
-        caption = photo.view.plain if simple else photo.view.text
+        caption = rtl_prose(photo.view.plain) if simple else photo.view.text
+        entities = code_entities(photo.view.text, caption) if simple else []
         mode = None if simple else "HTML"
         try:
             if message is not None:
@@ -126,6 +130,7 @@ async def _publish(
                     chat_id=actor,
                     message_id=message,
                     caption=caption,
+                    caption_entities=entities or None,
                     parse_mode=mode,
                     reply_markup=photo.markup(simple),
                 )
@@ -135,6 +140,7 @@ async def _publish(
                 chat_id=actor,
                 photo=BufferedInputFile(data, filename="receipt.jpg"),
                 caption=caption,
+                caption_entities=entities or None,
                 parse_mode=mode,
                 reply_markup=photo.markup(simple),
                 protect_content=True,

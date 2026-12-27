@@ -69,10 +69,18 @@ class Statement:
     reserved: int
     remaining: int
     credited_today: int = 0
+    purchase_hold: int = 0
+
+    @property
+    def available(self) -> int:
+        return self.balance - self.purchase_hold
 
     @property
     def matches(self) -> bool:
-        return self.balance == self.journal_total == self.settled_total
+        return (
+            self.balance == self.journal_total == self.settled_total
+            and self.available >= 0
+        )
 
 
 def start_of_day(now: datetime, minutes: int) -> datetime:
@@ -151,8 +159,15 @@ async def _statement(
                         ORDER BY id DESC LIMIT 1),0) AS balance,
             COALESCE((SELECT sum(amount) FROM shop.journal WHERE user_id=:uid AND sandbox=:test),0) AS journal,
             COALESCE((SELECT sum(amount) FROM shop.journal
-                      WHERE user_id=:uid AND sandbox=:test AND at >= :since),0) AS credited,
-            COALESCE(sum(amount) FILTER (WHERE state='settled'),0) AS settled,
+                      WHERE user_id=:uid AND sandbox=:test AND deposit_id IS NOT NULL AND at >= :since),0) AS credited,
+            COALESCE(sum(amount) FILTER (WHERE state='settled'),0)
+                + COALESCE((SELECT sum(i.amount) FROM shop.ton_invoices i
+                    JOIN shop.ton_incoming t ON i.id=t.invoice_id
+                    WHERE t.outcome='credited' AND i.user_id=:uid AND i.sandbox=:test),0)
+                - COALESCE((SELECT sum(total) FROM shop.orders WHERE user_id=:uid AND sandbox=:test
+                    AND state='delivered'),0) AS settled,
+            COALESCE((SELECT sum(total) FROM shop.orders WHERE user_id=:uid AND sandbox=:test
+                    AND state IN ('reserved','unknown')),0) AS purchase_hold,
             COALESCE(sum(amount) FILTER (WHERE state IN ('open','review','sending','unknown')),0) AS held
         FROM shop.deposits WHERE user_id=:uid AND sandbox=:test
     """),
@@ -173,6 +188,7 @@ async def _statement(
         int(row.held),
         remaining,
         int(row.credited),
+        int(row.purchase_hold),
     )
 
 
@@ -442,6 +458,28 @@ async def history(
     )
     rows = [_deposit(row) for row in result.mappings()]
     return rows[:size], len(rows) > size
+
+
+async def post_trade(
+    action: CustomerAction, key: UUID, amount: int, balance: int, *, sandbox: bool
+) -> None:
+    """سند امضادار با پشتوانه تحویل قطعی یا واریز تطبیق یافته در همین تراکنش."""
+    if type(amount) is not int or not amount or (action.profile.trial and not sandbox):
+        raise ValueError("Invalid posting")
+    await action.db.execute(
+        text("""
+        INSERT INTO shop.journal(user_id,order_id,ton_invoice_id,amount,balance_after,sandbox)
+        VALUES (:uid,:order_id,:invoice_id,:amount,:balance,:test)
+        """),
+        {
+            "uid": action.profile.user_id,
+            "order_id": key if amount < 0 else None,
+            "invoice_id": key if amount > 0 else None,
+            "amount": amount,
+            "balance": balance + amount,
+            "test": sandbox,
+        },
+    )
 
 
 async def _post(

@@ -9,7 +9,6 @@ from aiogram.types import (
     InputRichBlockParagraph,
     InputRichBlockTable,
     Message,
-    RichBlockTableCell,
     RichTextBold,
 )
 from sqlalchemy.exc import SQLAlchemyError
@@ -17,6 +16,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app import evidence, identity
 from app.appearance import Message as Template
 from app.bot.dialog import Dialog, rows
+from app.bot.formatting import rtl_row
 from app.bot.payment_views import money
 from app.bot.views import View, choice, rich_text
 from app.customers import TRIAL_LIMIT, CustomerAction, Customers, MembershipRequired
@@ -116,17 +116,7 @@ class Book:
                 1,
                 InputRichBlockTable(
                     cells=[
-                        [
-                            RichBlockTableCell(
-                                align="left",
-                                valign="middle",
-                                text=rich_text(value.html),
-                            ),
-                            RichBlockTableCell(
-                                align="right", valign="middle", text=label
-                            ),
-                        ]
-                        for label, value in values
+                        rtl_row(label, rich_text(value.html)) for label, value in values
                     ]
                 ),
             )
