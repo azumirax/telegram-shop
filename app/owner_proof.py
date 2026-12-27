@@ -311,19 +311,27 @@ def _denied() -> Never:
 class Enrollment:
     """فرایند خصوصی ثبت اولیه. قابلیت ثبت از نشست پنل وجود ندارد."""
 
-    def __init__(self, origin: str, actor: int) -> None:
+    def __init__(
+        self,
+        origin: str,
+        actor: int,
+        *,
+        handle: bytes | None = None,
+        challenge: bytes | None = None,
+    ) -> None:
         if not 0 < actor < 2**52:
             raise ValueError
         self._actor = actor
         self._origin = origin
         self._server = _server(origin)
-        self._handle = secrets.token_bytes(32)
+        self._handle = handle if handle is not None else secrets.token_bytes(32)
         options, self._state = self._server.register_begin(
             PublicKeyCredentialUserEntity(
                 id=self._handle, name="owner", display_name="مالک استارینو"
             ),
             user_verification=_UV,
             resident_key_requirement=ResidentKeyRequirement.PREFERRED,
+            challenge=challenge,
         )
         self.options = dict(options.public_key)
         self._deadline = monotonic() + _SECONDS

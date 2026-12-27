@@ -98,21 +98,22 @@ function review() {
     ...(action.value === 'keep' ? {} : { api_key: action.value === 'remove' ? '' : key.value }) }
   modal.value?.show()
 }
-async function save() {
+async function save(body: object, signal: AbortSignal) {
   if (!reviewed.value || stale.value || pending.value) return
   pending.value = true
   try {
-    reset(await request<Snapshot>(base + 'settings', reviewed.value, props.csrf))
+    reset(await request<Snapshot>(base + 'settings', body, props.csrf, signal))
     success.value = true
   } catch (e) {
-    stale.value = !(e instanceof ApiError) || ![401, 403, 422].includes(e.status)
-    error.value = stale.value && (!(e instanceof ApiError) || e.status !== 409)
-      ? 'نتیجه ذخیره مشخص نیست. اول آخرین نسخه رو بگیرین.' : failureText(e)
-    pending.value = false
-    if (denied(e)) emit('unauthorized')
+    stale.value = !(e instanceof ApiError) || ![401, 403, 422, 429].includes(e.status)
+    if (stale.value) {
+      key.value = ''
+      reviewed.value = undefined
+      error.value = e instanceof ApiError && e.status === 409 ? failureText(e)
+        : 'نتیجه ذخیره مشخص نیست. اول آخرین نسخه رو بگیرین.'
+    }
+    throw e
   } finally {
-    key.value = ''
-    reviewed.value = undefined
     pending.value = false
   }
 }
@@ -229,7 +230,9 @@ async function save() {
       </div>
     </form>
     <Confirmation ref="modal" :title="'تغییرات ' + name + ' رو تایید می‌کنین؟'" :pending="pending"
-      action="تایید تغییرها" :reason="reviewed?.reason ?? ''" @confirm="save">
+      action="تایید تغییرها" :reason="reviewed?.reason ?? ''"
+      :authorization="reviewed ? { csrf, path: base + 'settings', body: reviewed, submit: save } : undefined"
+      @reload="load" @unauthorized="emit('unauthorized')">
       <div class="detail"><span>نسخه فعلی</span>{{ number(saved.revision) }}</div>
       <div v-for="item in differences" :key="item.label" class="detail flex-wrap">
         <span>{{ item.label }}</span><div><bdi>{{ item.before }}</bdi> ← <bdi class="font-bold">{{ item.after }}</bdi></div>

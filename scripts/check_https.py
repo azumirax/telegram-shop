@@ -78,6 +78,9 @@ def check_panel(
         for endpoint in ("settings", "history", "status", "orders"):
             request(services + endpoint, 401)
         request(services + "settings", 401, {})
+        request(services + "settings/challenge", 401, {})
+        request("/api/owner/device", 401, {"action": "status"})
+        request("/api/owner/device", 404)
         request(services + "orders", 404, {})
         request(services + "unknown", 404)
         wallets = "/api/ton/wallets"

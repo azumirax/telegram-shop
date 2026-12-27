@@ -1,13 +1,15 @@
 """درگاه تنظیمات شبیه‌سازها. مقادیر صحیح در مرز وب رشته‌اند."""
 
 import re
+from hashlib import sha256
 from typing import Annotated
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import Field, SecretStr, field_validator
 
 from app.finance_api import Confirmed
-from app.panel import Body, Current, _shop
+from app.owner_proof import Proof
+from app.panel import Body, Current, _auth, _proof, _shop
 from app.service_settings import (
     Service,
     ServiceSettings,
@@ -16,6 +18,7 @@ from app.service_settings import (
     settings_for,
     settings_history,
 )
+from app.shop import ConflictError, _clean
 
 router = APIRouter(prefix="/api/services")
 
@@ -49,6 +52,27 @@ class Update(Confirmed):
             for name, item in value.items()
         }
 
+    def intent(self, service: Service) -> dict[str, object]:
+        self.value.check_service(service)
+        if "trial_" in _clean(self.reason, 1, 160).lower():
+            raise ValueError("Private audit data")
+        # خروجی SecretStr همه کلیدها را یکسان می‌کند. حذف، حفظ و هر مقدار جدید متفاوت‌اند.
+        fingerprint = None
+        if self.api_key is not None:
+            raw = self.api_key.get_secret_value()
+            if raw and not re.fullmatch(r"trial_[0-9a-f]{32}", raw):
+                raise ValueError("Only simulated credentials are supported")
+            fingerprint = sha256(raw.encode()).hexdigest()
+        return {
+            "scope": f"/api/services/{service}/settings",
+            "change": self.model_dump(mode="json", exclude={"api_key", "proof"}),
+            "key_digest": fingerprint,
+        }
+
+
+class Verified(Update):
+    proof: Proof | None = Field(default=None, repr=False)
+
 
 class Pagination(Body):
     page: int = Field(default=1, ge=1, le=1_000_000)
@@ -74,10 +98,34 @@ async def settings(
     return _settings(await settings_for(_shop(request), user.actor_id, service))
 
 
-@router.post("/{service}/settings")
-async def update(
+async def _intent(
+    request: Request, actor: int, service: Service, body: Update
+) -> dict[str, object]:
+    current = await settings_for(_shop(request), actor, service)
+    if current.revision != body.revision:
+        raise ConflictError
+    return body.intent(service)
+
+
+@router.post("/{service}/settings/challenge")
+async def challenge(
     request: Request, user: Current, service: Service, body: Update
 ) -> dict[str, object]:
+    intent = await _intent(request, user.actor_id, service, body)
+    return await _proof(request).begin(user, intent)
+
+
+@router.post("/{service}/settings")
+async def update(
+    request: Request, user: Current, service: Service, body: Verified
+) -> dict[str, object]:
+    intent = await _intent(request, user.actor_id, service, body)
+    if body.proof is None:
+        raise HTTPException(403, "invalid_proof")
+    await _proof(request).verify(user, intent, body.proof)
+    if await _auth(request).session(request) != user:
+        raise PermissionError
+    # تغییر نسخه و دسترسی هم‌زمان زیر قفل سرویس مشترک دوباره کنترل می‌شوند.
     saved = await change_settings(
         _shop(request),
         user.actor_id,

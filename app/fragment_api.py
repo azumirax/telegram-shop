@@ -23,7 +23,7 @@ from app.fragment_policy import (
 )
 from app.fragment_sales import Sales
 from app.owner_proof import Proof
-from app.panel import Body, Current, _shop
+from app.panel import Body, Current, _auth, _proof, _shop
 from app.private_data import PrivateData
 from app.service_settings import trial_owner
 from app.shop import ConflictError, Shop, _clean
@@ -219,9 +219,7 @@ async def challenge(request: Request, user: Current, body: Change) -> dict[str, 
         await trial_owner(shop, db, user.actor_id)
         if (await current(db)).revision != body.revision:
             raise ConflictError
-    result: dict[str, object] = await request.app.state.owner_proof.begin(
-        user, body.intent()
-    )
+    result: dict[str, object] = await _proof(request).begin(user, body.intent())
     return result
 
 
@@ -276,8 +274,8 @@ async def change(request: Request, user: Current, body: Verified) -> dict[str, o
     shop = _shop(request)
     async with shop.engine.begin() as db:
         await trial_owner(shop, db, user.actor_id)
-    await request.app.state.owner_proof.verify(user, body.intent(), body.proof)
-    if await request.app.state.auth.session(request) != user:
+    await _proof(request).verify(user, body.intent(), body.proof)
+    if await _auth(request).session(request) != user:
         raise PermissionError
     await commit(
         shop, user.actor_id, body, _worker(request).sales if body.order_id else None

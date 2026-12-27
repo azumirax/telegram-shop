@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, ref, shallowRef } from 'vue'
 import { KeyRound, ShieldCheck } from '@lucide/vue'
 import ReasonField from './ReasonField.vue'
 import { ApiError, request } from './api'
+import { passkey } from './webauthn'
 import { latin } from './business'
 import { validReason } from './model'
 import { number } from './services'
@@ -84,30 +85,6 @@ async function prepare() {
   finally { if (!controller.signal.aborted) { busy.value = false; if (challenge.value) tick() } }
 }
 
-// Older browsers can use a passkey without the JSON convenience methods.
-function decode(s: string) {
-  return Uint8Array.from(atob(s.replace(/_/g, '/').replace(/-/g, '+')), c => c.charCodeAt(0))
-}
-function encode(bytes: ArrayBuffer) {
-  return btoa(Array.from(new Uint8Array(bytes), n => String.fromCharCode(n)).join(''))
-    .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
-}
-async function passkey(options: PublicKeyCredentialRequestOptionsJSON) {
-  const key: PublicKeyCredentialRequestOptions = typeof PublicKeyCredential.parseRequestOptionsFromJSON === 'function'
-    ? PublicKeyCredential.parseRequestOptionsFromJSON(options)
-    : { challenge: decode(options.challenge), rpId: options.rpId, timeout: options.timeout,
-      allowCredentials: options.allowCredentials?.map(c => ({ id: decode(c.id), type: 'public-key' })) }
-  key.userVerification = 'required'
-  const result = await navigator.credentials.get({ publicKey: key, signal: controller.signal })
-  if (!(result instanceof PublicKeyCredential)) throw new Error()
-  if (typeof result.toJSON === 'function') return result.toJSON()
-  const r = result.response as AuthenticatorAssertionResponse
-  return { id: result.id, rawId: encode(result.rawId), type: result.type,
-    response: { clientDataJSON: encode(r.clientDataJSON), authenticatorData: encode(r.authenticatorData),
-      signature: encode(r.signature), userHandle: r.userHandle ? encode(r.userHandle) : null },
-    clientExtensionResults: result.getClientExtensionResults() }
-}
-
 async function confirm(backup: boolean) {
   if (pending.value || stale.value || !challenge.value || !body.value) return
   const current = challenge.value
@@ -125,7 +102,7 @@ async function confirm(backup: boolean) {
       clearInputs()
     } else {
       if (!supported || !current.publicKey) return
-      try { proof = { challenge: current.challenge, assertion: await passkey(current.publicKey) } }
+      try { proof = { challenge: current.challenge, assertion: await passkey(current.publicKey, controller.signal) } }
       catch {
         passkeyFailed.value = true
         error.value = 'تایید با کلید عبور انجام نشد.'

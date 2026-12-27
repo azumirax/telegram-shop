@@ -2,7 +2,7 @@ import hashlib
 import json
 from typing import Literal, Self
 
-from pydantic import Field, SecretStr, model_validator
+from pydantic import Field, PrivateAttr, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import URL
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
@@ -28,6 +28,8 @@ class Settings(BaseSettings):
     manager_name: str = Field(default="مدیر", min_length=1, max_length=64)
     owner_username: str = Field(default="", max_length=64, repr=False)
     manager_username: str = Field(default="", max_length=64, repr=False)
+    device_store: bool = False
+    _device_generation: str = PrivateAttr("")
     owner_passkeys: SecretStr = Field(default=SecretStr(""), repr=False)
     owner_totp: SecretStr = Field(default=SecretStr(""), repr=False)
     owner_hash: SecretStr = SecretStr("")
@@ -71,6 +73,7 @@ class Settings(BaseSettings):
         factors = (
             self.owner_passkeys.get_secret_value(),
             self.owner_totp.get_secret_value(),
+            self._device_generation,
         )
         owner = Account(
             self.owner_id,

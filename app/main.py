@@ -23,6 +23,8 @@ from app.finance_api import router as finance_router
 from app.fragment_api import router as sales_router
 from app.gateway import BezanCard
 from app.identity_api import router as identity_router
+from app.owner_device import DeviceStore
+from app.owner_device import router as device_router
 from app.owner_proof import OwnerProof
 from app.panel import router
 from app.payment_api import router as payment_router
@@ -61,6 +63,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             app.state.timeout = settings.timeout
             app.state.shop = settings.shop(engine)
             app.state.production_allowed = settings.production_allowed
+            app.state.devices = DeviceStore(settings) if settings.device_store else None
+            if app.state.devices:
+                app.state.devices.current()
             app.state.auth = Auth(cache, settings.accounts(), settings.panel_origin)
             app.state.owner_proof = OwnerProof(cache, settings)
             app.state.bot_url = (
@@ -107,6 +112,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(lifespan=lifespan, openapi_url=None)
 app.include_router(router)
+app.include_router(device_router)
 app.include_router(finance_router)
 app.include_router(identity_router)
 app.include_router(provider_router)

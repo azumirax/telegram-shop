@@ -6,6 +6,7 @@ import Login from './Login.vue'
 import Appearance from './Appearance.vue'
 import SettingsPanel from './SettingsPanel.vue'
 import Sales from './Sales.vue'
+import OwnerDevice from './OwnerDevice.vue'
 import Finance from './Finance.vue'
 import FinanceAction from './FinanceAction.vue'
 import Customers from './Customers.vue'
@@ -41,9 +42,16 @@ function startCredit(msg = '') {
   creditVersion.value++
   creditResult.value = msg
 }
+const device = ref(location.hash === '#passkey')
+function showDevice(open: boolean) {
+  device.value = open
+  history.replaceState(null, '', open ? '#passkey' : '#sales')
+  window.scrollTo(0, 0)
+}
 async function navigate(target: Section) {
   creditResult.value = ''
   if (pending.value) return
+  if (device.value) showDevice(false)
   more.value?.close()
   await refresh(target)
   window.scrollTo(0, 0)
@@ -118,8 +126,10 @@ async function navigate(target: Section) {
           <FinanceAction :key="creditVersion" mode="credit" :csrf="state.csrf" :standalone="true"
             v-model:pending="pending" @close="startCredit" @unauthorized="refresh(section)" />
         </template>
-        <Sales v-else-if="section === 'sales' && state.services_trial && state.role === 'owner'"
-          :csrf="state.csrf" v-model:pending="pending" @unauthorized="refresh(section)" />
+        <template v-else-if="section === 'sales' && state.services_trial && state.role === 'owner'">
+          <OwnerDevice v-if="device" :csrf="state.csrf" @close="showDevice(false)" @unauthorized="refresh(section)" />
+          <Sales v-else :csrf="state.csrf" v-model:pending="pending" @unauthorized="refresh(section)" @device="showDevice(true)" />
+        </template>
         <Finance v-else-if="section === 'finance'" :section="section"
           :services-trial="state.services_trial" :owner="state.role === 'owner'" :credit="state.role === 'owner' || state.permissions.includes('wallet.credit')"
           :csrf="state.csrf" v-model:pending="pending" @unauthorized="refresh(section)" />

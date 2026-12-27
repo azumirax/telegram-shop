@@ -126,6 +126,9 @@ class Auth:
         token = request.cookies.get(self._cookie, "")
         return token if re.fullmatch("[0-9a-f]{64}", token) else ""
 
+    def session_key(self, request: Request) -> str:
+        return _session_key(self._checked_token(request, write=True))
+
     def _checked_token(self, request: Request, *, write: bool) -> str:
         self._check_request(request, write=write)
         token = self._token(request)

@@ -14,7 +14,16 @@ async function fixture(page: Page, trial = true) {
       markup_bps: '500', markup_toman: '0', quote_seconds: '180', timeout_seconds: '5',
     },
   }
-  const mock = { writes: [] as Record<string,unknown>[], calls: [] as URL[], status: 200, stage: 'unknown' as Stage }
+  const nonce = btoa(crypto.randomUUID())
+  await page.addInitScript(() => {
+    navigator.credentials.get = async options => {
+      if (options?.publicKey?.userVerification !== 'required') throw new Error('Missing verification')
+      const result = Object.create(PublicKeyCredential.prototype)
+      result.toJSON = () => ({ type: 'public-key' })
+      return result
+    }
+  })
+  const mock = { challenges: [] as Record<string,unknown>[], writes: [] as Record<string,unknown>[], calls: [] as URL[], status: 200, stage: 'unknown' as Stage }
   await page.route('**/api/**', async route => {
     const req = route.request(), url = new URL(req.url())
     if (url.pathname === '/api/session') return route.fulfill({ json: session })
@@ -22,9 +31,17 @@ async function fixture(page: Page, trial = true) {
     mock.calls.push(url)
     const path = url.pathname.split('/').at(-1)
     if (req.method() === 'POST') {
-      expect(path).toBe('settings')
       expect(req.headers()['x-csrf-token']).toBe(session.csrf)
-      const body = req.postDataJSON()
+      const { proof, ...body } = req.postDataJSON()
+      if (path === 'challenge') {
+        expect(url.pathname.endsWith('/settings/challenge')).toBe(true)
+        expect(proof).toBeUndefined()
+        mock.challenges.push(body)
+        return route.fulfill({ json: { challenge: nonce, publicKey: { challenge: nonce }, fallback: false, expires_in: 90 } })
+      }
+      expect(path).toBe('settings')
+      expect(body).toEqual(mock.challenges.at(-1))
+      expect(proof?.challenge === nonce && proof.assertion?.type === 'public-key').toBe(true)
       mock.writes.push(body)
       if (mock.status !== 200) return route.fulfill({ status: mock.status, json: {} })
       settings.value = body.value
@@ -86,7 +103,15 @@ test('trial owner can inspect all services and review a single protected save', 
   expect(mock.writes).toHaveLength(0)
   await fits(page)
   await button(page, 'تایید تغییرها').click()
+  await expect(button(page, 'تایید با کلید عبور')).toBeVisible()
+  expect(mock.writes).toHaveLength(0)
+  await button(page, 'انصراف').click()
+  expect(mock.writes).toHaveLength(0)
+  await button(page, 'مرور تغییرها').click()
+  await button(page, 'تایید تغییرها').click()
+  await button(page, 'تایید با کلید عبور').click()
   await expect(page.getByText('تغییرات ذخیره شد.')).toBeVisible()
+  expect(mock.challenges).toHaveLength(2)
   expect(mock.writes).toHaveLength(1)
   expect(mock.writes[0]).toMatchObject({ revision: '4', confirmed: true, api_key: fake,
     value: { enabled: true, markup_bps: '525', stock: '9007199254740993', provider: 'trial-b' } })
@@ -105,6 +130,7 @@ test('version conflicts and uncertain responses require reload', async ({ page }
     await page.getByLabel('دلیل تغییر').fill('بررسی دوره‌ها')
     await button(page, 'مرور تغییرها').click()
     await button(page, 'تایید تغییرها').click()
+    await button(page, 'تایید با کلید عبور').click()
     await expect(page.getByRole('alert')).toContainText(status === 409 ? 'تنظیمات عوض شده' : 'نتیجه ذخیره مشخص نیست')
     await expect(button(page, 'مرور تغییرها')).toHaveCount(0)
     await button(page, 'گرفتن نسخه تازه').click()

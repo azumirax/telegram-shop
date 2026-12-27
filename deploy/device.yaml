@@ -1,0 +1,12 @@
+# فقط در محیط مجزای مالک. ساخت پوشه و مقداردهی صریحا قبل از اجرای API انجام می‌شود.
+services:
+  api:
+    environment:
+      SHOP_DEVICE_STORE: "true"
+    volumes:
+      - type: bind
+        source: ../shop-phase5-device
+        target: /run/shop-device
+        read_only: true
+        bind:
+          create_host_path: false

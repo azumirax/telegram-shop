@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
-import { CircleStop, RefreshCw } from '@lucide/vue'
+import { CircleStop, RefreshCw, ShieldCheck } from '@lucide/vue'
 import { ApiError, request } from './api'
 import { latin, stamp } from './business'
 import { number, stages } from './services'
@@ -14,7 +14,7 @@ import { actions, ceilings, changes, circuit, draft, keys, kinds, parseSupply, p
 
 const props = defineProps<{ csrf: string }>()
 const pending = defineModel<boolean>('pending', { required: true })
-const emit = defineEmits<{ unauthorized: [] }>()
+const emit = defineEmits<{ unauthorized: []; device: [] }>()
 const tabs = {
   overview: 'خرید از فرگمنت', connection: 'وضعیت اتصال', wallet: 'موجودی کیف خرید',
   products: 'خدمات و قیمت فروش', limits: 'محدودیت برداشت و پرداخت', drift: 'کنترل تغییر قیمت',
@@ -190,7 +190,10 @@ function decide(item: Order, action: 'approve' | 'reject') {
   <div class="sales">
     <header class="split flex-wrap mb-4">
       <div><h1>مدیریت فروش</h1><p>خرید مستقیم از فرگمنت با تون · فقط آزمایش مالک</p></div>
-      <button class="btn urgent" :disabled="stopping" @click="sync('stop')"><CircleStop />توقف فوری پرداخت‌ها</button>
+      <div class="flex flex-wrap gap-2">
+        <button class="btn white" v-if="!review" :disabled="pending" @click="emit('device')"><ShieldCheck />امنیت حساب</button>
+        <button class="btn urgent" :disabled="stopping" @click="sync('stop')"><CircleStop />توقف فوری پرداخت‌ها</button>
+      </div>
     </header>
     <div v-if="error && (!data || stale)" class="warning mb-4" role="alert">{{ error }}
       <button class="underline" :disabled="pending" @click="sync()">گرفتن وضعیت تازه</button></div>

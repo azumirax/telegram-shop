@@ -34,7 +34,7 @@
 	}
 	@write {
 		method POST
-		path /payments/bezanbecard/webhook /api/login /api/logout /api/sales/challenge /api/ton/settings/challenge /api/ton/supply/challenge /api/ton/wallets/confirm/challenge /api/ton/risk/challenge /api/sales/change /api/sales/stop /api/sales/status /api/settings /api/grants /api/rules /api/services/*/settings /api/credit /api/review /api/identity/media /api/identity/decision /api/discrepancy /api/providers/sms /api/providers/gateway /api/ton/settings /api/ton/risk /api/ton/supply /api/ton/review /api/ton/status /api/ton/wallets/prepare /api/ton/wallets/confirm /api/providers/sms/test /api/providers/gateway/test
+		path /payments/bezanbecard/webhook /api/login /api/logout /api/owner/device /api/services/*/settings/challenge /api/sales/challenge /api/ton/settings/challenge /api/ton/supply/challenge /api/ton/wallets/confirm/challenge /api/ton/risk/challenge /api/sales/change /api/sales/stop /api/sales/status /api/settings /api/grants /api/rules /api/services/*/settings /api/credit /api/review /api/identity/media /api/identity/decision /api/discrepancy /api/providers/sms /api/providers/gateway /api/ton/settings /api/ton/risk /api/ton/supply /api/ton/review /api/ton/status /api/ton/wallets/prepare /api/ton/wallets/confirm /api/providers/sms/test /api/providers/gateway/test
 	}
 
 	handle @read {

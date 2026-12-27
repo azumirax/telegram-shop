@@ -9,15 +9,19 @@ from fastapi.testclient import TestClient
 from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import AsyncConnection
 from starlette.datastructures import State
+from test_owner_proof import ACTOR, Cache, Device
+from test_owner_proof import settings as settings  # noqa: PLC0414 - pytest fixture
 
 from app.access import AccessPolicy, Permission
 from app.auth import Account, Auth, _csrf
+from app.config import Settings
 from app.main import app
+from app.owner_proof import OwnerProof
 from app.private_data import PrivateData
 from app.service_settings import ServiceSettings
 from app.shop import Shop
 
-OWNER, MANAGER = 411, 412
+OWNER, MANAGER = ACTOR, 412
 ORIGIN = "https://panel.example"
 BASE = "/api/services/stars"
 PATH = BASE + "/settings"
@@ -25,7 +29,7 @@ FAKE_KEY = "trial_" + "b" * 32
 
 
 @pytest.fixture
-def db(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+def db(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> AsyncMock:
     shop = MagicMock(spec=Shop)
     shop.lock_policy.return_value = AccessPolicy(
         OWNER, MANAGER, frozenset(Permission) - {Permission.MANAGE_ACCESS}
@@ -40,6 +44,12 @@ def db(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     monkeypatch.setattr(
         app, "state", State({"shop": shop, "data_key": SecretStr("a" * 64)})
     )
+    device = Device()
+    active = settings.model_copy(
+        update={"owner_passkeys": device.enroll(), "owner_totp": SecretStr("")}
+    )
+    app.state.device = device
+    app.state.owner_proof = OwnerProof(Cache().redis, active)
     return db
 
 
@@ -54,6 +64,18 @@ def browser(actor: int = OWNER) -> TestClient:
     )
     client.cookies.set("__Host-shop", token)
     return client
+
+
+def authorize(
+    client: TestClient, data: dict[str, object], path: str = PATH
+) -> dict[str, object]:
+    response = client.post(path + "/challenge", json=data)
+    assert response.status_code == 200 and FAKE_KEY not in response.text
+    token = response.json()["challenge"]
+    return {
+        **data,
+        "proof": {"challenge": token, "assertion": app.state.device.assertion(token)},
+    }
 
 
 def body(client: TestClient) -> dict[str, object]:
@@ -97,15 +119,23 @@ def test_settings_reject_stale_duplicate_and_unauthorized(db: AsyncMock) -> None
         assert client.post(PATH, json=data, headers=headers).status_code == 403
     assert client.post(PATH, json={**data, "revision": "1"}).status_code == 409
     unchanged = client.get(PATH).json()["value"]
-    assert client.post(PATH, json={**data, "value": unchanged}).status_code == 422
+    assert (
+        client.post(
+            PATH, json=authorize(client, {**data, "value": unchanged})
+        ).status_code
+        == 422
+    )
     for actor, trial in [(MANAGER, OWNER), (OWNER, 0)]:
         app.state.shop.trial_owner_id = trial
         denied = browser(actor)
         for route in ("settings", "history", "status", "orders"):
             assert denied.get(f"{BASE}/{route}").status_code == 403
         assert denied.post(PATH, json=data).status_code == 403
+        assert denied.post(PATH + "/challenge", json=data).status_code == 403
     client.cookies.clear()
     assert client.get(PATH).status_code == 401
+    assert client.post(PATH, json=data).status_code == 401
+    assert client.post(PATH + "/challenge", json=data).status_code == 401
     assert all("INSERT" not in str(c.args[0]) for c in db.execute.await_args_list)
 
 
@@ -164,16 +194,15 @@ def test_product_units(db: AsyncMock) -> None:
     value = client.get(PATH).json()["value"]
     value.update(enabled=True, min_units="3", max_units="12")
     proposal["value"] = value
-    assert (
-        client.post("/api/services/premium/settings", json=proposal).status_code == 200
-    )
+    path = "/api/services/premium/settings"
+    assert client.post(path, json=authorize(client, proposal, path)).status_code == 200
     assert client.post("/api/services/gift/settings", json=proposal).status_code == 422
 
 
 def test_credentials_bound_to_service_revision_and_owner(db: AsyncMock) -> None:
     client = browser()
     data = {**body(client), "api_key": FAKE_KEY}
-    result = client.post(PATH, json=data)
+    result = client.post(PATH, json=authorize(client, data))
     assert result.status_code == 200 and result.headers["cache-control"] == "no-store"
     assert FAKE_KEY not in result.text
     assert result.json() == {
@@ -198,7 +227,7 @@ def test_credentials_bound_to_service_revision_and_owner(db: AsyncMock) -> None:
         with pytest.raises(ValueError):
             cipher.decrypt(encrypted, purpose=wrong, user_id=actor)
     app.state.data_key = SecretStr("")
-    assert client.post(PATH, json=data).status_code == 422
+    assert client.post(PATH, json=authorize(client, data)).status_code == 422
     db.execute.return_value = [
         SimpleNamespace(
             revision=2,
@@ -215,3 +244,57 @@ def test_credentials_bound_to_service_revision_and_owner(db: AsyncMock) -> None:
     assert "encrypted" not in history.text and FAKE_KEY not in history.text
     assert "actor_id" not in history.text
     assert client.get(BASE + "/history?size=0").status_code == 422
+
+
+def test_proof_required_and_consumed_once(db: AsyncMock) -> None:
+    client = browser()
+    proposal = body(client)
+    assert client.post(PATH, json=proposal).status_code == 403
+    assert (
+        client.post(PATH + "/challenge", json={**proposal, "revision": "1"}).status_code
+        == 409
+    )
+    signed = authorize(client, proposal)
+    assert client.post(PATH + "/challenge", json=signed).status_code == 422
+    assert client.post(PATH, json=signed).status_code == 200
+    # The fixture keeps the revision unchanged so only single use can reject this request.
+    assert client.post(PATH, json=signed).status_code == 403
+    assert sum("INSERT" in str(c.args[0]) for c in db.execute.await_args_list) == 1
+
+
+@pytest.mark.parametrize(
+    "change", ["replace", "delete", "keep", "reason", "value", "service"]
+)
+def test_passkey_rejects_substitution(db: AsyncMock, change: str) -> None:
+    client = browser()
+    proposal = {**body(client), "api_key": FAKE_KEY}
+    signed = authorize(client, proposal)
+    tampered = signed.copy()
+    path = PATH
+    if change == "replace":
+        tampered["api_key"] = "trial_" + "c" * 32
+    elif change == "delete":
+        tampered["api_key"] = ""
+    elif change == "keep":
+        del tampered["api_key"]
+    elif change == "reason":
+        tampered["reason"] = "تغییر دوم"
+    elif change == "value":
+        tampered["value"] = {**client.get(PATH).json()["value"], "stock": "2"}
+    else:
+        path = "/api/services/boost/settings"
+    result = client.post(path, json=tampered)
+    assert result.status_code == 403 and FAKE_KEY not in result.text
+    assert client.post(PATH, json=signed).status_code == 403
+    assert all("INSERT" not in str(c.args[0]) for c in db.execute.await_args_list)
+
+
+def test_passkey_revoked_session_during_verification(db: AsyncMock) -> None:
+    client = browser()
+    signed = authorize(client, body(client))
+    app.state.auth._cache.get.side_effect = [
+        app.state.auth._cache.get.return_value,
+        None,
+    ]
+    assert client.post(PATH, json=signed).status_code == 401
+    assert all("INSERT" not in str(c.args[0]) for c in db.execute.await_args_list)

@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from app.access import Permission, Role
 from app.auth import Auth, Session
+from app.owner_proof import OwnerProof
 from app.shop import DEFAULT_NAME, Shop, Snapshot
 
 router = APIRouter(prefix="/api")
@@ -36,8 +37,20 @@ class GrantsChange(Change):
 
 
 def _auth(request: Request) -> Auth:
+    if devices := getattr(request.app.state, "devices", None):
+        settings = devices.current()
+        return Auth(request.app.state.cache, settings.accounts(), settings.panel_origin)
     auth: Auth = request.app.state.auth
     return auth
+
+
+def _proof(request: Request) -> OwnerProof:
+    if devices := getattr(request.app.state, "devices", None):
+        return OwnerProof(request.app.state.cache, devices.current())
+    proof: OwnerProof | None = getattr(request.app.state, "owner_proof", None)
+    if proof is None:
+        raise HTTPException(503, "proof_unavailable")
+    return proof
 
 
 def _shop(request: Request) -> Shop:
