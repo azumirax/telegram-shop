@@ -21,6 +21,7 @@ export interface Appearance {
 }
 
 export interface Session {
+  services_trial?: boolean
   csrf: string
   role: Role
   name: string

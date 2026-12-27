@@ -1,3 +1,4 @@
+import { serviceLink } from './services'
 import { computed, onMounted, onUnmounted, ref, shallowRef } from 'vue'
 import { api, ApiError, errorMessage } from './api'
 import { availableSections, type Change, type Section, type Session } from './model'
@@ -23,8 +24,9 @@ export function usePanel() {
 
   function enter(next: Session, destination?: Section) {
     const ton = !state.value && location.hash === '#ton' && next.role === 'owner'
+    const service = !state.value && next.role === 'owner' && next.services_trial ? serviceLink(location.hash) : undefined
     state.value = next
-    section.value = destination ?? (ton ? 'finance' : allowed.value[0])
+    section.value = destination ?? service?.section ?? (ton ? 'finance' : allowed.value[0])
     expired.value = false
     unavailable.value = false
   }

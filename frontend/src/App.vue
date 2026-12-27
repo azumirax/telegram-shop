@@ -117,7 +117,7 @@ async function navigate(target: Section) {
             v-model:pending="pending" @close="startCredit" @unauthorized="refresh(section)" />
         </template>
         <Finance v-else-if="section === 'finance'" :section="section"
-          :owner="state.role === 'owner'" :credit="state.role === 'owner' || state.permissions.includes('wallet.credit')"
+          :services-trial="state.services_trial" :owner="state.role === 'owner'" :credit="state.role === 'owner' || state.permissions.includes('wallet.credit')"
           :csrf="state.csrf" v-model:pending="pending" @unauthorized="refresh(section)" />
         <SettingsPanel v-else-if="section === 'settings'" :state="state" :saved="saved"
           v-model:pending="pending" @save="save" @unauthorized="refresh(section)" @history="navigate('history')" />

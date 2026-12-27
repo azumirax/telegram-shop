@@ -1,3 +1,4 @@
+import { changes as serviceChanges, draft as serviceDraft, serviceLink, validate as validateService, type Snapshot as ServiceSnapshot } from '../src/services'
 import { mayChange, trialAddress, type Wallets } from '../src/tonWallets'
 import { inventory, keys, limits, parseSupply, riskDisplay, riskValue, supplyRows, validReference } from '../src/tonOperations'
 import { coins, draft, exact, validate } from '../src/ton'
@@ -278,6 +279,41 @@ describe('TON wallet changes', () => {
     for (const change of [{ reserved: '1' }, { unknown: '1' }, { blocked: true }]) {
       expect(mayChange({ ...state, ...change }, 'sale')).toBe(false)
       expect(mayChange({ ...state, ...change }, 'receive')).toBe(true)
+    }
+  })
+})
+
+describe('service settings', () => {
+  const saved: ServiceSnapshot = {
+    revision: '7', trial: true, has_key: true, value: {
+      enabled: true, provider: 'trial-a', min_units: '1', max_units: '1', stock: '9007199254740993',
+      unit_cost: '555', fee: '10', max_fee_toman: '15', min_profit_toman: '5',
+      markup_bps: '375', markup_toman: '0', quote_seconds: '120', timeout_seconds: '5',
+    },
+  }
+  it('keeps bigint amounts and converts Persian decimal percentages without floating point', () => {
+    const form = serviceDraft(saved.value)
+    expect(form.markup_bps).toBe('3.75')
+    expect(validateService('stars', { ...form, markup_bps: '۳٫۷۵' }, false)).toEqual({ value: saved.value })
+    expect(validateService('reaction', { ...form, markup_toman: '۴۳' }, true).value).toMatchObject({ markup_bps: '0', markup_toman: '43' })
+    for (const change of [{ stock: '9223372036854775808' }, { markup_bps: '0.001' }, { fee: '16' },
+      { min_units: '2' }, { quote_seconds: '2147483648' }, { timeout_seconds: '61' }]) {
+      expect(validateService('boost', { ...form, ...change }, false).error).toBeTruthy()
+    }
+  })
+  it('checks product constraints and surfaces key loss when switching routes', () => {
+    const form = serviceDraft(saved.value)
+    expect(validateService('premium', form, false).error).toBeTruthy()
+    expect(validateService('premium', { ...form, max_units: '12' }, false).value).toBeTruthy()
+    expect(validateService('gift', { ...form, max_units: '2' }, false).error).toBeTruthy()
+    expect(serviceChanges(saved, { ...saved.value, provider: 'trial-b' }, 'keep').map(row => row.label))
+      .toEqual(['تامین‌کننده', 'کلید اتصال'])
+  })
+  it('accepts only known service routes', () => {
+    expect(serviceLink('#services')).toEqual({ section: 'settings', service: 'stars' })
+    expect(serviceLink('#services/boost/orders')).toEqual({ section: 'finance', service: 'boost' })
+    for (const path of ['#services/foo', '#services/constructor', '#services/stars/pay', '#services/../orders']) {
+      expect(serviceLink(path)).toBeUndefined()
     }
   })
 })
