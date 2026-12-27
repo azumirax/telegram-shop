@@ -29,7 +29,11 @@ def test_durable_rate_limit_and_single_use(tmp_path: Path) -> None:
     async def run() -> None:
         store = Vault(tmp_path, _KEY, _IDENTITY)
         assert not await store.paused()
+        await store.save(_COOKIES, _NOW + 600)
+        assert not await store.paused()
         await store.pause(_NOW + 240)
+        assert await store.load() == (_COOKIES, _NOW + 600)
+        assert await store.paused()
         await store.consume("test-challenge")
         await store.revoke()
         reopened = Vault(tmp_path, _KEY, _IDENTITY)

@@ -133,7 +133,7 @@ class Vault:
             raise VaultError
         try:
             flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-            descriptor = os.open(_FILE, flags, dir_fd=directory)
+            descriptor = os.open(name, flags, dir_fd=directory)
         except FileNotFoundError:
             return None
         with os.fdopen(descriptor, "rb") as stream:

@@ -12,6 +12,7 @@
   },
   "upstream_sha256": {
     "FragmentAPI/utils/auth.py": "6e6bfde45a346a6a0da2fbc3d7f3ce5e6f193580572bc7ae0869646c1237c486",
+    "FragmentAPI/methods/recovery.py": "5e3652861f3a7dbeb3f7c4597a3a9bf13da63ddd408e8b107c4adc56f6f017f1",
     "examples/external_signing.py": "5a3033035bd23ff6a75819045b628729a6c8afbe6dbf4fe0078702a85759f6be",
     "pyproject.toml": "ef4758f6ee49e0704945a45dd3ec78f0cb431ed7fbb6e2ea6e8feaeb982d28ca",
     "FragmentAPI/client.py": "6f844702ac403d02d06db9d32de857a34e012e60d587669ad69edf4f3773d5f3",
