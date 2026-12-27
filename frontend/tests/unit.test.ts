@@ -303,6 +303,9 @@ describe('service settings', () => {
   })
   it('checks product constraints and surfaces key loss when switching routes', () => {
     const form = serviceDraft(saved.value)
+    const stars = { ...form, provider: 'trial-b' as const, enabled: true, max_units: '10000000' }
+    expect(validateService('stars', stars, false).error).toBeTruthy()
+    expect(validateService('stars', { ...stars, min_units: '50' }, false).value).toBeTruthy()
     expect(validateService('premium', form, false).error).toBeTruthy()
     expect(validateService('premium', { ...form, max_units: '12' }, false).value).toBeTruthy()
     expect(validateService('gift', { ...form, max_units: '2' }, false).error).toBeTruthy()

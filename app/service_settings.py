@@ -43,6 +43,13 @@ class ServiceSettings(RuleModel):
         return self
 
     def check_service(self, service: Service) -> None:
+        if (
+            self.enabled
+            and service == "stars"
+            and self.provider == "trial-b"
+            and (self.min_units < 50 or self.max_units > 10_000_000)
+        ):
+            raise ValueError("Invalid trial contract range")
         if service == "gift" and (self.min_units, self.max_units) != (1, 1):
             raise ValueError("One gift per order")
         if (

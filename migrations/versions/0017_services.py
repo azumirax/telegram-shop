@@ -32,6 +32,7 @@ def upgrade() -> None:
         CREATE TABLE shop.service_simulated (
             payment_id uuid PRIMARY KEY REFERENCES shop.orders(payment_id),
             receipt bytea NOT NULL UNIQUE CHECK(octet_length(receipt)=32),
+            encrypted_response bytea,
             at timestamptz NOT NULL DEFAULT clock_timestamp()
         )
     """)

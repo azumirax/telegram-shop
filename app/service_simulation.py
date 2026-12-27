@@ -15,6 +15,12 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app import orders
 from app.private_data import PrivateData
+from app.service_contracts import (
+    samaritan_request,
+    sample_response,
+    telegram_request,
+    verified,
+)
 from app.service_dispatch import Dispatcher, Evidence, Offer, Ticket
 from app.service_sales import Sale, TrialSales
 from app.shop import ConflictError, Shop
@@ -37,12 +43,19 @@ class Simulator:
             or not sale.order.sandbox
         ):
             raise PermissionError
-        return Offer(
+        offer = Offer(
             Ticket.for_sale(sale),
             sale.item.units * sale.policy.unit_cost,
             sale.policy.fee,
             datetime.now(UTC) + timedelta(seconds=sale.policy.timeout_seconds),
         )
+
+        if self.name == "trial-b":
+            if sale.item.service == "stars":
+                samaritan_request(offer, self.shop.trial_owner_id)
+            elif sale.item.service in {"premium", "gift"}:
+                telegram_request(sale.item)
+        return offer
 
     async def _attempt(self, db: AsyncConnection, ticket: Ticket) -> Offer | None:
         key = await db.scalar(
@@ -76,12 +89,23 @@ class Simulator:
                 or await _now(db) >= offer.valid_until
             ):
                 return
+            receipt = secrets.token_bytes(32)
+            payment = offer.ticket.payment
+            actor = self.shop.trial_owner_id
+            response = sample_response(offer, actor, receipt)
+            encrypted = (
+                self.sales.data.encrypt(
+                    response, purpose=f"service-evidence:{payment}", user_id=actor
+                )
+                if response
+                else None
+            )
             await db.execute(
                 text("""
-                INSERT INTO shop.service_simulated(payment_id,receipt)
-                VALUES (:payment,:receipt) ON CONFLICT(payment_id) DO NOTHING
+                INSERT INTO shop.service_simulated(payment_id,receipt,encrypted_response)
+                VALUES (:payment,:receipt,:data) ON CONFLICT(payment_id) DO NOTHING
             """),
-                {"payment": offer.ticket.payment, "receipt": secrets.token_bytes(32)},
+                {"payment": payment, "receipt": receipt, "data": encrypted},
             )
         if self.name == "trial-b":
             raise TimeoutError
@@ -91,13 +115,28 @@ class Simulator:
             offer = await self._attempt(db, ticket)
             if offer is None:
                 return None
-            receipt = await db.scalar(
-                text("""
-                SELECT receipt FROM shop.service_simulated WHERE payment_id=:payment
+            row = (
+                await db.execute(
+                    text("""
+                SELECT receipt, encrypted_response FROM shop.service_simulated WHERE payment_id=:payment
             """),
-                {"payment": ticket.payment},
-            )
-            if receipt:
+                    {"payment": ticket.payment},
+                )
+            ).one_or_none()
+            if row:
+                receipt, encrypted = row
+                actor = self.shop.trial_owner_id
+                raw = (
+                    self.sales.data.decrypt(
+                        encrypted,
+                        purpose=f"service-evidence:{ticket.payment}",
+                        user_id=actor,
+                    )
+                    if encrypted
+                    else None
+                )
+                if not verified(offer, actor, receipt, raw):
+                    return None
                 return Evidence(
                     ticket, "delivered", receipt, offer.cost, offer.fee, True
                 )

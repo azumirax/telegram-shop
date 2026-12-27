@@ -78,7 +78,9 @@ async def exercise(engine: AsyncEngine) -> None:
         )
     switched = third.value.model_copy(
         update={
-            "provider": "trial-b" if third.value.provider == "trial-a" else "trial-a"
+            "provider": "trial-b" if third.value.provider == "trial-a" else "trial-a",
+            "min_units": 50,
+            "max_units": 100,
         }
     )
     fourth = await change_settings(

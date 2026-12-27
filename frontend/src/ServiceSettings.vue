@@ -207,6 +207,12 @@ async function save() {
               <small class="hint">فقط <bdi>trial_</bdi> و بعدش ۳۲ نویسه از <bdi>0–9</bdi> و <bdi>a–f</bdi> بنویسین.</small>
             </label>
           </div>
+          <p v-if="form.provider === 'trial-b'" class="hint mt-4">
+            پاسخ اول قطع می‌شه و وضعیت همون سفارش رو پیگیری می‌کنیم.
+            <template v-if="service === 'stars'">قرارداد ساماریتن با ۵۰ تا ۱۰٬۰۰۰٬۰۰۰ استارز شبیه‌سازی می‌شه.</template>
+            <template v-else-if="service === 'gift' || service === 'premium'">رسید نمونه با ساختار تراکنش ربات تلگرام بررسی می‌شه.</template>
+            هیچ درخواستی به بیرون نمی‌فرستیم.
+          </p>
           <p class="warning mt-4">کلید واقعی وارد نکنین. کلید قبلی به مسیر جدید منتقل نمی‌شه. پیگیری تحویل از مسیر اولیه ادامه داره.</p>
         </template>
         <label class="block mt-5">دلیل تغییر<input v-model="reason" class="field" maxlength="160" placeholder="چرا این تنظیمات رو عوض می‌کنین؟"></label>

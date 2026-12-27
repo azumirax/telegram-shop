@@ -137,6 +137,7 @@ async def scenario(engine: AsyncEngine, item: Selection, owner: int) -> None:
 
     policy = ServiceSettings(
         enabled=True,
+        min_units=50 if service == "stars" else 1,
         max_units=item.units,
         stock=2 * item.units,
         unit_cost=360000 // item.units,

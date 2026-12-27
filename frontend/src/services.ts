@@ -54,6 +54,8 @@ export function validate(service: Service, form: Terms, fixed: boolean): { value
   if (BigInt(value.fee) > BigInt(value.max_fee_toman)) return { error: 'کارمزد سفارش از سقف کارمزد بیشتره.' }
   const low = BigInt(value.min_units), high = BigInt(value.max_units)
   if (low > high) return { error: 'حداکثر خرید از حداقل کمتره.' }
+  if (service === 'stars' && value.enabled && value.provider === 'trial-b' && (low < 50n || high > 10000000n))
+    return { error: 'برای شبیه‌ساز دوم، بازه خرید استارز رو بین ۵۰ تا ۱۰٬۰۰۰٬۰۰۰ تنظیم کنین.' }
   if (service === 'gift' && (low !== 1n || high !== 1n)) return { error: 'هر سفارش فقط یک هدیه داره.' }
   if (service === 'premium' && value.enabled && ![3n, 6n, 12n].some(v => low <= v && high >= v))
     return { error: 'بازه خرید باید دست‌کم یکی از دوره‌های ۳، ۶ یا ۱۲ ماهه رو پوشش بده.' }
