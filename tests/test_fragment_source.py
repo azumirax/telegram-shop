@@ -1,0 +1,389 @@
+"""فاکتورهای ساختگی نسخه اختصاصی. هیچ کلید، نشست یا درخواست شبکه‌ای لازم نیست."""
+
+import asyncio
+import base64
+import binascii
+import json
+from collections.abc import Mapping
+from copy import deepcopy
+from dataclasses import replace
+from uuid import UUID, uuid4
+
+import pytest
+
+from app.fragment_source import (
+    STARS_GIVEAWAY_PACKAGES,
+    Invoice,
+    Product,
+    account_id,
+    combine_prepared,
+    prepare_transaction,
+)
+from app.fragment_source.client import Payer, Unavailable, UnsignedClient
+
+NOW = 2_000_000_000
+SOURCE = "0:" + "ac" * 32
+DEST = "0:" + "fa" * 32
+DEST2 = "0:" + "cd" * 32
+STARS = Product("stars", "demo_friend", 50)
+PACKAGE = Product("giveaway_stars", "demo_channel", 1500, 3)
+REF = "demo-invoice"
+TOKEN = "demo-recipient"
+PAYER = Payer(SOURCE, "af" * 32, "")
+
+
+def fixture(req: str = REF) -> dict[str, object]:
+    return {
+        "transaction": {
+            "from": SOURCE,
+            "validUntil": NOW + 30,
+            "network": "-239",
+            "messages": [
+                {
+                    "address": DEST,
+                    "amount": "1000000001",
+                    "payload": "AP8A",
+                    "stateInit": "YQ==",
+                },
+                {"address": DEST2, "amount": "15000001", "payload": "_wM"},
+            ],
+        },
+        "ok": True,
+        "confirm_params": {"id": req, "meta": [1, "b"]},
+        "confirm_method": "confirmReq",
+    }
+
+
+def one(data: dict[str, object], req: str = REF, reserve: int = 0) -> Invoice:
+    return prepare_transaction(
+        data,
+        product=STARS,
+        req_id=req,
+        sender_address=SOURCE,
+        payment_nanoton=1_000_000_001,
+        now=NOW,
+        gas_reserve_nanoton=reserve,
+    )
+
+
+def test_single_preserves_every_message_even_if_last_looks_like_a_fee() -> None:
+    raw = fixture()
+    original = deepcopy(raw)
+    invoice = one(raw, reserve=50_000_000)
+    assert raw == original == invoice.raw
+    raw.clear()
+    invoice.raw.clear()
+    assert invoice.raw == original
+    assert [m.address for m in invoice.messages] == [DEST, DEST2]
+    assert [m.amount for m in invoice.messages] == [1_000_000_001, 15_000_001]
+    assert [m.payload for m in invoice.messages] == [b"\0\xff\0", b"\xff\x03"]
+    assert [m.state_init for m in invoice.messages] == [b"a", None]
+    assert invoice.fee_nanoton == 0
+    assert invoice.required_nanoton == 1_065_000_002
+    assert invoice.sender_address == SOURCE and invoice.valid_until == NOW + 30
+    assert all(v not in repr(invoice) for v in (SOURCE, DEST, REF))
+    assert STARS.target not in repr(STARS)
+    assert DEST not in repr(invoice.messages)
+
+
+def test_group_exact_originals_earliest_expiry_and_one_reserve() -> None:
+    a = one(fixture(), reserve=30)
+    raw = fixture("other")
+    tx = raw["transaction"]
+    assert isinstance(tx, dict)
+    tx["validUntil"] = NOW + 10
+    tx["messages"].reverse()
+    b = one(raw, "other", reserve=55)
+    batch = combine_prepared([a, b], now=NOW)
+    assert batch.messages == a.messages + b.messages and batch.fee_nanoton == 0
+    assert (
+        batch.payment_nanoton == 2_000_000_002
+        and batch.required_nanoton == 2_030_000_059
+    )
+    assert batch.gas_reserve_nanoton == 55 and batch.valid_until == NOW + 10
+    assert [i.raw for i in batch.invoices] == [fixture(), raw]
+    for group, t in (([a, a], NOW), ([], NOW), ([a, b], NOW + 10)):
+        with pytest.raises(ValueError):
+            combine_prepared(group, now=t)
+    tx["from"] = DEST2
+    c = prepare_transaction(
+        raw,
+        product=STARS,
+        req_id="other",
+        sender_address=DEST2,
+        payment_nanoton=1_000_000_001,
+        now=NOW,
+    )
+    with pytest.raises(ValueError):
+        combine_prepared([a, c], now=NOW)
+
+
+def test_v5r1_capacity_counts_original_messages_only() -> None:
+    raw = fixture()
+    tx = raw["transaction"]
+    assert isinstance(tx, dict)
+    tx["messages"] = [tx["messages"][0]] * 255
+    full = one(raw)
+    assert len(full.messages) == 255
+    with pytest.raises(ValueError):
+        combine_prepared([full, one(fixture("more"), "more")], now=NOW)
+    tx["messages"].append(tx["messages"][0])
+    with pytest.raises(ValueError):
+        one(raw)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"from": DEST2},
+        {"network": "-3"},
+        {"validUntil": NOW},
+        {"validUntil": True},
+        {"valid_until": NOW + 5},
+        {"messages": []},
+        {"messages": [{"address": DEST, "amount": True}]},
+        {"messages": [{"address": DEST, "amount": 1}]},
+        {"messages": [{"address": DEST, "amount": "1.000000001"}]},
+        {"messages": [{"address": DEST, "amount": "1000000001", "payload": "@@@"}]},
+        {"messages": [{"address": DEST, "amount": "1000000001", "mode": 128}]},
+        {
+            "messages": [
+                {
+                    "address": DEST,
+                    "amount": "1000000001",
+                    "state_init": "YQ==",
+                    "stateInit": "YQ==",
+                }
+            ]
+        },
+    ],
+)
+def test_refuse_invalid_invoice(bad: dict[str, object]) -> None:
+    raw = fixture()
+    tx = raw["transaction"]
+    assert isinstance(tx, dict)
+    tx.update(bad)
+    with pytest.raises(ValueError):
+        one(raw)
+
+
+def test_missing_expiry_or_foreign_reference_or_currency() -> None:
+    raw = fixture()
+    tx = raw["transaction"]
+    assert isinstance(tx, dict)
+    del tx["validUntil"]
+    for case in (raw, {**fixture(), "payment_method": "usdt_ton"}, fixture("foreign")):
+        with pytest.raises(ValueError):
+            one(case)
+
+
+def test_friendly_and_raw_same_account_but_reject_testnet() -> None:
+    for tag in (0x11, 0x51, 0x91):
+        body = bytes((tag, 0)) + bytes.fromhex(SOURCE[2:])
+        text = base64.urlsafe_b64encode(
+            body + binascii.crc_hqx(body, 0).to_bytes(2, "big")
+        ).decode()
+        if tag & 128:
+            with pytest.raises(ValueError):
+                account_id(text)
+        else:
+            assert account_id(text) == account_id(SOURCE)
+
+
+def test_library_totals_do_not_imply_live_options() -> None:
+    assert STARS_GIVEAWAY_PACKAGES == {
+        500,
+        1000,
+        1500,
+        2500,
+        5000,
+        10000,
+        25000,
+        35000,
+        50000,
+        100000,
+        150000,
+        500000,
+        1000000,
+    }
+    for total in STARS_GIVEAWAY_PACKAGES:
+        limit = min(total // 100, 10_000)
+        replace(PACKAGE, amount=total, winners=limit)
+        with pytest.raises(ValueError):
+            replace(PACKAGE, amount=total, winners=limit + 1)
+    for wrong in (15000, True, 0):
+        with pytest.raises(ValueError):
+            replace(PACKAGE, amount=wrong)
+    for months in (3, 6, 12):
+        Product("giveaway_premium", "channel", months, 24000)
+    for winners in (0, 24001, True, None):
+        with pytest.raises(ValueError):
+            Product("giveaway_premium", "channel", 3, winners)
+    for amount in (49, 10_000_001, False):
+        with pytest.raises(ValueError):
+            replace(STARS, amount=amount)
+    with pytest.raises(ValueError):
+        Product("premium", "user", 4)
+    with pytest.raises(ValueError):
+        replace(STARS, winners=1)
+
+
+class Simulation:
+    def __init__(self) -> None:
+        self.claimed: set[UUID] = set()
+        self.ids: dict[UUID, str] = {}
+        self.calls: list[tuple[str, Mapping[str, str | int]]] = []
+        self.mode = ""
+        self.status = 200
+
+    async def claim(self, payment: UUID, product: Product) -> bool:
+        if payment in self.claimed:
+            return False
+        self.claimed.add(payment)
+        return True
+
+    async def remember(self, payment: UUID, req_id: str) -> None:
+        assert payment in self.claimed and payment not in self.ids
+        self.ids[payment] = req_id
+
+    async def call(
+        self, page: str, method: str, fields: Mapping[str, str | int]
+    ) -> tuple[int, bytes]:
+        assert page in (
+            "https://fragment.com/stars/buy",
+            "https://fragment.com/premium/gift",
+            "https://fragment.com/stars/giveaway",
+            "https://fragment.com/premium/giveaway",
+        )
+        self.calls.append((method, fields))
+        raw: dict[str, object] = {"ok": True}
+        if self.mode == "private":
+            raise RuntimeError("private demo")
+        if self.mode == "session":
+            return 200, b'{"need_ton":true}'
+        if self.mode == "duplicate":
+            return 200, b'{"ok":true,"ok":false}'
+        if method.startswith("search"):
+            raw["found"] = {"recipient": TOKEN}
+        elif method.startswith("init"):
+            assert self.claimed
+            raw.update(req_id=REF, amount="1.000000001")
+            if self.mode == "changed":
+                raw["quantity"] = 99
+            if self.mode == "precision":
+                raw["amount"] = "1.0000000011"
+        elif method.startswith("get"):
+            assert REF in self.ids.values()
+            if self.mode == "timeout":
+                raise TimeoutError("private demo")
+            raw = fixture()
+        elif "id" in fields:
+            raw.update(
+                id="other" if self.mode == "wrong" else REF,
+                mode="done",
+                need_update=False,
+            )
+        return self.status, json.dumps(raw).encode()
+
+    def client(self) -> UnsignedClient:
+        return UnsignedClient(self, self, PAYER, clock=lambda: NOW)
+
+
+@pytest.mark.parametrize(
+    ("product", "expected"),
+    [
+        (STARS, {"quantity": 50}),
+        (Product("premium", "demo_friend", 12), {"months": 12}),
+        (PACKAGE, {"stars": 1500, "quantity": 3}),
+        (
+            Product("giveaway_premium", "demo_channel", 6, 7),
+            {"months": 6, "quantity": 7},
+        ),
+    ],
+)
+def test_no_payment_or_launch(product: Product, expected: dict[str, int]) -> None:
+    async def run() -> None:
+        api = Simulation()
+        client = api.client()
+        key = uuid4()
+        recipient = await client.resolve(product)
+        assert recipient == TOKEN
+        invoice = await client.prepare_once(
+            key, product, recipient=recipient, available=product, channel_admin=True
+        )
+        assert invoice.product == product and invoice.raw == fixture()
+        assert invoice.payment_nanoton == 1_000_000_001 and invoice.fee_nanoton == 0
+        assert api.ids == {key: REF}
+        assert api.calls[-2][1] == {
+            "recipient": TOKEN,
+            "payment_method": "ton",
+            **expected,
+        }
+        assert await client.lookup(product, REF) == "page_done"
+        assert all(
+            m.startswith(("search", "update", "init", "get")) for m, _ in api.calls
+        )
+        api.mode = "wrong"
+        with pytest.raises(Unavailable, match="changed"):
+            await client.lookup(product, REF)
+
+    asyncio.run(run())
+
+
+def test_no_init_without_verified_option_admin_or_recipient() -> None:
+    async def run() -> None:
+        api = Simulation()
+        for option, admin, recipient in (
+            (None, True, TOKEN),
+            (PACKAGE, False, TOKEN),
+            (replace(PACKAGE, target="other"), True, TOKEN),
+            (replace(PACKAGE, amount=1000), True, TOKEN),
+            (replace(PACKAGE, winners=1), True, TOKEN),
+            (PACKAGE, True, "wrong"),
+        ):
+            with pytest.raises(Unavailable):
+                await api.client().prepare_once(
+                    uuid4(),
+                    PACKAGE,
+                    recipient=recipient,
+                    available=option,
+                    channel_admin=admin,
+                )
+        assert not api.claimed and not any(m.startswith("init") for m, _ in api.calls)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("status", "mode", "error"),
+    [
+        (403, "", "blocked"),
+        (401, "", "session"),
+        (200, "duplicate", "response"),
+        (200, "private", "response"),
+        (200, "session", "session"),
+        (200, "changed", "changed"),
+        (200, "precision", "response"),
+        (200, "timeout", "offline"),
+    ],
+)
+def test_blocked_or_unknown_does_not_retry(status: int, mode: str, error: str) -> None:
+    async def run() -> None:
+        api = Simulation()
+        api.mode, api.status = mode, status
+        key = uuid4()
+        with pytest.raises(Unavailable, match=error) as info:
+            await api.client().prepare_once(key, STARS, recipient=TOKEN)
+        assert "private demo" not in str(info.value)
+        if key in api.claimed:
+            assert api.ids[key] == REF
+            api.mode = ""
+            with pytest.raises(Unavailable, match="claimed"):
+                await api.client().prepare_once(key, STARS, recipient=TOKEN)
+            assert await api.client().lookup(STARS, REF) == "page_done"
+            assert sum(m.startswith("init") for m, _ in api.calls) == 1
+            assert sum(m.startswith("get") for m, _ in api.calls) <= 1
+        else:
+            assert len(api.calls) == 1
+
+    asyncio.run(run())

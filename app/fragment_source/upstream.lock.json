@@ -1,0 +1,28 @@
+{
+  "repository": "https://github.com/S1qwy/fragment-api-py",
+  "release": "14.7.0",
+  "tag": "225603f3824fef8258a1297d1147a5086a79e49c",
+  "commit": "6a31633c77dd3567b62bbbd1b253cce7684a90e0",
+  "tree": "605ca9779b724702fc9ff0e2204a86438bd8f1a9",
+  "license": "MIT",
+  "author": "S1qwy",
+  "wheel": {
+    "filename": "fragment_api_py-14.7.0-py3-none-any.whl",
+    "sha256": "24a7c08345b284dc96bd63991bac03f71e45d04698a69843f913c0309baeb54c"
+  },
+  "upstream_sha256": {
+    "pyproject.toml": "ef4758f6ee49e0704945a45dd3ec78f0cb431ed7fbb6e2ea6e8feaeb982d28ca",
+    "FragmentAPI/client.py": "6f844702ac403d02d06db9d32de857a34e012e60d587669ad69edf4f3773d5f3",
+    "FragmentAPI/types/constants.py": "49b966e501e1a6417d561b70733ab2b95c8ec56d7426aa79739d11ee2d66bc72",
+    "FragmentAPI/types/models.py": "d3fc275702f80455e47d2baefed7adb953d38e93489fac2596ad0b5d3625a6db",
+    "FragmentAPI/methods/purchases.py": "96115a156a4636a6783a5f5934051087ce8b9ab154e314dc3039741050622d03",
+    "FragmentAPI/methods/batches.py": "8fae27ac43f186b3d7e1ae7f07f80168a4209fd3b9c04c72f047934fe594da25",
+    "FragmentAPI/utils/wallet.py": "497167ca28b61e0a486fadcccbf3e3ba0c08f498dc71bad0ea906e741fe1eb43",
+    "FragmentAPI/utils/validation.py": "f9d99bb2a4fd5389a44693911eddd174cf2363250a86d9a61f83cecee06916c1",
+    "FragmentAPI/utils/http.py": "e00660b8ef52f9324da69288310695be4b06bebfadf65741b4e5af072a7af841",
+    "FragmentAPI/tests/test_preparation.py": "dbcbce7a1f8a99e9192ff52af2a7c6ffa828e6b3c5ef08371247be779a8b10f5",
+    "FragmentAPI/tests/test_purchase_flows.py": "1a835f1859a5bb77c6b1905b7bde062dd9d7c354945b5f0bdb8aa2d96e915db4",
+    "FragmentAPI/tests/test_batches.py": "76c55fadce2fd4a6d81162e13a468fe0f56fd27b237653b32807f4a63e2c7738"
+  },
+  "runtime_packages": []
+}

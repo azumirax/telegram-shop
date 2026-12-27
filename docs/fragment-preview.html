@@ -1,0 +1,582 @@
+<!doctype html>
+<html dir="rtl" lang="fa">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<title>استارینو | خرید مستقیم و بسته‌های قرعه‌کشی</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--sub:#a0b0c5;--sky:#81ccff;--line:#27364a;--sea:#72e3cc}
+body{margin:0;background:#0d1421;color:#f4f8ff;font:14px/1.8 Vazirmatn,"Noto Sans Arabic",Tahoma,sans-serif}
+button,select,input{font:inherit;color:inherit;border:none;background:none;min-width:0}
+button,select,summary{cursor:pointer}button{line-height:1.6}button:focus-visible,input:focus-visible,summary:focus-visible,select:focus-visible{outline:2px solid #37b8f7;outline-offset:2px}
+button:hover{filter:brightness(1.16)}button:active{transform:translateY(1px)}
+h1,h2,h3,p{margin:0}h1{font-size:21px}h2{font-size:18px}h3{font-size:15px}
+small{font-size:12px;color:var(--sub)}svg{vertical-align:middle;flex:none}
+.flex,.between,.tabs,.row{display:flex;align-items:center;gap:10px}.between{justify-content:space-between}
+.top{max-width:1450px;margin:auto;padding:16px clamp(18px,4vw,60px);flex-wrap:wrap;gap:14px}
+.head{border-bottom:1px solid var(--line)}.top .brand{gap:13px}.top small{display:block}
+.tabs{gap:3px;border-radius:14px;padding:4px;background:#172235;border:1px solid #2a394d}
+.tabs button{font-size:13px;font-weight:bold;padding:8px 16px;color:#b6c4d9;border-radius:10px;flex:1;white-space:nowrap}
+.tabs [aria-current]{background:#2b435f;color:#fff}
+.demo{font-size:12px;color:#efcf92}.demo:before{content:"";display:inline-block;width:7px;height:7px;background:#ffcb79;border-radius:50%;margin-left:8px}
+.studio{max-width:1370px;display:grid;grid-template-columns:245px minmax(380px,1fr) 245px;gap:20px;margin:auto;padding:24px clamp(18px,3.5vw,48px);align-items:start}
+.rail{height:calc(100dvh - 140px);min-height:500px;max-height:835px;overflow:auto;scrollbar-width:thin;scrollbar-color:#384962 transparent;padding-left:8px}
+.rail h3{font-size:12px;color:#8fa9c8;margin:24px 9px 9px}.rail h3:first-child{margin-top:4px}
+.rail button{width:100%;display:flex;align-items:center;gap:11px;text-align:right;padding:9px;border-radius:10px;color:#c0cee1;font-size:13px;margin-bottom:2px}
+.rail button:hover,.notes button:hover{background:#172437}.rail span{display:grid;place-items:center;min-width:25px;height:25px;border-radius:8px;background:#202d40;color:#b1c5dc;font:12px/1.5 Tahoma,sans-serif}
+.rail [aria-current]{background:#183a57;color:#caeaff;font-weight:bold}.rail [aria-current] span{background:#95d2ff;color:#0d2439}
+.device{display:grid;place-items:center;position:relative;background:radial-gradient(ellipse at center,#1c4e6b63 0%,transparent 70%)}
+.phone{background:#17212b;width:min(100%,418px);border-radius:34px;border:7px solid #080c12;box-shadow:0 0 0 1px #415369,0 26px 65px #0007;overflow:hidden;position:relative;display:flex;flex-direction:column;min-height:clamp(610px,calc(100dvh - 145px),816px)}
+.phone header{padding:12px 14px;display:flex;align-items:center;direction:ltr;gap:13px;box-shadow:0 2px 5px #0003;position:relative}
+.phone header button{font-size:21px;padding:2px;color:#cbd7e7}
+.phone header h3{text-align:left;font-size:16px;line-height:1.5}.phone header small{display:block}.phone header .more{margin-left:auto;color:#8facc3;font-size:12px}
+.chat{background:#0f1a29;position:relative;padding:12px 22px 13px 9px;display:flex;flex-direction:column;justify-content:end;flex:1;isolation:isolate}
+.chat:before{content:"";position:absolute;inset:0;z-index:-1;opacity:.12;background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='190' height='155' viewBox='0 0 190 155'%3E%3Cg fill='none' stroke='%2383b6d6' stroke-width='1.4' stroke-linejoin='round'%3E%3Cpath d='m28 17 7 10 13-1-8 10 5 12-13-5-10 9 1-14-11-6 13-4zM128 111h31l-16 24zm16 0v23M63 67l40-12-12 33-12-11-7 6 1-9zm10 7 20-12-14 15M7 96l9 9m0-9-9 9m126-90v13m-6-6h13M82 118v18m-9-9h18'/%3E%3Ccircle cx='162' cy='61' r='13'/%3E%3Cellipse cx='162' cy='61' rx='23' ry='5' transform='rotate(-30 162 61)'/%3E%3Ccircle cx='44' cy='114' r='4'/%3E%3Ccircle cx='98' cy='11' r='3'/%3E%3Ccircle cx='15' cy='71' r='2'/%3E%3C/g%3E%3C/svg%3E")}
+.day{align-self:center;color:#ccdbea;background:#25394dc9;border-radius:18px;padding:2px 14px;font-size:12px;margin:auto 0 16px}
+.bubble{background:#1d2c3d;padding:14px 15px 6px;border-radius:17px 17px 17px 4px;overflow-wrap:anywhere}
+.bubble h2{font-size:17px;margin-bottom:7px;display:flex;align-items:center;gap:9px}.bubble p{margin:6px 0}
+.bubble small{display:block}.time{text-align:left;line-height:1.5;margin-top:4px;font-size:11px;color:#8da4ba}
+.info{padding:8px 11px;border-radius:7px;background:#243c53;border-right:3px solid #55ace4;color:#d4ecff;margin:10px 0 6px;font-size:13px}
+.green{border-color:#48dcb7;background:#194140;color:#a0f5dc}.gold{border-color:#f1b760;background:#41382f;color:#ffdc9e}
+.data{margin:9px 0}.data>div{font-size:13px;padding:6px 0;display:flex;flex-wrap:wrap;align-items:center;gap:3px 9px;justify-content:space-between}
+.data>div+div{border-top:1px solid #bdd7f419}.data span{color:#b0c1d5}.data b{font-weight:600}
+.big{font-weight:700;font-size:24px;line-height:1.6;color:#f4faff}.big small{display:inline;color:#b7cee2}
+.copy{padding:3px;color:#86d5ff;display:inline-flex;align-items:center;gap:7px;max-width:100%;text-align:left}
+code{font:13px/1.7 Consolas,monospace;direction:ltr;unicode-bidi:isolate;overflow-wrap:anywhere;white-space:normal;min-width:0}
+.bubble details{margin:8px 0;background:#25384d;border-radius:8px;padding:6px 10px;color:#c9dbee;font-size:13px}
+summary{color:#9ed6ff;font-weight:600}
+.row{gap:5px;margin-top:5px;align-items:stretch}
+.row button{background:#2e4257;flex:1;font-weight:600;border-radius:9px;padding:9px 5px;min-height:41px;font-size:13px}
+.row .blue{background:#1578bb}.row .yes{background:#087d60}.row .red{background:#aa404b}
+.composer{display:flex;gap:10px;align-items:center;padding:8px 14px;color:#92a7ba;min-height:57px;direction:ltr}
+.composer button{color:#68baf5;padding:4px}.composer input,.composer span{flex:1;color:white;padding:4px 6px;border-radius:6px;text-align:right;direction:rtl}
+.composer span{color:#8fa5bc;text-align:left}.composer.active{background:#263a50}
+.notes{padding-top:9px}.notes h2{font-size:22px;margin:7px 0 10px}.notes p{font-size:13px;color:#b8c9df;line-height:2}
+.notes h3{border-top:1px solid var(--line);padding-top:18px;margin:22px 0 10px}
+.notes button{font-size:13px;padding:11px 12px;margin:3px 0;width:100%;display:flex;align-items:center;justify-content:space-between;color:var(--sky);background:#152335;border-radius:10px;text-align:right}
+.notes .caption{color:var(--sea);font-weight:600;font-size:13px}
+.notes .foot{font-size:12px;color:#93aac2;margin-top:22px}
+.jump{display:none}
+#toast{position:fixed;bottom:25px;left:50%;transform:translateX(-50%);background:#eaf5ff;color:#102330;border:1px solid #c0d5e6;box-shadow:0 8px 30px #0005;min-width:min(300px,85vw);text-align:center;padding:12px 20px;border-radius:15px;z-index:5;font-weight:bold}
+#toast:empty{display:none}
+@media(max-width:1040px){.studio{grid-template-columns:210px minmax(350px,1fr) 210px;padding-inline:20px;gap:16px}.demo{display:none}}
+@media(max-width:880px){
+.studio{grid-template-columns:minmax(345px,1fr) 240px}.rail{display:none}.jump{display:flex;background:#182436;border-radius:10px;padding:8px 10px;margin:14px 16px 0;align-items:center;gap:10px}
+.jump select{flex:1;background:#182436;color:#cbedff;font-weight:bold}.jump button{color:var(--sky);font-size:18px}
+.top{padding:10px 16px}h1{font-size:17px}.tabs button{font-size:12px;padding:7px 11px}.phone{min-height:600px}}
+@media(max-width:665px){
+.studio{display:block;padding:12px}.top{gap:9px}.tabs{width:100%}.demo{display:block;font-size:11px}
+.jump{margin:9px 12px 0}.notes{max-width:418px;margin:10px auto 28px}.phone{border-width:0;border-radius:17px;min-height:clamp(470px,calc(100dvh - 210px),710px)}
+.chat{padding:10px 12px 10px 7px}.bubble{padding:11px 12px 5px}.day{margin-bottom:10px}.phone header{padding:8px 12px}
+}
+@media(max-width:400px){.demo{display:none}.tabs button{padding-inline:4px}.row button{font-size:12px}.bubble{font-size:13px}.data>div{font-size:12px}}
+/* نمای پنل با رنگ‌ها و ساختار پنل فعلی */
+.web{color-scheme:light;color:#1c302e;background:#f6f8f7;border-radius:19px;overflow:hidden;display:grid;grid-template-columns:220px 1fr;max-width:1360px;margin:25px auto;min-height:min(810px,calc(100dvh - 155px));width:calc(100% - 48px)}
+.web aside{background:#084c46;padding:24px 15px;color:white}
+.web aside small{color:#c2e9e2}.web aside .flex{margin:0 5px 28px}.web aside button{display:flex;width:100%;align-items:center;padding:12px;margin:3px 0;gap:12px;border-radius:10px;text-align:right}
+.web aside [aria-current]{background:#ddf5eb;color:#084c46;font-weight:bold}
+.web section{min-width:0}.web header{padding:16px 30px;border-bottom:1px solid #dfe7e4;background:white;color:#60726e;font-size:13px}
+.work{padding:24px 30px}.web h1{font-size:26px}.web p,.web small{color:#60726e}.web .data>div+div{border-color:#dfe7e4}.web .data span{color:#56726e}.web .copy{color:#075e56}
+.panel{background:white;border:1px solid #dfe7e4;border-radius:17px;padding:20px;margin-top:17px;min-width:0}
+.stats,.fields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}.stats b{display:block;font-size:20px}
+.fields{grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin:15px 0}.fields label{font-weight:600}
+.web input,.web select{display:block;background:white;color:#1c302e;padding:8px 12px;margin-top:5px;border:1px solid #cad8d4;border-radius:10px;width:100%;min-height:43px}
+.web .btn{border-radius:10px;background:#075e56;padding:9px 17px;color:white;font-weight:bold;min-height:43px}
+.web .alt{background:#eef5f3;color:#075e56}.web .actions{display:flex;gap:9px;flex-wrap:wrap;margin-top:16px}.web .pill{background:#e2f4ed;color:#075e56;padding:4px 12px;border-radius:20px;font-size:12px}
+.web .warn{background:#fff0e6;color:#96401d;border-radius:10px;padding:12px 15px;font-size:13px;margin-top:14px}
+.web table{width:100%;text-align:right;border-collapse:collapse;font-size:13px}.web th,.web td{padding:12px 5px;border-bottom:1px solid #dfe7e4}
+.web td button{color:#075e56;text-decoration:underline;font-weight:bold}.web .scroll{overflow:auto}
+.web .breadcrumbs{display:flex;gap:21px;flex-wrap:wrap;border-bottom:1px solid #dfe7e4;margin-top:14px}
+.web .breadcrumbs button{padding:10px 0;color:#60726e}.web .breadcrumbs [aria-current]{border-bottom:3px solid #075e56;color:#075e56;font-weight:bold}
+@media(max-width:915px){.web{display:block;width:calc(100% - 24px);margin-top:15px}.web aside{display:flex;flex-wrap:wrap;gap:3px;padding:8px}.web aside .flex{display:none}
+.web aside button{margin:0;flex:1;justify-content:center;padding:9px 5px;font-size:12px}.web aside button svg{display:none}.web header{padding:12px 15px}.web .work{padding:15px}.panel{padding:14px}.web h1{font-size:21px}.web .fields{gap:11px}.stats{gap:6px}.stats .panel{padding:9px}.stats b{font-size:15px}.web small{font-size:11px}.web .between{flex-wrap:wrap}}
+@media(max-width:500px){.fields{grid-template-columns:1fr}.web .breadcrumbs{gap:13px;font-size:12px}.web .stats .panel{padding:7px 5px}.web .stats b{font-size:13px}.web .stats small{font-size:10px}}
+
+.top{padding-block:12px}
+.studio{padding-top:16px}.phone{min-height:clamp(565px,calc(100dvh - 214px),780px)}
+.rail{height:calc(100dvh - 210px);position:sticky;top:12px}
+.rail h3{color:#a6b6cf}.rail>button{padding:7px 9px}
+.services{display:flex;gap:5px;justify-content:center;align-items:stretch;max-width:800px;margin:13px auto 0;padding:0 12px}
+.services button{display:flex;gap:7px;align-items:center;justify-content:center;color:#b7c8df;flex:1;border-radius:12px;padding:9px 4px;font-weight:600}
+.services button:hover{background:#152339}
+.services [aria-pressed=true]{background:#203953;color:#e1f6ff;box-shadow:inset 0 0 0 1px #355372}
+.svc{font-size:18px;line-height:1.3}
+.phone header h3{direction:rtl}.phone header small{text-align:left}
+.chat{gap:0}.bubble .data{border:1px solid #ffffff16;border-radius:10px;overflow:hidden}
+.bubble .data>div{padding:6px 9px;gap:4px}.bubble .data>div:nth-child(even){background:#172636}
+.data b{text-align:left;overflow-wrap:anywhere;min-width:0}
+.bubble h2{line-height:1.65}.data .copy{padding:0;overflow-wrap:anywhere}
+.copy code{color:inherit}.bubble time{font-size:11px;color:#99b1c5;display:block;text-align:left;direction:ltr}
+.total{font-size:22px;color:#9af0d3;line-height:1.5;font-weight:700}.total code{font:inherit}
+.summary{display:flex;align-items:baseline;justify-content:space-between;gap:6px;flex-wrap:wrap}
+.summary span{font-size:13px;color:#b0c1d5}
+.bubble .summary .copy{color:#9af0d3}.summary small{display:inline}
+.sent{align-self:start;background:#2b5278;padding:6px 12px;border-radius:15px 15px 4px 15px;margin-bottom:10px;max-width:95%;overflow-wrap:anywhere;direction:rtl}.sent small{color:#b4dafa;font-size:11px;padding-right:7px}
+.composer input{background:#16273b;padding:6px 11px}.composer .ltr{direction:ltr;text-align:left}
+.plain .bubble{line-height:1.85}.plain .bubble h2,.plain .bubble .total{font-size:inherit;color:inherit}
+.plain .bubble .data{border:0}.plain .bubble .data>div{border:0;background:transparent;justify-content:start;padding:2px 0}.plain .bubble .data span:after{content:' —'}
+.plain .bubble .info,.plain .bubble details{border:0;background:transparent;padding:0;color:inherit}
+.plain .bubble .summary{justify-content:start}.plain .copy code{font-size:13px}
+.toggle{display:flex;border:1px solid #2c405b;border-radius:11px;background:#152335;margin:14px auto;max-width:230px;padding:3px}
+.toggle button{flex:1;color:var(--sub);margin:0;text-align:center;justify-content:center;display:block;padding:7px}
+.toggle [aria-pressed=true]{color:#fff;background:#304965}
+.notes .foot{font-size:12px}.notes button span{padding-inline-start:8px}.notes .caption{color:#96e9d9}
+.policy{max-width:1360px;margin:0 auto 16px;padding:9px 24px;color:#b0c0d3;text-align:center;font-size:12px}
+.web{margin-top:17px;grid-template-columns:218px minmax(0,1fr);line-height:1.85;overflow-wrap:anywhere}
+.web aside .flex{padding-bottom:18px;border-bottom:1px solid #326a65}.web aside h3{font-size:18px}
+.web aside h4{color:#b6e5dc;font-size:12px;margin:26px 12px 8px}
+.web .btn.danger{background:#ac3a32}.web .pill.neutral{color:#506158;background:#eaf0ed}.web .pill.alert{color:#9c4a1e;background:#fff0e6}.web .pill{display:inline-block}
+.web .stats b{font-size:18px}.web .panel{box-shadow:0 3px 8px #29484506}
+.web .btn:disabled,.web input:disabled{cursor:default;opacity:1;background:#e3e9e8;color:#536964}
+.web label{display:block}.web input,.web select{font-weight:400;font-size:14px}.web .fields label{min-width:0}.web .fields label small{display:block;font-weight:400}
+.web .breadcrumbs{gap:5px 21px}.web .breadcrumbs [aria-current]{color:#084c46}
+.web th{color:#55716c;font-weight:600;background:#f4f9f7}.web th,.web td{padding-inline:10px}
+.web td:last-child{text-align:left}.web .data{max-width:720px}.web .data>div{padding-block:9px}
+.web .check{font-weight:600;display:flex;align-items:center;gap:10px}
+.web .check input{display:inline-block;width:19px;min-height:19px;margin:0;accent-color:#075e56}
+.web .lead{display:flex;gap:8px;align-items:start;justify-content:space-between;flex-wrap:wrap}
+.web .success{color:#075e56;background:#e2f4ed;border-radius:12px;padding:12px 16px;margin:12px 0}
+.web .step{border-right:2px solid #c6e2d8;padding:0 20px 12px 0;position:relative}.step:before{content:"";position:absolute;width:10px;height:10px;top:7px;right:-6px;border-radius:50%;background:#247d69}
+.web .step:last-child{padding-bottom:0}.web .step small{display:block}
+.web .fields p{line-height:1.7}.web summary{color:#075e56}.web .lead h1{font-size:24px}.web .actions button{overflow-wrap:anywhere}
+.web .status{margin-top:13px}.web .status:empty{display:none}.web .muted{color:#60726e}
+@media(max-width:915px){
+.web{display:block}.web aside h4{display:none}.web aside button{flex:1 1 27%}
+.web .work{padding:15px}.web .lead h1{font-size:21px}.web .stats b{font-size:15px}
+}
+@media(max-width:665px){
+.services{margin:10px auto 0;gap:2px}.services button{flex-direction:column;font-size:11px;gap:2px;padding:6px 0}
+.phone{min-height:480px}.policy{padding:6px 14px}.top .brand small{font-size:11px}
+.top .brand svg{width:34px;height:34px}.jump{margin-top:8px}.jump select{font-size:13px}
+.studio{padding:9px 12px}.notes{padding-top:0;margin-bottom:10px}.notes h2{font-size:18px}.notes .foot{margin-top:12px}
+.web table,.web tbody,.web tr,.web td{display:block}.web tr[hidden]{display:none}
+.web thead{display:none}.web tr{padding:10px 0;border-bottom:1px solid #d4e3df}.web tr:last-child{border:0}
+.web td{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:2px 8px;padding:4px 0;border:none}
+.web td:before{content:attr(data-title);color:#60726e}.web .stats{grid-template-columns:1fr}.web .stats .panel{display:flex;align-items:baseline;justify-content:space-between;margin-top:6px;padding:10px 12px}
+.web .stats small{font-size:12px}.web .web-title{font-size:20px}
+.web .fields{grid-template-columns:minmax(0,1fr)}.web .actions button{flex-grow:1}
+}
+@media(max-width:380px){.total{font-size:19px}.web header{font-size:11px}.bubble .data>div{padding:5px 7px}.web .lead h1{font-size:18px}.web .btn{font-size:13px}.services button{font-size:10px}}
+.web aside button{padding:8px 10px;font-size:13px}.web aside h4{margin-top:14px}.web .muted{font-size:13px}
+.web .pass{font-size:34px}.web .pill{white-space:normal}.web .panel h2{margin-bottom:6px}.web .cols{display:grid;grid-template-columns:1fr 1fr;gap:0 16px}
+.web .negative{color:#a33435}.web .hint{border-right:3px solid #2c887e;padding:8px 13px;background:#eff7f5;margin-top:12px}
+.web .stat{font-weight:600;color:#095951}.web aside .stop{border:1px solid #ffc7c0;background:#913c3c;color:white;justify-content:center;margin-top:14px}
+.phone .chat,.phone,.studio>*{min-width:0}.row button{overflow-wrap:anywhere}
+.web .heading{font-size:13px;color:#21675f}.web .actions>button{text-align:center}
+@media(max-width:915px){.web aside button,.web aside .stop{flex:1 1 29%;font-size:12px;padding:6px 3px;margin:0}.web aside .flyout{display:none}.web .tabs-mobile{padding:8px;background:#084c46;display:flex;align-items:center;gap:10px}.web .tabs-mobile select{margin:0;flex:1;color:#084c46;background:#eaf7f5}.web aside{display:block}.web aside .stop{margin-top:8px}.web .cols{grid-template-columns:1fr}}
+@media(min-width:916px){.web .tabs-mobile{display:none}}
+@media(max-width:460px){.services{display:grid;grid-template-columns:1fr 1fr;margin-top:6px;gap:3px 8px}.services button{flex-direction:row;font-size:12px;padding:5px 1px;gap:5px}.services .svc{font-size:15px}.web .data>div{font-size:12px}.top .brand{gap:8px}}
+</style>
+</head>
+<body>
+<div class="head"><header class="top between">
+  <div class="brand flex">
+    <svg width="44" height="44" viewBox="0 0 44 44" aria-hidden="true"><rect width="44" height="44" rx="14" fill="#183654"/><path d="M23 5C26 16 27 18 38 21 27 24 26 26 23 38 20 26 18 24 7 21 18 18 20 16 23 5" fill="#8edaff"/><path d="M10 5L12 10 17 12 12 14 10 19 8 14 3 12 8 10Z" fill="#9fffe0"/></svg>
+    <div><h1>استارینو · خرید مستقیم</h1><small>فرگمنت · پیش‌نمایش تعاملی با داده ساختگی</small></div>
+  </div>
+  <nav class="tabs" aria-label="محیط بررسی" id="tabs"></nav>
+  <div class="demo">آفلاین · فروش واقعی بسته‌ست</div>
+</header></div>
+<nav id="services" class="services" aria-label="خدمت نمونه"></nav>
+<main id="view"></main>
+<footer class="policy">همه مبلغ‌ها، موجودی‌ها و محدودیت‌ها نمونه‌ان. اتصال، خرید و احراز هویت واقعی انجام نمی‌شه. اطلاعات خصوصی وارد نکنین.</footer>
+<div role="status" id="toast"></div>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const icon=(paths,size=20)=>`<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
+const back=icon('<path d="M19 12H4l6-6M4 12l6 6"/>');
+const send=icon('<path fill="currentColor" d="M3 3l19 9-19 9 2-8 11-1-11-1z"/>',23);
+const kb=icon('<rect x="2" y="4" width="20" height="16" rx="3"/><path d="M6 9h.1M10 9h.1M14 9h.1M18 9h.1M6 12h.1M10 12h.1M14 12h.1M18 12h.1M8 16h8"/>');
+const smile=icon('<circle cx="12" cy="12" r="9.5"/><path d="M8 14q4 5 8 0M8 9h.1M16 9h.1"/>');
+const logo='<svg width="42" height="42" viewBox="0 0 44 44" aria-hidden="true"><circle cx="22" cy="22" r="22" fill="#198fd1"/><path d="M22 5C25 17 27 19 39 22 27 25 25 27 22 39 19 27 17 25 5 22 17 19 19 17 22 5" fill="white"/></svg>';
+const mark='<svg width="44" height="44" viewBox="0 0 96 96" aria-hidden="true"><path fill="#9ce2ca" d="M14 33 45 45 30 58Z"/><path fill="#ffb474" d="m57 34 12-6 13 9-13-1-8 9z"/><path fill="#fffdf6" d="M18 14 57 34 62 45 46 62 20 69 40 51Z"/><path fill="#abefdd" d="M40 51 62 45 48 63 30 81 34 66Z"/><path fill="#fffdf6" d="m40 51 8 12-28 6z"/></svg>';
+const fa=n=>n.toLocaleString('fa-IR');
+const money=n=>fa(n)+' تومان';
+const text=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
+const data=rows=>'<div class="data">'+rows.map(([k,v])=>`<div><span>${k}</span><b>${v}</b></div>`).join('')+'</div>';
+const copy=(v,label=v)=>`<button class="copy" data-copy="${text(v)}" title="کپی" aria-label="کپی ${text(label)}"><code>${text(label)}</code>${icon('<rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V3H3v12h2"/>',15)}</button>`;
+const info=(s,t='')=>`<div class="info ${t}">${s}</div>`;
+const more=(title,body)=>`<details><summary>${title}</summary>${body}</details>`;
+const go=(id,label,c='')=>`<button data-go="${id}" class="${c}">${label}</button>`;
+const row=(...b)=>'<div class="row">'+b.join('')+'</div>';
+
+const packages=[500,1000,1500,2500,5000,10000,25000,35000,50000,100000,150000,500000,1000000];
+const services={
+ stars:{title:'استارز',emoji:'⭐',choices:[100,250,500]},
+ premium:{title:'پرمیوم',emoji:'💎',months:true,choices:[3,6,12]},
+ giveaway_stars:{title:'قرعه‌کشی استارز',emoji:'🏆',group:true,choices:packages},
+ giveaway_premium:{title:'قرعه‌کشی پرمیوم',emoji:'🎁',group:true,months:true,choices:[3,6,12]}
+};
+const menu=[
+ ['مشتری تلگرام',{
+  'خرید مستقیم':['home','shop','choose','target','verify'],
+  'بسته کانال':['giveaways','channel','rights','package','winners','combo'],
+  'قیمت و پیگیری':['quote','edit','short','credit','saved','pending','paid','receipt','orders'],
+  'خطا و برگشت':['invalid','access','limit','unavailable','changed','expired','lost','failed','pause']
+ }],
+ ['مدیریت تلگرام',{
+  'پیگیری سفارش':['management','alert','check','received','risk','safe','alertLimit'],
+  'ویرایشگر مرکزی':['editor','style','styled']
+ }],
+ ['پنل وب',{
+  'مدیریت فروش':['dashboard','connection','wallet','prices','limits','tolerance','circuit'],
+  'سفارش‌ها':['approval','investigate','profits','history'],
+  'ایمنی پرداخت':['stopped','resume','review','passkey','fallback','authError','done']
+ }]
+];
+const roots=['shop','management','dashboard'];
+const titles={},notes={},related={},pages={};
+function page(id,title,note,links,make){titles[id]=title;notes[id]=note;related[id]=links;pages[id]=make}
+const all=m=>Object.values(menu[m][1]).flat();
+const mode=id=>menu.findIndex((_,m)=>all(m).includes(id));
+let key,s,current,choice,winners,dest,owner,latest,changed,plain=false,timer,color,reason,revision,stopped,change,form,action,from;
+const msg=(head,body,keys='',entry='',sent='',time='۱۴:۲۰')=>({head,body,keys,entry,sent,time});
+const sample=()=>s.group?'@demo_channel':'@demo_friend';
+const number=()=> 'ST-'+(52001+Object.keys(services).indexOf(key));
+const track=()=>['کد پیگیری',copy(number())];
+const product=(v=choice)=>s.months?'پرمیوم '+fa(v)+' ماهه':fa(v)+' استارز';
+const prize=()=>s.months?'اشتراک هر برنده':s.group?'کل بسته':'تعداد';
+const maxWinners=()=>s.months?24000:Math.min(Math.floor(choice/100),10000);
+const cap=()=>s.months?'از ۱ تا ۲۴٬۰۰۰ نفر':'برای این بسته از ۱ تا '+fa(maxWinners())+' نفر';
+const items=()=>[[prize(),product()],...(s.group?[['برندگان',fa(winners)+' نفر']]:[])];
+const target=()=>[[s.group?'کانال':'گیرنده',owner],['شناسه',copy(dest)]];
+const order=()=>[...items(),...target()];
+const base=(v=choice)=>s.months?({3:1200000,6:1600000,12:2900000}[v])*winners:v*1500;
+const cost=()=>base()+(changed?10000:0);
+const total=()=>Math.ceil(cost()*105/100);
+const balance=()=>Math.max(5000000,total()+550000);
+const pay=()=>'<div class="summary"><span>مبلغ نهایی</span><div class="total">'+copy(total(),fa(total()))+' <small>تومان</small></div></div>';
+const cancel=()=>go('cancel','انصراف','red');
+const nav=id=>row(go(id,'بازگشت'),cancel());
+const later=()=>row(go('orders','سفارش‌های من','blue'))+row(go('home','منوی اصلی'));
+const refresh=()=>row(go('refresh','دیدن پیش‌فاکتور تازه','blue'))+row(cancel());
+const delivery=()=>s.group?'بسته برای کانال خریداری شد. مدیر کانال باید قرعه‌کشی رو در تلگرام شروع کنه.':s.months?'اشتراک پرمیوم به حساب گیرنده رسید.':'استارز به حساب گیرنده رسید.';
+const preparation='با این خرید فقط بسته رو می‌گیرین. شروع قرعه‌کشی با مدیر کانال در تلگرامه.';
+const access='از کانال نمونه استفاده کنین. کد ورود یا دسترسی حسابتون رو ازتون نمی‌خوایم.';
+const safe='هر بار فقط نتیجه همون سفارش بررسی می‌شه. پرداخت تازه‌ای انجام نمی‌دیم.';
+const brief='روی دکمه‌های گوشی بزنین یا مرحله رو از فهرست انتخاب کنین. همه اطلاعات نمونه‌ان.';
+const selectPack=()=>s.group?'package':'choose';
+const waiting=()=>row(go('inquiry','بررسی مجدد وضعیت','blue'))+later();
+
+page('home','منوی اصلی',brief,['shop','orders','management'],()=>msg('سلام نیکا، به استارینو خوش اومدین',
+ data([['اعتبار قابل استفاده',money(balance())],['وضعیت حساب','تایید شماره']])+'از منوی پایین شروع کنین.',
+ row(go('shop','🛍️ خدمات فروشگاه','blue'))+row(go('prior','👤 حساب کاربری','blue'),go('credit','💳 افزایش موجودی','blue'))+
+ row(go('orders','📦 سفارش‌های من'),go('prior','🎧 پشتیبانی'))+row(go('prior','👥 دعوت دوستان'),go('prior','📖 راهنما')),'','/start'));
+page('shop','خدمات فروشگاه','در این نما خدمات پیشنهادی بازن. خرید تون مسیر قبلی رو داره.',['giveaways','quote','pause'],()=>msg('🛍️ خدمات فروشگاه',
+ 'چی می‌خواین بخرین؟'+info('برای خودتون یا یه نفر دیگه می‌تونین استارز و پرمیوم بگیرین. برای کانال هم می‌تونین بسته قرعه‌کشی بخرین.'),
+ row(go('buy-stars','⭐ استارز تلگرام','blue'),go('buy-premium','💎 پرمیوم تلگرام','blue'))+row(go('giveaways','🏆 خرید بسته قرعه‌کشی کانال','blue'))+row(go('prior','خرید TON','blue'))+row(go('home','بازگشت'))));
+page('choose','تعداد یا مدت','مبلغ‌ها نمونه‌ان. قیمت قطعی بعد از بررسی گیرنده نشون داده می‌شه.',['target','invalid','unavailable'],()=>msg(s.emoji+' خرید '+s.title,
+ (s.months?'اشتراک چند ماهه می‌خواین؟':'چند تا استارز می‌خواین؟ یه گزینه رو بزنین یا تعداد رو پایین بنویسین.')+
+ info(s.months?'قیمت هر دوره رو جدا حساب می‌کنیم.':'محدوده خرید نمونه از ۵۰ تا ۱۰٬۰۰۰٬۰۰۰ استارزه.'),
+ s.choices.map(n=>row(go('pick-'+n,product(n)+' · '+money(Math.ceil(base(n)*105/100)),'blue'))).join('')+row(go('shop','بازگشت')),s.months?'':'۱۵۰'));
+page('target','حساب گیرنده','به نام مشابه اکتفا نمی‌کنیم. قبل از تایید، مشخصات گیرنده رو نشون می‌دیم.',['verify','invalid','choose'],()=>msg('👤 برای کی بفرستیم؟',
+ data(items())+'برای دوستتون، نام کاربری رو با @ بفرستین. برای خودتون دکمه پایین رو بزنین.',
+ row(go('self','برای خودم','blue'))+nav('choose'),sample()));
+page('verify','تایید گیرنده','مقصد، مقدار، مدت و در بسته‌ها تعداد برندگان به همون پیش‌فاکتور وصل می‌مونن.',['quote','invalid','access'],()=>msg('📍 '+(s.group?'بررسی بسته کانال':'گیرنده درسته؟'),
+ data(order())+(s.group?info(preparation,'gold'):info('بعد از تایید خرید دیگه نمی‌شه گیرنده رو عوض کرد.','gold')),
+ row(go('quote','بله، قیمت نهایی رو ببینم','blue'))+nav(s.group?'winners':'target'),'',s.group?'':dest));
+page('giveaways','نوع جایزه','اینجا فقط خرید بسته رو می‌بینین. زمان و شرایط شرکت رو مدیر کانال توی تلگرام تعیین می‌کنه.',['channel','receipt','access'],()=>msg('🏆 بسته قرعه‌کشی کانال',
+ 'چه جایزه‌ای برای اعضای کانال در نظر دارین؟'+info(preparation,'gold'),
+ row(go('buy-giveaway_stars','⭐ بسته استارز','blue'))+row(go('buy-giveaway_premium','💎 بسته پرمیوم','blue'))+row(go('shop','بازگشت'))));
+page('channel','انتخاب کانال',access,['rights','access','invalid'],()=>msg('📣 انتخاب کانال',
+ 'نام کاربری کانال رو با @ بفرستین تا دسترسی مدیریتتون رو بررسی کنیم.'+info('در این نمونه می‌تونین از '+copy(sample())+' استفاده کنین.'),
+ nav('giveaways'),sample()));
+page('rights','تایید کانال','اگر مدیریت کانال یا هویت مقصد قابل بررسی نباشه، خرید رو ادامه نمی‌دیم.',['package','access','channel'],()=>msg('📣 کانال درسته؟',
+ data([...target(),['دسترسی شما','مدیر کانال']])+info('دسترسی مدیریت این کانال تایید شد.','green'),
+ row(go('package','بله، انتخاب '+(s.months?'مدت اشتراک':'بسته'),'blue'))+nav('channel'),'',dest));
+page('package','بسته یا مدت','فهرست محلی کتابخانه فقط سقف انتخاب رو تعیین می‌کنه. هر گزینه باید برای همین کانال و ترکیب قابل خرید باشه.',['winners','combo','unavailable'],()=>msg(s.emoji+' '+s.title,
+ (s.months?'هر برنده چند ماه پرمیوم بگیره؟':'مجموع استارز بسته رو انتخاب کنین. این عدد سهم هر برنده نیست.')+
+ data(target())+(s.months?'':more('همه اندازه‌های بسته در نسخه نمونه',packages.map(fa).join('، ')+' استارز'))+
+ info('فقط گزینه‌های قابل خرید همون لحظه نشون داده می‌شن.'),
+ (s.months?s.choices:packages.slice(0,4)).map(n=>row(go('pick-'+n,product(n),'blue'))).join('')+nav('rights'),s.months?'':'۱٬۵۰۰'));
+page('winners','تعداد برندگان','با تغییر تعداد یا دوره، ترکیب و قیمت دوباره بررسی می‌شن. مقدار نمونه رو می‌تونین تغییر بدین.',['combo','limit','verify'],()=>msg('👥 چند نفر برنده بشن؟',
+ data([[prize(),product()],['کانال',owner]])+info(cap()+' می‌تونن برنده بشن. هر ترکیب باید جدا تایید بشه.')+
+ (s.months?'':'سهم هر برنده فقط بعد از تایید نحوه تقسیم مشخص می‌شه.'),
+ row(...[1,3,5].map(n=>go('count-'+n,fa(n)+' نفر','blue')))+nav('package'),fa(winners)));
+page('combo','ترکیب تایید نشده','مجاز بودن عدد در کتابخانه به معنی موجود بودن این ترکیب نیست.',['winners','package','unavailable'],()=>msg('این ترکیب در دسترس نیست',
+ data(items())+'برای این تعداد برنده، خرید بسته تایید نشد. مبلغی رزرو نشده.',
+ row(go('winners','تغییر تعداد برندگان','blue'))+row(go('package','انتخاب بسته دیگه'))+row(cancel())));
+page('quote','پیش‌فاکتور','هر تغییر در مبلغ، مقصد یا مشخصات بسته به تایید دوباره مشتری نیاز داره.',['short','changed','expired','lost'],()=>msg('🧾 پیش‌فاکتور '+s.title,
+ data([...order(),['کارمزد','با استارینو'],['مانده بعد از خرید',money(balance()-total())],['مهلت تایید',changed?'تا ۱۴:۲۶ به وقت تهران':'تا ۱۴:۲۳ به وقت تهران']])+
+ pay()+(s.group?info(preparation,'gold'):'')+more('بعد از تایید چی می‌شه؟','مبلغ در کیف پول تومانی شما رزرو می‌شه. بعد از تایید تحویل، فقط یک بار از اعتبارتون کم می‌شه.'),
+ row(go('confirm','تایید خرید آزمایشی','yes'))+row(go('edit','ویرایش'),cancel())));
+page('edit','ویرایش خرید','پیش‌فاکتور قبلی بعد از تغییر معتبر نیست.',['quote','changed','shop'],()=>msg('✏️ چی رو عوض می‌کنین؟',data(order()),
+ row(go(selectPack(),s.group?'بسته یا مدت':'تعداد یا مدت','blue'))+row(go(s.group?'channel':'target',s.group?'کانال':'گیرنده','blue'))+
+ (s.group?row(go('winners','تعداد برندگان','blue')):'')+nav('quote')));
+page('short','کمبود اعتبار','شارژ فقط به صورت نمایشیه. برگشت از شارژ هیچ خریدی رو خودکار نهایی نمی‌کنه.',['credit','edit','quote'],()=>msg('اعتبارتون کافی نیست',
+ data([['مبلغ خرید',money(total())],['اعتبار قابل استفاده',money(total()-50000)],['مبلغ کمبود',money(50000)]]),
+ row(go('credit','شارژ کیف پول','blue'))+nav('edit')));
+page('credit','برگشت از شارژ','شارژ ساختگیه. هیچ شبکه یا درگاهی در کار نیست.',['quote','short','changed'],()=>msg('💳 افزایش موجودی',info('اعتبار نمونه به کیف پولتون اضافه شد. برای خرید قیمت تازه رو ببینین.','green')+data([['اعتبار قابل استفاده',money(balance())]]),refresh()));
+page('saved','ثبت و رزرو',safe,['pending','paid','lost','failed'],()=>msg('📦 سفارش ثبت شد',data([track(),...items(),['مبلغ رزرو شده',money(total())]])+info('تا تحویل قطعی نیازی به خرید دوباره نیست.'),row(go('status','پیگیری سفارش','blue'))+later()));
+page('pending','منتظر تایید پرداخت','این نمونه بالاتر از سقف خودکاره. تایید مالک هم باید داخل سقف‌های قطعی باشه.',['approval','lost','failed'],()=>msg('🕘 سفارش در صف تاییده',data([track(),...order(),['رزرو',money(total())]])+'مبلغ سفارش نیاز به تایید فروشگاه داره. نتیجه رو از همین‌جا پیگیری کنین.',waiting()));
+page('paid','منتظر تحویل','ثبت انتقال به تنهایی تحویل بسته یا محصول رو ثابت نمی‌کنه.',['receipt','lost','alert'],()=>msg('⏳ در حال بررسی '+(s.group?'خرید بسته':'تحویل'),data([track(),...order(),['رزرو',money(total())]])+info('پرداخت فروشگاه ثبت شده. هنوز تایید نهایی خرید نرسیده. دوباره سفارش ندین.','gold'),waiting()));
+page('receipt','رسید تحویل',safe,['orders','paid','profits'],()=>msg('✅ '+(s.group?'رسید خرید بسته':'رسید خرید'),
+ info(delivery(),'green')+data([track(),...order(),['مبلغ پرداختی',copy(total(),fa(total()))+' تومان'],['اعتبار باقی‌مونده',money(balance()-total())],['مرجع تحویل',copy(number().replace('ST','DEMO'))]])+
+ (s.group?more('مرحله بعدی چیه؟','بسته رو توی تنظیمات کانال در تلگرام پیدا کنین و زمان و شرایط قرعه‌کشی رو خودتون تعیین کنین.'):''),
+ later(),'','','۱۴:۲۳'));
+page('orders','سفارش‌های من',safe,['receipt','lost','failed'],()=>msg('📦 سفارش‌های من',data([track(),...items(),['مبلغ',money(total())],['وضعیت',titles[latest]]])+'برای دیدن جزئیات، سفارش رو بزنین یا کد پیگیری رو بفرستین.',row(go('status','مشاهده سفارش · '+number(),'blue'))+row(go('home','بازگشت')),number()));
+page('invalid','مقصد نامعتبر','فقط شناسه‌های نمونه این صفحه قابل بررسی هستن.',['verify','access','shop'],()=>msg('مقصد پیدا نشد', 'نام کاربری '+(s.group?'کانال':'گیرنده')+' رو با @ بفرستین. چیزی رزرو نشده.',nav(s.group?'channel':'target'),sample()));
+page('access','دسترسی ناکافی',access,['channel','rights','shop'],()=>msg('امکان تایید مدیریت نیست',data(target())+'دسترسی مدیریت شما برای این کانال مشخص نشد. برای خرید بسته، اول باید دسترسی مدیریت تایید بشه.',row(go('channel','انتخاب کانال دیگه','blue'))+row(cancel())));
+page('limit','تعداد نامعتبر','سقف نهایی از محدودیت خرید، موجودی و گزینه‌های قابل تایید به دست میاد.',['choose','winners','combo'],()=>msg('تعداد رو بررسی کنین',s.group?cap()+' برای این انتخاب مجازه.':s.months?'فقط دوره‌های ۳، ۶ و ۱۲ ماهه قابل انتخابن.':'تعداد باید از ۵۰ تا ۱۰٬۰۰۰٬۰۰۰ باشه.',nav(s.group?'winners':'choose')));
+page('unavailable','نبود موجودی یا قیمت','توقف فقط همین انتخاب رو درگیر می‌کنه.',['shop','changed','pause'],()=>msg('این گزینه فعلا موجود نیست','برای این مقدار، قیمت معتبر یا موجودی کافی نداریم. گزینه دیگه‌ای رو امتحان کنین. مبلغی رزرو نشده.',row(go(selectPack(),'انتخاب گزینه دیگه','blue'))+row(cancel())));
+page('changed','تغییر قیمت','قیمت جدید فقط با تایید تازه معتبره.',['quote','unavailable','expired'],()=>msg('قیمت تغییر کرد',data([['مبلغ قبلی',money(total())],['قیمت تازه',money(total()+10500)]])+info('هنوز خریدی انجام نشده. قیمت تازه رو ببینین و اگه خواستین تایید کنین.','gold'),refresh()));
+page('expired','پایان مهلت','مبلغ قبلی بدون تایید جدید عوض نمی‌شه.',['quote','changed','short'],()=>msg('مهلت تایید تموم شد','مبلغی از کیف پولتون کم نشده. برای ادامه، قیمت تازه بگیرین.',refresh()));
+page('lost','پاسخ نامشخص',safe,['alert','paid','receipt','failed'],()=>msg('⏳ نتیجه هنوز مشخص نیست',data([track(),...items(),['رزرو',money(total())]])+info('پاسخ به دستمون نرسید. مبلغ تا مشخص شدن نتیجه رزرو می‌مونه. دوباره خرید نکنین.','gold'),waiting()));
+page('failed','رد قطعی','فقط بعد از تایید قطعی عدم پرداخت و تحویل، رزرو آزاد می‌شه.',['orders','shop','lost'],()=>msg('سفارش انجام نشد',data([track(),['مبلغ آزاد شده',money(total())]])+info('پرداخت انجام نشد و مبلغ کامل دوباره در دسترس شماست.','green'),later()));
+page('pause','توقف فروش','خرید تازه بسته‌ست و پیگیری قبلی فعاله.',['orders','lost','stopped'],()=>msg('خرید فعلا در دسترس نیست','اگه سفارش باز دارین، از «سفارش‌های من» نتیجه رو پیگیری کنین.',later()));
+
+const alertButtons=()=>row(go('investigate','مشاهده جزئیات سفارش','blue'))+row(go('checkStatus','بررسی مجدد وضعیت','blue'));
+const alertBody=(status,why,last,next)=>data([track(),['خدمت',s.title],['مبلغ',money(total())],['وضعیت',status],['علت بررسی',why],['آخرین پیگیری',last]])+info(next,'gold');
+page('management','مدیریت فروش','دسترسی هر اقدام جداست. در این نمونه نقش مالک رو می‌بینین.',['alert','risk','editor'],()=>msg('⚙️ مدیریت فروش',
+ data([['خرید از فرگمنت','آزمایشی'],['نیازمند بررسی','۱ سفارش'],['منتظر تایید من','۱ سفارش']]),
+ row(go('alert','بررسی نتیجه پرداخت','blue'))+row(go('dashboard','مدیریت فروش در وب','blue'))+row(go('editor','ظاهر و پیام‌ها'))+row(go('safe','توقف فوری پرداخت‌ها','red'))));
+page('alert','هشدار سفارش','مالک و مدیر مجاز فقط جزئیات لازم برای پیگیری رو می‌بینن.',['check','received','risk'],()=>msg('⚠️ سفارش نیاز به بررسی داره',
+ alertBody('نتیجه نامعلوم','پاسخ فرگمنت قطع شد','۱۴:۲۱ · هنوز پاسخی نرسیده','وضعیت همین سفارش رو بررسی کنین. فعلا پرداخت و برگشت اعتبار انجام ندین.'),alertButtons()));
+page('check','نتیجه استعلام',safe,['received','investigate','alert'],()=>msg('🔎 بررسی نتیجه پرداخت',
+ alertBody('منتظر تایید تحویل','انتقال ثبت شده، رسید خرید نداریم','۱۴:۲۲ · در حال بررسی خرید','رسید خرید رو با مقصد و مشخصات سفارش تطبیق بدین. اعتبار رزرو می‌مونه.'),alertButtons()));
+page('received','تایید نهایی',safe,['receipt','profits','management'],()=>msg('✅ نتیجه بررسی',data([track(),...order(),['مبلغ',money(total())]])+info(delivery(),'green'),row(go('profits','مشاهده جزئیات سفارش','blue'))+row(go('management','بازگشت'))));
+page('risk','توقف امنیتی','ارسال‌های جدید تا رفع علت و احراز دوباره مالک بسته می‌مونن.',['stopped','investigate','resume'],()=>msg('🛑 پرداخت‌ها متوقف شدن',
+ alertBody('توقف امنیتی','مقصد فاکتور با سفارش یکی نیست','۱۴:۲۱ · امضا انجام نشد','جزئیات سفارش و وضعیت کیف خرید رو بررسی کنین. قبل از رفع مشکل پرداخت‌ها رو باز نکنین.'),alertButtons()));
+page('safe','توقف فوری','فقط فرد مجاز می‌تونه بدون انتظار برای تایید دوباره، پرداخت جدید رو ببنده.',['stopped','resume','check'],()=>msg('🛑 پرداخت تازه بسته شد','پیگیری سفارش‌های قبلی ادامه داره. برای ازسرگیری، مالک باید علت توقف رو بررسی و دوباره هویتش رو تایید کنه.',row(go('stopped','مشاهده علت توقف','blue'))+row(go('management','بازگشت'))));
+page('alertLimit','تغییر حساس','اعلان مالک هیچ رمز یا کدی نمایش نمی‌ده.',['history','limits','safe'],()=>msg('🔔 محدودیت پرداخت عوض شد',data([['تغییر','سقف هر سفارش'],['مقدار قبلی','۲۰ TON'],['مقدار تازه','۲۵ TON'],['تغییر دهنده','مالک'],['زمان','۱۴:۲۱ به وقت تهران']])+info('اگه این تغییر کار شما نیست، فوری پرداخت‌ها رو ببندین.','gold'),row(go('history','سابقه تغییرات','blue'))+row(go('safe','توقف فوری پرداخت‌ها','red'))));
+page('editor','ظاهر و پیام‌ها','مثل بقیه خدمات از ویرایشگر مرکزی استفاده می‌کنیم. تغییر ظاهر، مجوز ایجاد نمی‌کنه.',['style','alert','quote'],()=>msg('🎨 ظاهر و پیام‌ها',data([['گروه',s.title],['نوع','هشدار بررسی سفارش']]),row(go('style','ویرایش دکمه پیگیری','blue'))+row(go('alert','پیش‌نمایش پیام'))+row(go('management','بازگشت'))));
+page('style','ویرایش دکمه','متن نمونه، آیکون و رنگ قابل تغییرن.',['styled','editor','check'],()=>msg('🎨 دکمه پیگیری','یه رنگ انتخاب کنین یا عنوان نمونه رو بفرستین.',row(go('style-blue','آبی','blue'),go('style-default','ساده'))+row(go('style-yes','سبز','yes'),go('style-red','قرمز','red'))+row(go('editor','بازگشت')),'🔎 بررسی مجدد وضعیت'));
+page('styled','پیش‌نمایش ویرایش','فقط نمایش دکمه رو می‌بینین. چیزی ذخیره نمی‌شه.',['style','editor','alert'],()=>msg('دکمه جدید','اگه ظاهرش خوبه، به ویرایشگر برگردین.',row(go('check','🔎 بررسی مجدد وضعیت',color))+row(go('editor','بازگشت به ویرایشگر'))));
+
+const panel=body=>'<div class="panel">'+body+'</div>';
+const pill=(label,c='')=>'<span class="pill '+c+'">'+label+'</span>';
+const warn=body=>'<div class="warn">'+body+'</div>';
+const ok=body=>'<div class="success">'+body+'</div>';
+const actions=(...buttons)=>'<div class="actions">'+buttons.join('')+'</div>';
+const btn=(id,label,c='')=>go(id,label,'btn '+c);
+const grid=rows=>'<div class="stats">'+rows.map(([a,b])=>panel('<small>'+a+'</small><b>'+b+'</b>')).join('')+'</div>';
+const ton=n=>'<bdi>'+n.toLocaleString('fa-IR',{maximumFractionDigits:9})+' TON</bdi>';
+const amount=()=>cost()/100000;
+const editFields={
+ prices:[
+ ['وضعیت فروش',0,'روی سفارش‌های قبلی اثر نداره.',['خاموش','روشن']],
+ ['روش تعیین سود',0,'روی مبلغ پایه این خدمت اعمال می‌شه.',['درصدی','مبلغ ثابت']],
+ ['سود درصدی',5,'درصد افزایش روی مبلغ پایه. فقط برای روش درصدی.'],
+ ['سود ثابت',12000,'تومان برای کل سفارش. فقط برای روش مبلغ ثابت.'],
+ ['کف سود',5000,'تومان بعد از کسر هزینه‌ها. مقدار زیان‌ده متوقف می‌شه.'],
+ ['سقف هزینه تامین',20,'حداکثر هزینه خرید این خدمت به TON.'],
+ ['مهلت پیش‌فاکتور',180,'به ثانیه. بعدش تایید تازه می‌خوایم.'],
+ ['به‌روزرسانی نرخ تتر',5,'فاصله دریافت نرخ نمایشی سواپ‌ولت به دقیقه.']
+ ],
+ limits:[
+ ['سقف هر سفارش',20,'بالاتر از این مقدار حتی با تایید مالک پرداخت نمی‌شه.'],
+ ['سقف پرداخت خودکار',5,'مبالغ بیشتر برای تایید شما می‌مونن.'],
+ ['سقف یک دقیقه',50,'جمع همه خدمات در ۶۰ ثانیه گذشته.'],
+ ['سقف یک ساعت',250,'جلوی عبور از حد با چند پرداخت کوچک رو می‌گیره.'],
+ ['سقف یک روز',900,'جمع متحرک ۲۴ ساعت گذشته.']
+ ],
+ tolerance:[['حداکثر اختلاف قیمت',1.5,'درصد اختلاف با هزینه تاییدشده. مبلغ مشتری بدون تایید تازه بالا نمی‌ره.']],
+ circuit:[['خطاهای مالی پیاپی',3,'با رسیدن به این تعداد پرداخت تازه بسته می‌شه.'],['بازه بررسی',10,'خطاها در این تعداد دقیقه بررسی می‌شن.'],['آستانه هشدار',2,'وقتی تعداد خطاها به این حد رسید، به مالک خبر می‌دیم.']]
+};
+const presets=()=>Object.fromEntries(Object.entries(editFields).map(([id,list])=>[id,list.map(f=>f[1])]));
+const serviceFields=()=>s.months?[['دوره‌های مجاز',0,'مدت اشتراک هر نفر به ماه.',['۳، ۶ و ۱۲','فقط ۳','فقط ۶','فقط ۱۲']]]:[['حداقل خرید',s.group?500:50,'کمترین تعداد استارز کل سفارش.'],['حداکثر خرید',s.group?1000000:10000000,'بیشترین تعداد استارز کل سفارش.']];
+const showValue=(field,v)=>field[3]?field[3][v]:fa(v);
+function settings(id){
+ const fields=editFields[id];
+ return panel('<h2>'+titles[id]+'</h2><div class="fields">'+fields.map(([label,v,help,choices],i)=>{
+  const value=form[id][i],title=id==='limits'?label+' (TON)':label;
+  return '<label>'+title+(choices?'<select id="v'+i+'">'+choices.map((k,j)=>'<option value="'+j+'" '+(j===value?'selected':'')+'>'+k+'</option>').join('')+'</select>':'<input dir="ltr" id="v'+i+'" value="'+fa(value)+'" inputmode="decimal" maxlength="16">')+'<small>'+help+'</small></label>';
+ }).join('')+'</div><label>دلیل تغییر<select id="reason"><option>تنظیم ظرفیت آزمایشی</option><option>کاهش ریسک پرداخت</option><option>تغییر هزینه تامین</option></select></label>'+actions(btn('compare','مرور تغییرها'),btn('revert','برگردوندن فرم','alt'))+'<div id="feedback" role="alert"></div>');
+}
+const groupInfo='از منوی بالای صفحه خدمت نمونه رو عوض کنین.';
+const passInfo='این نمایش ساختگیه. هیچ رمز، کد یا اطلاعات بیومتریک ازتون نمی‌گیریم.';
+const statusInfo='فقط نتیجه همون سفارش بررسی می‌شه. پرداخت جدیدی در کار نیست.';
+const confirmKeys=()=>actions(btn('passkey','تایید با کلید عبور'),btn('fallback','کلید عبور در دسترس نیست','alt'),btn('discard','انصراف','alt'));
+const showChange=()=>panel('<h2>'+action+'</h2>'+data(change.map(([a,b,c])=>[a,b+' ← '+c]))+data([['دلیل',reason],['نسخه فعلی',fa(revision)],['مهلت تایید','تا ۱۴:۲۴ به وقت تهران']]));
+const stopWarning='برای سفارش تازه امضا یا ارسال نداریم. پیگیری سفارش‌های قبلی ادامه داره.';
+const stopButton=()=>btn('stopped','توقف فوری پرداخت‌ها','danger');
+const openReview=()=>actions(btn('investigate','سفارش‌های نیازمند بررسی','alt'));
+const report=()=>data([track(),['خدمت',s.title],...order(),['مبلغ خرید مشتری',money(total())],['اصل فاکتور',ton(amount())],['تخمین کارمزد شبکه',ton(0.009)]]);
+page('dashboard','خرید از فرگمنت','خلاصه خرید مستقیم با تون و پیگیری سفارش‌های باز.',[],()=>grid([['اتصال','آزمایشی'],['کیف خرید · قابل خرج',ton(26)],['نیازمند بررسی','۱ سفارش']])+
+ (stopped?warn(stopWarning):'')+'<div class="cols">'+panel('<h2>پرداخت‌ها</h2>'+data([['خرید از فرگمنت',stopped?'متوقف':'شبیه‌سازی'],['منتظر تایید شما','۱ سفارش'],['بررسی بعدی','۱۴:۲۵ به وقت تهران']])+actions(btn('approval','مشاهده درخواست'),btn('investigate','بررسی نتیجه پرداخت','alt')))+panel('<h2>فروش '+s.title+'</h2>'+data([['مسیر','فرگمنت با TON'],['خرید واقعی','خاموش'],['کارمزد داخلی','صفر']])+actions(btn('prices','خدمات و قیمت فروش'),btn('limits','محدودیت پرداخت','alt')))+'</div>'+
+ panel('<h2>خلاصه سفارش نمونه</h2>'+data([track(),...items(),['مبلغ فروش',money(total())]])+actions(btn('profits','گزارش هزینه و سود','alt'),btn('alert','هشدار در تلگرام','alt'))));
+page('connection','وضعیت اتصال','در این نما بررسی اتصال هم ساختگیه.',[],()=>panel('<h2>مسیر مستقیم فرگمنت</h2>'+data([['آخرین بررسی','۱۴:۲۱ به وقت تهران'],['آخرین پاسخ معتبر','۱۴:۱۸ به وقت تهران'],['وضعیت','نیاز به بررسی'],['اثر مشکل','توقف خرید تازه']])+warn('صفحه عمومی باز شد، ولی نشست خرید تایید نشد. اتصال مجاز رو بررسی کنین. درخواست خرید رو دوباره نفرستین.')+actions(btn('probe','بررسی وضعیت'),btn('investigate','پیگیری سفارش‌ها','alt'))+'<div id="probe"></div>'));
+page('wallet','موجودی کیف خرید','موجودی‌ها نمونه‌ان. کیف خرید و فروش جدا در نظر گرفته شدن.',[],()=>grid([['موجودی کیف خرید',ton(40)],['تعهد باز',ton(14)],['قابل خرج',ton(26)]])+panel('<h2>تقسیم موجودی</h2>'+data([['کیف خرید فرگمنت','محدود به خریدهای تاییدشده'],['کیف فروش TON','موجودی مستقل'],['کیف دریافت','فقط خواندنی'],['سرمایه اصلی','خارج از دسترسی ربات']])+warn('شارژ خودکار از کیف اصلی نداریم. کلید و عبارت بازیابی توی پنل وارد نمی‌شن.'))+openReview());
+page('prices','خدمات و قیمت فروش',groupInfo,[],()=>panel('<h2>'+s.emoji+' '+s.title+'</h2>'+ (s.group?warn('فقط بسته‌هایی که ترکیب و دسترسی کانالشون تایید بشه، قابل نمایش هستن.'):ok('اگه هزینه‌ها کم بشن، فقط گزینه سودآور دوباره نمایش داده می‌شه. توقف دستی یا امنیتی همیشه اولویته.')))+settings('prices'));
+page('limits','محدودیت برداشت و پرداخت','مبلغ قطعی و رزرو پرداخت‌های باز روی یک بودجه مشترک حساب می‌شن.',[],()=>panel('<h2>مصرف حدود · TON</h2>'+data(['یک دقیقه','یک ساعت','یک روز'].map((v,i)=>[v,'پرداخت '+fa([2,23,80][i])+' · رزرو ۱۴ · باقی‌مونده '+fa(Math.max(0,form.limits[2+i]-[2,23,80][i]-14))]))+'<small>کم کردن سقف، تعهد خریدهای باز رو حذف نمی‌کنه.</small>')+settings('limits'));
+page('tolerance','کنترل تغییر قیمت','هزینه جدید دوباره با کف سود و سقف هزینه سنجیده می‌شه.',[],()=>settings('tolerance')+panel('<h2>اثر تغییر نرخ</h2>'+data([['هزینه اولیه',money(cost())],['هزینه تازه',money(cost()+10000)],['اختلاف',fa(1000000/cost())+'٪']])+warn('در صورت عبور از حد، فقط فروش همین مقدار یا بسته متوقف می‌شه. پیش‌فاکتور مشتری خودکار عوض نمی‌شه.')));
+page('circuit','توقف خودکار','مغایرت امنیتی پرداخت رو همون لحظه متوقف می‌کنه.',[],()=>settings('circuit')+panel('<h2>خطر امنیتی</h2>'+warn('برای مقصد یا پیام ناشناس منتظر رسیدن به تعداد خطاها نمی‌مونیم.')+actions(btn('risk','دیدن هشدار مالک','alt'))));
+page('approval','سفارش‌های منتظر تایید من','تایید فقط همین سفارش رو پوشش می‌ده. سقف قطعی و بازه‌ها همچنان بررسی می‌شن.',[],()=>panel('<h2>بررسی پیش از ارسال</h2>'+report()+warn('در سناریوی نمونه، خرید این سفارش به تایید شما نیاز داره. تا تایید شما ارسالی انجام نمی‌شه.')+actions(btn('approve','تایید همین سفارش'),btn('reject','رد پیش از ارسال','danger'))));
+page('investigate','سفارش‌های نیازمند بررسی',statusInfo,[],()=>panel('<h2>بررسی نتیجه پرداخت</h2>'+report()+
+ '<div class="step">مبلغ رزرو شد<small>۱۴:۲۰</small></div><div class="step">پاسخ فرگمنت قطع شد<small>۱۴:۲۱</small></div><div class="step">انتقال ثبت شد، رسید منطبق هنوز نرسیده<small>آخرین پیگیری · ۱۴:۲۲</small></div>'+warn('رزرو رو نگه دارین. تا تایید نهایی، اعتبار رو برنگردونین و پرداخت رو تکرار نکنین.')+actions(btn('query','بررسی مجدد وضعیت'),btn('alert','مشاهده هشدار','alt'))+'<div id="query"></div>'));
+page('profits','گزارش هزینه و سود','این نمونه فرض می‌کنه خرید و تحویل هر دو تایید شدن.',[],()=>grid([['مبلغ فروش',money(total())],['کل هزینه',money(cost()+1800)],['سود نهایی',money(total()-cost()-1800)]])+panel('<h2>هزینه‌های سفارش</h2>'+
+ data([track(),['اصل خرید فرگمنت',ton(amount())],['ارزش خرید از موجودی آماده',money(cost())],['اختلاف تهیه ارز',money(400)],['هزینه تبدیل',money(500)],['تخمین قبلی شبکه',ton(0.009)],['هزینه واقعی شبکه بعد از برگشت‌ها',ton(0.008)+' · '+money(800)],['سایر هزینه‌ها',money(100)],['امضای محلی و کارمزد داخلی','صفر'],['روش تهیه','خرید عمده تتر و تبدیل به TON']])+more('چطور حساب کردیم؟','ارزش اصل فاکتور فقط یک بار از سود کم شده. تخمین شبکه و ذخیره احتیاطی هزینه قطعی نیستن. برای خرید مستقیم تون، هزینه تبدیل تتر صفره. نرخ نمایشی سواپ‌ولت جای هزینه واقعی تهیه رو نمی‌گیره.'))+actions(btn('receipt','رسید مشتری','alt')));
+page('history','سابقه تغییرات','مرور نسخه قبلی بدون احراز تازه چیزی رو تغییر نمی‌ده.',[],()=>panel('<h2>تغییر نمونه</h2>'+data([['زمان','۱۴:۲۱ به وقت تهران'],['تغییر دهنده','مالک'],['موضوع','سقف هر سفارش'],['قبلی',ton(20)],['تازه',ton(25)],['نتیجه','ثبت آزمایشی']])+actions(btn('rollback','مرور بازگردانی نسخه','alt'))));
+page('stopped','پرداخت‌ها متوقف شدن',stopWarning,[],()=>panel('<h2>علت توقف</h2>'+data([['ثبت کننده','مالک'],['زمان','۱۴:۲۱ به وقت تهران'],['علت','توقف دستی برای بررسی کیف خرید']])+actions(btn('resume','ازسرگیری پرداخت‌ها'),btn('investigate','پیگیری سفارش قبلی','alt'))));
+page('resume','ازسرگیری پرداخت‌ها','فقط مالک پس از رفع علت و تایید دوباره می‌تونه پرداخت‌ها رو باز کنه.',[],()=>panel('<h2>بررسی پیش از بازگشایی</h2>'+data([['علت','توقف دستی'],['بررسی امنیتی نمونه','مشکلی باقی نمونده'],['وضعیت فعلی','متوقف'],['بعد از تایید','باز برای سفارش‌های تازه']])+warn('راه‌اندازی دوباره مجوز ارسال مجدد سفارش‌های قبلی نیست.')+actions(btn('restart','مرور و تایید'),btn('stopped','ادامه توقف','alt'))));
+page('review','مرور تغییرها','تایید فقط برای همین مقدارها، نسخه و نشست معتبره.',[],()=>showChange()+panel('<h2>تایید دوباره مالک</h2>'+passInfo+confirmKeys()));
+page('passkey','تایید با کلید عبور',passInfo,[],()=>showChange()+panel('<h2>🔐 تایید روی دستگاه</h2><p>از اثر انگشت، تشخیص چهره یا رمز قفل دستگاهتون استفاده کنین. می‌تونین کلید عبور دستگاه دیگه رو هم انتخاب کنین.</p>'+actions(btn('accept','نمایش تایید موفق'),btn('fallback','این روش در دسترس نیست','alt'),btn('authError','نمایش خطا','alt'))));
+page('fallback','رمز حساب و کد برنامه',passInfo,[],()=>showChange()+panel('<h2>هر دو مورد برای تایید لازمن</h2>'+data([['رمز حساب مالک','••••••••'],['کد برنامه احراز هویت','••• •••']])+actions(btn('accept','نمایش تایید هر دو مورد'),btn('authError','نمایش خطا','alt'),btn('discard','انصراف','alt'))));
+page('authError','تایید انجام نشد','تایید منقضی یا استفاده‌شده و تغییر هم‌زمان نسخه رد می‌شه.',[],()=>panel(warn('مهلت تایید گذشته یا تنظیمات عوض شده. چیزی ثبت نشد. نسخه تازه رو بگیرین و دوباره مرور کنین.')+actions(btn('discard','گرفتن نسخه تازه'))));
+page('done','نتیجه تایید',passInfo,[],()=>panel(ok('تایید نمونه ثبت شد. هیچ درخواست واقعی ارسال نشد.')+data(change.map(([a,b,c])=>[a,c]))+actions(btn('history','سابقه تغییرات','alt'),btn('dashboard','بازگشت به مدیریت فروش'))));
+
+function renderWeb(id){
+ const entries=all(2).slice(0,11);
+ const tab=k=>'<button data-go="'+k+'" '+(id===k?'aria-current="page"':'')+'>'+titles[k]+'</button>';
+ return '<div class="web"><aside><div class="flex">'+mark+'<div><h3>استارینو</h3><small>پنل مدیریت</small></div></div><div class="flyout"><h4>مدیریت فروش</h4>'+entries.map(tab).join('')+tab('resume')+tab('management')+'</div>'+
+ '<div class="tabs-mobile">مدیریت فروش<select id="steps" aria-label="انتخاب بخش">'+all(2).map(k=>'<option value="'+k+'" '+(id===k?'selected':'')+'>'+titles[k]+'</option>').join('')+'</select></div>'+
+ go('stopped','توقف فوری پرداخت‌ها','stop')+'</aside><section><header class="between"><span>مدیریت فروش / خرید از فرگمنت</span>'+pill('مالک آزمایشی')+'</header><div class="work"><div class="lead"><div><h1>'+titles[id]+'</h1><p>'+notes[id]+'</p></div>'+pill(s.title,'neutral')+'</div>'+pages[id]()+'</div></section></div>'
+}
+function phone(id){
+  const {head,body,keys,entry,sent,time}=pages[id]();
+  const ltr=/^(@|t\.me|ST-)/.test(entry);
+  const simple=plain?body.replace(/<details><summary>(.*?)<\/summary>(.*?)<\/details>/g,'<p>$1</p>$2'):body;
+  const message=`<article class="bubble"><h2>${head}</h2>${simple}<time>${time}</time></article>`;
+  const composer=`<div class="composer ${entry?'active':''}">${smile}`+(entry?
+    `<input id="entry" aria-label="متن نمونه" class="${ltr?'ltr':''}" autocomplete="off" maxlength="95" value="${text(entry)}"><button data-go="send" aria-label="فرستادن نمونه">${send}</button>`:
+    '<span>پیام</span>'+kb)+'</div>';
+  return `<section class="device" aria-label="نمای گوشی"><div class="phone ${plain?'plain':''}">
+    <header><button aria-label="بازگشت به ابتدا" data-go="${mode(id)?'management':'home'}">${back}</button>${logo}<div><h3>استارینو</h3><small>ربات</small></div><span class="more">⋮</span></header>
+    <div class="chat"><div class="day">امروز</div>${sent?`<div class="sent"><bdi>${text(sent)}</bdi><small>۱۴:۱۹ ✓✓</small></div>`:''}
+    ${message}${id==='home'?'':keys}</div>${composer}${id==='home'?`<div style="padding:0 8px 8px">${keys}</div>`:''}</div></section>`;
+}
+function render(){
+  const id=current,m=mode(id),ids=all(m);
+  $('tabs').innerHTML=menu.map(([label],i)=>`<button data-jump="${roots[i]}" ${i===m?'aria-current="page"':''}>${label}</button>`).join('');
+  $('services').innerHTML=Object.entries(services).map(([k,service])=>`<button data-service="${k}" aria-pressed="${k===key}"><span class="svc">${service.emoji}</span>${service.title}</button>`).join('');
+  if(m===2){$('view').innerHTML=renderWeb(id);return}
+  const i=ids.indexOf(id),next=ids[(i+1)%ids.length],prev=ids[(i+ids.length-1)%ids.length];
+  const groups=Object.entries(menu[m][1]);
+  const rail=groups.map(([group,screens])=>`<h3>${group}</h3>`+screens.map(k=>`<button data-jump="${k}" ${id===k?'aria-current="step"':''}><span>${fa(ids.indexOf(k)+1)}</span>${titles[k]}</button>`).join('')).join('');
+  const options=groups.map(([group,screens])=>`<optgroup label="${group}">`+screens.map(k=>`<option value="${k}" ${id===k?'selected':''}>${titles[k]}</option>`).join('')+'</optgroup>').join('');
+  const shortcuts=`<div class="jump"><button data-jump="${prev}" aria-label="نمای قبلی">‹</button><select aria-label="انتخاب مرحله" id="steps">${options}</select><button data-jump="${next}" aria-label="نمای بعدی">›</button></div>`;
+  const guide=`<aside class="notes"><div class="caption">نمای ${fa(i+1)} از ${fa(ids.length)} · ${s.title}</div><h2>${titles[id]}</h2><p>${notes[id]}</p>
+    <div class="toggle" role="group" aria-label="نوع پیام"><button data-go="rich" aria-pressed="${!plain}">نمای غنی</button><button data-go="simple" aria-pressed="${plain}">نمای ساده</button></div>
+    <h3>حالت‌های مرتبط</h3>`+related[id].map(k=>`<button data-jump="${k}">${titles[k]}<span>←</span></button>`).join('')+
+    '<p class="foot">همه مقصدها و زمان‌ها نمونه‌ان. اطلاعات واقعی وارد نکنین. برای مرور یک خدمت دیگه، اسمش رو از بالای صفحه انتخاب کنین.</p></aside>';
+  $('view').innerHTML=shortcuts+'<div class="studio"><nav class="rail" aria-label="مراحل بررسی">'+rail+'</nav>'+phone(id)+guide+'</div>';
+  const item=document.querySelector('.rail [aria-current]');
+  if(item)item.parentNode.scrollTop=item.offsetTop-item.parentNode.clientHeight/2;
+}
+function notice(message){
+  clearTimeout(timer);$('toast').textContent=message;
+  timer=setTimeout(()=>$('toast').textContent='',3100);
+}
+const direct=['target','choose'];
+const giveaways=['giveaways','channel','rights','package','winners','combo','access'];
+function visit(id){
+ if(['saved','pending','paid','lost','failed','receipt'].includes(id))latest=id;
+ current=id;
+ try{history.replaceState(null,'','#'+key+'/'+id)}catch(e){if(e.name!=='SecurityError')throw e}
+ render();window.scrollTo(0,0)
+}
+const commonPriceFields=editFields.prices;
+function reset(id,k=key){
+ if(giveaways.includes(id)&&!services[k].group)k='giveaway_'+k;
+ if(direct.includes(id)&&services[k].group)k=k.slice(9);
+ key=k;s=services[key];choice=s.choices[0];winners=s.group&&!s.months?5:1;
+ dest=sample();owner=s.group?'باشگاه آفتاب':'رها · نمونه';latest='receipt';changed=false;color='blue';
+ editFields.prices=[...commonPriceFields,...serviceFields(),...(s.group?[['حداکثر برندگان',s.months?24000:10000,'نفر. ترکیب خود بسته هم باید مجاز باشه.']]:[])];
+ form=presets();revision=3;stopped=['stopped','resume'].includes(id);
+ from='limits';reason='تنظیم ظرفیت آزمایشی';change=[['سقف هر سفارش',ton(20),ton(25)]];action='تغییر سقف هر سفارش';
+ visit(id);
+}
+function raw(v){return v.trim().replace(/[۰-۹]/g,x=>String(x.charCodeAt(0)-1776)).replace(/[٠-٩]/g,x=>String(x.charCodeAt(0)-1632)).replace(/[٬,]/g,'').replace('٫','.')}
+function sendInput(){
+ const v=$('entry').value.trim(),n=raw(v);
+ if(current==='orders')return v===number()?visit(latest):notice('این کد توی سفارش‌های نمونه نیست.');
+ if(current==='style')return visit('styled');
+ if(['target','channel','invalid'].includes(current)){
+   if(v!==sample())return visit('invalid');
+   dest=v;owner=s.group?'باشگاه آفتاب':'رها · نمونه';return visit(s.group?'rights':'verify')
+ }
+ if(!/^\d{1,8}$/.test(n))return visit('limit');
+ if(current==='winners')return count(+n);
+ if(current==='package'&&!packages.includes(+n))return notice('یکی از اندازه‌های فهرست بسته‌ها رو انتخاب کنین.');
+ if(current==='choose'&&(+n<50||+n>10000000))return visit('limit');
+ pick(+n)
+}
+function pick(n){choice=n;changed=false;visit(s.group?'winners':'target')}
+function count(n){
+ if(n<1||n>maxWinners())return visit('limit');
+ winners=n;visit([1,3,5,10].includes(n)?'verify':'combo');
+}
+function compare(){
+ const fields=editFields[current],next=[];
+ const fail=t=>$('feedback').innerHTML=warn(t);
+ for(const [i,f] of fields.entries()){
+   const v=raw($('v'+i).value);
+   if(!/^\d{1,10}(\.\d{1,9})?$/.test(v)||(!f[3]&&+v<=0))return fail('مقدار «'+f[0]+'» رو بررسی کنین.');
+   next.push(+v)
+ }
+ if(current==='limits'&&(next[1]>next[0]||next[0]>next[2]||next[2]>next[3]||next[3]>next[4]))return fail('حد خودکار، سقف سفارش و سقف بازه‌ها رو به ترتیب بررسی کنین.');
+ if(current==='prices'&&!s.months&&next[8]>next[9])return fail('حداقل خرید از حداکثر بیشتره.');
+ if(current==='circuit'&&next[2]>next[0])return fail('آستانه هشدار بیشتر از حد توقفه.');
+ const diff=fields.flatMap((f,i)=>next[i]===form[current][i]?[]:[[f[0],showValue(f,form[current][i]),showValue(f,next[i])]]);
+ if(!diff.length)return fail('هنوز چیزی تغییر نکرده. اول یکی از مقدارها رو عوض کنین.');
+ from=current;action=titles[current]+(current==='limits'?' · TON':'');reason=$('reason').value;change=diff;
+ visit('review')
+}
+function navigate(id){
+ if(id.startsWith('buy-'))return reset(id.includes('giveaway')?'channel':'choose',id.slice(4));
+ if(id.startsWith('pick-'))return pick(+id.slice(5));
+ if(id.startsWith('count-'))return count(+id.slice(6));
+ if(id.startsWith('style-')){color=id.slice(6);return visit('styled')}
+ if(id==='self'){owner='نیکا · خودم';dest='@demo_self';return visit('verify')}
+ if(id==='send')return sendInput();
+ if(id==='cancel'){notice('خرید لغو شد.');return reset('shop')}
+ if(id==='confirm')return visit('saved');
+ if(id==='refresh'){if(current==='changed')changed=true;return visit('quote')}
+ if(id==='status')return visit(latest==='saved'?'receipt':latest);
+ if(id==='inquiry')return notice('هنوز نتیجه تازه‌ای نداریم. پرداخت دوباره انجام نشد.');
+ if(id==='rich'||id==='simple'){plain=id==='simple';return render()}
+ if(id==='prior')return notice('این مسیر قبلی خارج از پیش‌نمایش خرید مستقیمه.');
+ if(id==='checkStatus'){
+  if(['check','risk'].includes(current))return notice('وضعیت همون سفارشه. پرداخت جدیدی انجام نشد.');
+  return visit('check')
+ }
+ if(id==='probe'||id==='query'){
+  $(id).innerHTML=warn(id==='probe'?'پاسخ معتبر هنوز نرسیده. خرید تازه بسته می‌مونه.':'۱۴:۲۳ · هنوز تایید تحویل نرسیده. پرداخت دوباره انجام نشد.');return
+ }
+ if(id==='safe'||id==='stopped')stopped=true;
+ if(id==='compare')return compare();
+ if(id==='revert')return render();
+ if(['approve','reject','restart','rollback'].includes(id)){
+   from=current;reason='بررسی مالک';
+   if(id==='rollback'){action='بازگردانی تنظیمات';change=[['سقف هر سفارش',ton(25),ton(20)]]}
+   else if(id==='restart'){action='ازسرگیری پرداخت‌ها';change=[['پرداخت تازه','متوقف','باز برای سفارش تازه']]}
+   else{
+     if(id==='approve'&&stopped)return notice('پرداخت تازه متوقفه.');
+     action=id==='approve'?'تایید سفارش':'رد پیش از ارسال';
+     change=[['سفارش',number(),s.title],['مبلغ',money(total()),ton(amount())],['وضعیت','منتظر تایید',id==='approve'?'بازبینی پیش از ارسال':'رد شده']]
+   }
+   return visit('review')
+ }
+ if(id==='accept'){
+  if(from==='resume')stopped=false;
+  return visit('done')
+ }
+ if(id==='discard')return visit(from);
+ if(giveaways.includes(id)&&!s.group)return reset(id);
+ visit(id);
+}
+document.addEventListener('click',async e=>{
+ const button=e.target.closest('button');if(!button)return;
+ const {service,jump,go:to,copy:v}=button.dataset;
+ if(service)return reset(mode(current)===0?(direct.includes(current)||giveaways.includes(current)?services[service].group?'channel':'choose':current):current,service);
+ if(jump)return reset(jump);
+ if(to)return navigate(to);
+ if(v){
+  try{await navigator.clipboard.writeText(v);notice('کپی شد.')}
+  catch{const r=document.createRange();r.selectNodeContents(button.querySelector('code'));const sel=window.getSelection();sel.removeAllRanges();sel.addRange(r);notice('متن انتخاب شد. از گزینه کپی دستگاهتون استفاده کنین.')}
+ }
+});
+document.addEventListener('keydown',e=>{if(e.target.id==='entry'&&e.key==='Enter'&&!e.repeat&&!e.isComposing)sendInput()});
+document.addEventListener('change',e=>{if(e.target.id==='steps')reset(e.target.value)});
+function openScene(){
+ const [k,id]=location.hash.slice(1).split('/');
+ reset(mode(id)<0?'quote':id,Object.hasOwn(services,k)?k:'giveaway_stars');
+}
+window.addEventListener('hashchange',openScene);
+openScene();
+</script>
+</body>
+</html>
