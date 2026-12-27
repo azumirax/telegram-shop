@@ -3,8 +3,8 @@
 import os
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
-from uuid import UUID
+from dataclasses import dataclass, replace
+from uuid import UUID, uuid4
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -16,7 +16,8 @@ from app.fragment_sales import Offer, Sale
 from app.orders import Stage
 from app.wallet import _now, statement
 
-from . import Checkpoint, Claim, Order, Stop, _require
+from . import Checkpoint, Claim, OfflineDevice, Order, Stop, _Rejected, _require
+from . import _check as check_offline
 
 
 def _digest(value: str) -> bytes:
@@ -24,6 +25,11 @@ def _digest(value: str) -> bytes:
     if len(data) != 32:
         raise Stop()
     return data
+
+
+def _offline_submit(digest: bytes) -> bool:
+    """گیرنده ساختگی محلی فقط اثر امضا را می‌پذیرد. هیچ داده‌ای پخش نمی‌شود."""
+    return type(digest) is bytes and len(digest) == 32 and any(digest)
 
 
 def demo_target(sale: Sale) -> int:
@@ -239,6 +245,70 @@ class OrderStore:
                 "offline_signed",
                 {"attempt": str(claim.attempt), "digest": digest.hex()},
             )
+
+    async def _submission(
+        self,
+        db: AsyncConnection,
+        payment: UUID,
+        device: OfflineDevice,
+        expected: dict[str, object] | None = None,
+    ) -> tuple[Claim, bytes]:
+        # _event قفل سفارش را می‌گیرد. حتی یک شاهد پرداخت یا تحویل مانع ارسال است.
+        claim = await self._event(db, payment)
+        if claim is None or claim.digest is None or not any(claim.digest):
+            raise Stop()
+        rows = await db.execute(
+            text("""
+            SELECT reason,detail FROM shop.fragment_audit WHERE order_id=:key
+            AND reason IN ('offline_submit','offline_submitted','offline_chain','offline_product')
+            """),
+            {"key": claim.order},
+        )
+        _require(
+            [tuple(row) for row in rows]
+            == ([] if expected is None else [("offline_submit", expected)]),
+            "reconcile_only",
+        )
+        data, _ = await self._check(db, payment, Stage.UNKNOWN)
+        _require(
+            replace(claim, digest=None) == Claim.for_order(data, claim.attempt), "order"
+        )
+        check_offline(payment, data, device)
+        return claim, claim.digest
+
+    async def send_once(self, payment: UUID, device: OfflineDevice) -> None:
+        """پذیرش محلی اثر پیام، بدون تغییر وضعیت نامعلوم و بدون مجوز بازپخش."""
+        try:
+            async with self.worker.shop.engine.begin() as db:
+                claim, digest = await self._submission(db, payment, device)
+                intent: dict[str, object] = {
+                    "attempt": str(claim.attempt),
+                    "submission": str(uuid4()),
+                    "digest": digest.hex(),
+                }
+                await audit(
+                    db, self.worker.actor, claim.order, "offline_submit", intent
+                )
+            # پس از ثبت قطعی قصد، فقط همان اجرا زیر قفل سفارش و توقف حق ادامه دارد.
+            async with self.worker.shop.engine.begin() as db:
+                current_claim, recorded = await self._submission(
+                    db, payment, device, intent
+                )
+                _require(current_claim == claim, "reconcile_only")
+                _require(_offline_submit(recorded) is True, "reconcile_only")
+                await audit(
+                    db, self.worker.actor, claim.order, "offline_submitted", intent
+                )
+            return
+        except _Rejected as error:
+            reason = str(error)
+        except Exception:  # noqa: BLE001 - خطای خام ذخیره یا پاسخ نامعلوم منتشر نشود
+            reason = "reconcile_only"
+        try:
+            await self.alert(payment, reason)
+        except Exception:  # noqa: BLE001 - خطای ذخیره فقط با علت ثابت گزارش شود
+            reason = "alert_unavailable"
+        raise Stop(reason)
 
     async def alert(self, payment: UUID, reason: str) -> None:
         async with self.worker.shop.engine.begin() as db:

@@ -10,8 +10,11 @@ from unittest.mock import patch
 
 from nacl.signing import SigningKey
 
+from app.fragment_source.connection import Unavailable
+from app.fragment_source.ownership import verify_v2
+
 from . import Stop
-from .proof import DemoAuthenticator, Proof, accept_demo, verify_v2
+from .proof import DemoAuthenticator, Proof, accept_demo
 
 
 class ProofTest(unittest.TestCase):
@@ -30,7 +33,7 @@ class ProofTest(unittest.TestCase):
     def test_upstream_v2_wire_vector(self) -> None:
         # فیلدهای ثابت مستقل از تابع ساخت پیام، با زمان little-endian و چالش غیرواقعی
         account = bytes(range(32))
-        payload = "starino-demo:example"
+        payload = "example-nonce"
         timestamp = 0x65432101
         message = (
             b"ton-proof-item-v2/\x00\x00\x00\x00"
@@ -66,7 +69,7 @@ class ProofTest(unittest.TestCase):
             {"now": timestamp - 1},
             {"signature": bytes(64)},
         ):
-            with self.assertRaisesRegex(Stop, "^proof_rejected$"):
+            with self.assertRaisesRegex(Unavailable, "^session$"):
                 verify_v2(**(fields | change))
 
     def test_one_use_even_with_fresh_reader(self) -> None:
@@ -98,7 +101,7 @@ class ProofTest(unittest.TestCase):
                 self.device.prove(altered, approve_login=lambda _: True)
         self.assertFalse(list(self.folder.iterdir()))
 
-    def test_reject_changed_data_and_separate_network_domain(self) -> None:
+    def test_reject_changed_data_and_demo_challenge_in_server_path(self) -> None:
         proof = self.sign()
         other = DemoAuthenticator(self.folder)
         second = other.prove(other.request, approve_login=lambda _: True)
@@ -112,7 +115,7 @@ class ProofTest(unittest.TestCase):
         ):
             with self.assertRaisesRegex(Stop, "^proof_rejected$"):
                 accept_demo(self.folder, self.request, altered)
-        with self.assertRaises(Stop):
+        with self.assertRaises(Unavailable):
             verify_v2(
                 address=self.request.address,
                 public_key=proof.public_key,

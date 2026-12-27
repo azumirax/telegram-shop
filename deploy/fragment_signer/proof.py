@@ -4,7 +4,6 @@ import os
 import re
 import secrets
 import stat
-import struct
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -18,11 +17,12 @@ from ton_core import (
     Cell,
     NetworkGlobalID,
     PrivateKey,
-    SignatureDomain,
     StateInit,
     WalletV5Data,
 )
 from tonutils.contracts.wallet import WalletV5R1
+
+from app.fragment_source.ownership import proof_digest
 
 from . import _CODE, Stop, _Offline
 
@@ -36,31 +36,6 @@ def _check(condition: bool) -> None:
         raise Stop("proof_rejected")
 
 
-def _digest(address: str, payload: str, timestamp: int) -> bytes:
-    """قالب شبکه‌ناوابسته نسخه ۱۴٫۷٫۰، اقتباس از FragmentAPI/utils/auth.py با مجوز MIT."""
-    _check(
-        type(address) is str
-        and bool(re.fullmatch(r"0:[a-f0-9]{64}", address))
-        and address != "0:" + "0" * 64
-        and type(payload) is str
-        and 0 < len(payload) <= 1024
-        and payload.isprintable()
-        and type(timestamp) is int
-        and 0 < timestamp < 2**63
-    )
-    domain = _DOMAIN.encode("ascii")
-    message = (
-        b"ton-proof-item-v2/"
-        + struct.pack(">i", 0)
-        + bytes.fromhex(address[2:])
-        + struct.pack("<I", len(domain))
-        + domain
-        + struct.pack("<Q", timestamp)
-        + payload.encode("utf-8")
-    )
-    return sha256(b"\xff\xffton-connect" + sha256(message).digest()).digest()
-
-
 def _verify(public_key: bytes, signature: bytes, data: bytes) -> None:
     _check(
         type(public_key) is bytes
@@ -72,32 +47,6 @@ def _verify(public_key: bytes, signature: bytes, data: bytes) -> None:
         VerifyKey(public_key).verify(data, signature)
     except BadSignatureError:
         raise Stop("proof_rejected") from None
-
-
-def verify_v2(
-    *,
-    address: str,
-    public_key: bytes,
-    domain: str,
-    payload: str,
-    expected_payload: str,
-    issued: int,
-    expires: int,
-    timestamp: int,
-    signature: bytes,
-    now: int,
-) -> None:
-    """بررسی امضای مستقیم بالادست. پیوند کلید به حساب و مصرف چالش با فراخواننده است."""
-    _check(
-        type(domain) is str
-        and domain == _DOMAIN
-        and type(expected_payload) is str
-        and type(payload) is str
-        and payload == expected_payload
-        and all(type(n) is int for n in (issued, timestamp, now, expires))
-        and 0 < issued <= timestamp <= now < expires < 2**63
-    )
-    _verify(public_key, signature, _digest(address, payload, timestamp))
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -186,8 +135,8 @@ class DemoAuthenticator:
         now = int(time.time())
         request.check(now, now)
         _check(time.monotonic() < self._deadline)
-        data = _digest(request.address, request.payload, now)
-        signature = self._key.sign(SignatureDomain(_TEST).data_to_sign(data)).signature
+        data = proof_digest(request.address, request.payload, now)
+        signature = self._key.sign(data).signature
         return Proof(bytes(self._key.verify_key), self._state, now, signature)
 
 
@@ -214,9 +163,7 @@ def accept_demo(folder: Path, expected: Challenge, proof: Proof) -> None:
         )
     except Exception:  # noqa: BLE001 - خطای خام تجزیه BOC نباید در خروجی بیاید
         raise Stop("proof_rejected") from None
-    digest = _digest(expected.address, expected.payload, proof.timestamp)
-    _verify(
-        proof.public_key, proof.signature, SignatureDomain(_TEST).data_to_sign(digest)
-    )
+    digest = proof_digest(expected.address, expected.payload, proof.timestamp)
+    _verify(proof.public_key, proof.signature, digest)
     _reserve(folder, "accept", expected.payload)
     expected.check(proof.timestamp, int(time.time()))

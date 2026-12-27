@@ -29,7 +29,17 @@ from app.shop import Shop
 from app.ton_sales import inventory, record_stock
 from app.wallet import manual_credit, statement
 
-from . import Approval, Checkpoint, Claim, Limits, OfflineDevice, Order, Stop, sign_once
+from . import (
+    Approval,
+    Checkpoint,
+    Claim,
+    Limits,
+    OfflineDevice,
+    Order,
+    Stop,
+    order_store,
+    sign_once,
+)
 from .__main__ import demo_invoice
 from .order_store import OrderStore
 from .reconcile import ChainResult, ProductResult, reconcile
@@ -211,6 +221,65 @@ async def _reject(
         signer.assert_not_called()
 
 
+async def _reject_send(
+    store: OrderStore, device: OfflineDevice, payment: UUID, reason: str
+) -> None:
+    with patch.object(order_store, "_offline_submit") as receiver:
+        try:
+            await store.send_once(payment, device)
+        except Stop as exc:
+            assert str(exc) == reason
+        else:
+            raise AssertionError
+        receiver.assert_not_called()
+
+
+async def _send(
+    store: OrderStore, device: OfflineDevice, event: Claim, *, lose_reply: bool
+) -> None:
+    accept = order_store._offline_submit
+
+    def receive(digest: bytes) -> bool:
+        accepted = accept(digest)
+        if lose_reply:
+            raise TimeoutError("پاسخ ساختگی گم شد")
+        return accepted
+
+    with patch.object(order_store, "_offline_submit", side_effect=receive) as receiver:
+        results = await asyncio.gather(
+            store.send_once(event.payment, device),
+            store.send_once(event.payment, device),
+            return_exceptions=True,
+        )
+        receiver.assert_called_once_with(event.digest)
+    assert results.count(None) == int(not lose_reply)
+    assert all(
+        result is None or (isinstance(result, Stop) and str(result) == "reconcile_only")
+        for result in results
+    )
+    await _reject_send(store, device, event.payment, "reconcile_only")
+    async with store.worker.shop.engine.begin() as db:
+        rows = (
+            await db.execute(
+                text("""
+            SELECT reason,detail FROM shop.fragment_audit WHERE order_id=:key
+            AND reason IN ('offline_submit','offline_submitted') ORDER BY id
+            """),
+                {"key": event.order},
+            )
+        ).all()
+        assert [row.reason for row in rows] == (
+            ["offline_submit"]
+            if lose_reply
+            else ["offline_submit", "offline_submitted"]
+        )
+        assert event.digest is not None
+        assert rows[0].detail["digest"] == event.digest.hex()
+        assert rows[0].detail["attempt"] == str(event.attempt)
+        assert rows[-1].detail == rows[0].detail
+    assert await store.event(event.payment) == event
+
+
 def _interrupt(secret: SecretStr, sale: Sale) -> None:
     """فقط در فرزند آزمون، بین امضای حافظه و ثبت نتیجه روی پایگاه موقت."""
 
@@ -267,7 +336,7 @@ async def _recovery(worker: Dispatcher, sale: Sale, secret: SecretStr) -> None:
 
 async def exercise(engine: AsyncEngine, case: str = "stars") -> None:
     secret = SecretStr(secrets.token_hex(32))
-    item = CASES["stars" if case == "crash" else case][0]
+    item = CASES["stars" if case in ("crash", "send_lost") else case][0]
     worker, sale = await _prepare(engine, item, secret)
     device = OfflineDevice()
     data = _witness(sale, device)
@@ -294,6 +363,7 @@ async def exercise(engine: AsyncEngine, case: str = "stars") -> None:
     if case == "crash":
         await _recovery(worker, sale, secret)
         return
+    await _reject_send(store, device, payment, "reconcile_only")
     for denied, reason in (
         (replace(data.limits, seqno=8), "seqno"),
         (replace(data.limits, minute_left=data.approval.reserved - 1), "limit"),
@@ -317,6 +387,10 @@ async def exercise(engine: AsyncEngine, case: str = "stars") -> None:
         pass
     else:
         raise AssertionError
+    witnesses[payment] = replace(data, limits=replace(data.limits, paused=True))
+    await _reject_send(store, device, payment, "paused")
+    witnesses[payment] = data
+    await _send(store, device, event, lose_reply=case == "send_lost")
     await worker.simulate_once(key)
     await worker.simulate_delivery(key)
     # بازگشایی ارتباط، بدون شاهد قبلی و با دستگاه تازه فقط برای پیگیری.
@@ -326,6 +400,7 @@ async def exercise(engine: AsyncEngine, case: str = "stars") -> None:
     recovered = OrderStore(worker, {}.__getitem__)
     assert await recovered.event(payment) == event
     await _reject(recovered, OfflineDevice(), payment, "reconcile_only")
+    await _reject_send(recovered, OfflineDevice(), payment, "reconcile_only")
     await worker.simulate_once(key)
     await worker.simulate_delivery(key)
     assert await worker.process(key) == Stage.UNKNOWN
@@ -370,7 +445,7 @@ async def exercise(engine: AsyncEngine, case: str = "stars") -> None:
             product,
             product=replace(item, winners=1)
             if item.winners
-            else replace(item, amount=100 if case == "stars" else 6),
+            else replace(item, amount=100 if item.kind == "stars" else 6),
         ),
         replace(product, receipt=chain.transaction),
         replace(product, prepaid=not product.prepaid),
@@ -413,7 +488,7 @@ async def exercise(engine: AsyncEngine, case: str = "stars") -> None:
             {"key": key, "receipt": product.receipt, "fee": chain.fee},
         )
         assert counts.one() == (1, 1, 1, 1)
-    print("رقابت، ثبت یکتا، حفظ رزرو، بازیابی و تطبیق دو شاهد ساختگی تایید شد.")
+    print("ارسال آفلاین یک‌باره، حفظ رزرو، بازیابی و تطبیق دو شاهد ساختگی تایید شد.")
 
 
 async def main() -> None:
