@@ -324,6 +324,12 @@ describe('service settings', () => {
 })
 
 describe('Fragment sales', () => {
+  function validateAll(form: sales.Policy) {
+    const parsed = structuredClone(form)
+    for (const section of sales.keys(sales.sections))
+      sales.applyPatch(parsed, section, sales.validate(form, section))
+    return parsed
+  }
   it('scopes the panel to trial owners and accepts only explicit order status links', () => {
     const session = owner()
     expect(availableSections(session)).not.toContain('sales')
@@ -340,10 +346,10 @@ describe('Fragment sales', () => {
   it('keeps exact nTON, decimal percent and old/new values across a policy change', () => {
     const value = report().value
     const draft = sales.draft(value)
-    expect(sales.validate(draft)).toEqual(value)
+    expect(validateAll(draft)).toEqual(value)
     draft.auto_nano = '۰٫۰۰۰۰۰۰۰۰۱'
     draft.products.giveaway_premium.markup_bps = '۲٫۲۵'
-    const parsed = sales.validate(draft)
+    const parsed = validateAll(draft)
     expect(parsed.auto_nano).toBe('1')
     expect(parsed.products.giveaway_premium.markup_bps).toBe('225')
     expect(sales.changes(value, parsed).map(c => [c.before, c.after])).toEqual([
@@ -352,22 +358,38 @@ describe('Fragment sales', () => {
     expect(sales.remainder('9007199254740993', '1')).toBe('9007199254740992')
     expect(sales.remainder('0', '1')).toBe('0')
   })
+  it('parses only the reviewed section and ties each validation message to a field', () => {
+    const form = sales.draft(report().value)
+    form.failures = ''
+    form.products.premium.min_units = 'x'
+    form.drift_bps = '۰'
+    expect(sales.validate(form, 'drift')).toEqual({ drift_bps: '0' })
+    expect(sales.validate(form, 'limits')).toEqual(sales.sectionValue(report().value, 'limits'))
+    for (const kind of sales.products.filter(k => k !== 'premium'))
+      expect(sales.validate(form, kind)).toEqual(report().value.products[kind])
+    for (const [section, field] of [['premium', 'min_units'], ['circuit', 'failures']] as const) {
+      expect(() => sales.validate(form, section)).toThrow(expect.objectContaining({ key: field }))
+    }
+    form.products.premium.min_units = '0'
+    form.products.premium.enabled = false
+    expect(sales.validate(form, 'premium')).toMatchObject({ enabled: false, min_units: '0' })
+  })
   it('rejects inconsistent caps, unsafe ranges and mixed profit modes', () => {
     const draft = sales.draft(report().value)
     for (const bad of [{ auto_nano: '4' }, { minute_nano: '2' }, { hour_nano: '4' }, { drift_bps: '100.01' },
       { warn_bps: '0' }, { failures: '0' }, { order_nano: '0.0000000001' }, { window_seconds: '2147483648' }]) {
-      expect(() => sales.validate({ ...draft, ...bad })).toThrow()
+      expect(() => validateAll({ ...draft, ...bad })).toThrow()
     }
     for (const [kind, bad] of [['stars', { min_units: '49' }], ['premium', { min_units: '7', max_units: '11' }],
       ['giveaway_stars', { max_units: '10001' }], ['giveaway_premium', { max_units: '24001' }],
       ['stars', { markup_toman: '1' }]] as const) {
       const form = structuredClone(draft)
       Object.assign(form.products[kind], bad)
-      expect(() => sales.validate(form)).toThrow()
+      expect(() => validateAll(form)).toThrow()
     }
     draft.products.premium.enabled = false
     for (const field of sales.keys(sales.pricing)) draft.products.premium[field] = '0'
-    expect(sales.validate(draft).products.premium.enabled).toBe(false)
+    expect(validateAll(draft).products.premium.enabled).toBe(false)
   })
   it('distinguishes direct TON procurement from USDT and never charges the reference difference twice', () => {
     const entry = { source: 'mock-01', method: 'usdt' as const, nano: '۱٫۲۳', purchase_toman: '201000',

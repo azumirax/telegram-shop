@@ -9,6 +9,9 @@ export const kinds = {
 }
 export type Kind = keyof typeof kinds
 export const products = Object.keys(kinds) as Kind[]
+export const shared = { limits: 'محدودیت‌ها', drift: 'کنترل تغییر قیمت', circuit: 'توقف خودکار' }
+export const sections = { ...shared, ...kinds }
+export type SalesSection = keyof typeof sections
 export const ceilings = {
   order_nano: ['سقف هر سفارش (TON)', 'حتی با تایید مالک، پرداخت بالاتر از این حد انجام نمی‌شه.'],
   auto_nano: ['سقف پرداخت خودکار (TON)', 'مبلغ بیشتر برای تایید جداگانه شما می‌مونه. صفر یعنی همه سفارش‌ها تایید می‌خوان.'],
@@ -55,17 +58,25 @@ export interface Order {
   id: string; kind: Kind; amount: string; winners: string | null; recipient: string; total: string; nano: string
   state: Stage; at: string; needs_approval: boolean; reason: string; fee_estimate: string
   cost: string | null; fee: string | null; fee_units: string | null; profit: string | null; extras: string | null
+  receipt?: string | null
   breakdown: Record<string, string> | null
 }
 export const actions = {
   configure: 'تغییر تنظیمات', resume: 'ازسرگیری پرداخت‌ها', approve: 'تایید همین سفارش',
   reject: 'رد پیش از ارسال', supply: 'ثبت تامین آزمایشی',
 }
+export type Patch = Partial<Record<keyof typeof policyFields, string>> | Product
+export interface SalesMemory {
+  draft?: { changes: Partial<Record<SalesSection, Patch>>; fixed: Record<Kind, boolean>; current?: SalesSection }
+  uncertain?: { change_id: string; revision: string; section: SalesSection; snapshot: string }
+}
 export interface SalesReport {
+  ready: boolean; completed: SalesSection[]
   trial: true; connected: false; revision: string; paused: boolean; cause: string; at: string | null
   stock: { nano: string; held: string; cost: string }
   used: Record<typeof periods[number], string>; value: Policy; orders: Order[]
-  history: { at: string; revision: string; action: string; reason: string; value: Policy; paused: boolean }[]
+  history: { at: string; revision: string; action: string; reason: string; value: Policy; paused: boolean
+    completed: SalesSection[]; change_id: string | null; section: SalesSection | null }[]
   supplies: (Supply & { reason: string; at: string })[]
 }
 export interface Change {
@@ -74,7 +85,9 @@ export interface Change {
   reason: string
   confirmed: true
   order_id?: string
-  value?: Policy
+  section?: SalesSection
+  change_id?: string
+  value?: Patch
   supply?: Supply
 }
 export interface ReviewRow { label: string; before: string; after: string }
@@ -113,62 +126,93 @@ export function draft(value: Policy) {
   }
   return { ...edit(policyFields, value), products: data }
 }
+export class FieldError extends Error {
+  constructor(readonly key: string, message: string) { super(message) }
+}
 function parse<K extends string>(fields: Record<K, string[]>, form: Record<NoInfer<K>, string>) {
   const result = {} as Record<K, string>
   for (const key of keys(fields)) {
     const value = exact(form[key], scale(key))
-    if (value == null) throw new Error('مقدار «' + fields[key][0] + '» رو بررسی کنین.' +
-      (scale(key) ? ' تا ' + number(String(scale(key))) + ' رقم اعشار مجازه.' : ' عدد صحیح بنویسین.'))
+    if (value == null) throw new FieldError(key, scale(key)
+      ? 'عدد مثبت یا صفر با حداکثر ' + number(String(scale(key))) + ' رقم اعشار بنویسین.'
+      : 'عدد صحیح مثبت یا صفر بنویسین.')
     result[key] = value
   }
   return result
 }
-export function validate(form: Policy): Policy {
-  const limits = parse(policyFields, form)
-  for (const key of keys({ ...ceilings, ...circuit })) {
-    if (limits[key] === '0' && key !== 'auto_nano') throw new Error('«' + policyFields[key][0] + '» رو بیشتر از صفر تنظیم کنین.')
-  }
-  if (BigInt(limits.auto_nano) > BigInt(limits.order_nano)) throw new Error('سقف خودکار از سقف هر سفارش بیشتره.')
-  let preceding = BigInt(limits.order_nano)
-  for (const k of periods) {
-    if (BigInt(limits[k]) < preceding) throw new Error('سقف‌های سفارش، دقیقه، ساعت و روز رو از کم به زیاد تنظیم کنین.')
-    preceding = BigInt(limits[k])
-  }
-  if (BigInt(limits.drift_bps) > 10000n) throw new Error('اختلاف مجاز قیمت حداکثر ۱۰۰ درصده.')
-  if (BigInt(limits.failures) >= 2n ** 31n || BigInt(limits.window_seconds) >= 2n ** 31n)
-    throw new Error('بازه یا تعداد خطاهای مالی بیش از حد بزرگه.')
-  if (BigInt(limits.warn_bps) > 10000n) throw new Error('آستانه هشدار حداکثر ۱۰۰ درصده.')
-  const data = {} as Record<Kind, Product>
-  for (const kind of products) {
-    const raw = form.products[kind]
-    const value = parse(pricing, raw)
-    if (BigInt(value.quote_seconds) >= 2n ** 31n) throw new Error(kinds[kind] + ' · مهلت تایید بیش از حد طولانیه.')
-    const low = BigInt(value.min_units), high = BigInt(value.max_units)
-    if (raw.enabled) {
-      const prefix = kinds[kind] + ' · '
-      if (!low || low > high) throw new Error(prefix + 'بازه خرید رو بررسی کنین.')
-      if (kind === 'stars' && (low < 50n || high > 10000000n)) throw new Error(prefix + 'از ۵۰ تا ۱۰٬۰۰۰٬۰۰۰ استارز مجازه.')
-      if (kind === 'premium' && ![3n, 6n, 12n].some(n => low <= n && high >= n)) throw new Error(prefix + 'دوره ۳، ۶ یا ۱۲ ماهه لازمه.')
-      if (kind.startsWith('giveaway') && high > (kind === 'giveaway_stars' ? 10000n : 24000n))
-        throw new Error(prefix + 'تعداد برنده‌ها بیشتر از حد مجازه.')
-      if (value.quote_seconds === '0') throw new Error(prefix + 'مهلت تایید باید بیشتر از صفر باشه.')
-      if ((value.markup_bps === '0') === (value.markup_toman === '0')) throw new Error(prefix + 'یک نوع سود مثبت انتخاب کنین.')
-    }
-    data[kind] = { ...value, enabled: raw.enabled }
-  }
-  return { ...limits, products: data }
+
+export function sectionValue(policy: Policy, section: SalesSection): Patch {
+  if (section in kinds) return { ...policy.products[section as Kind] }
+  const fields = section === 'limits' ? ceilings : section === 'drift' ? tolerance : circuit
+  return Object.fromEntries(keys(fields).map(key => [key, policy[key]]))
 }
-export function changes(before: Policy, after: Policy) {
-  const rows: ReviewRow[] = []
-  function add(key: string, label: string, previous: string, next: string) {
-    if (previous !== next) rows.push({ label, before: display(key, previous), after: display(key, next) })
+export function applyPatch(policy: Policy, section: SalesSection, patch: Patch) {
+  if ('enabled' in patch) policy.products[section as Kind] = { ...patch }
+  else Object.assign(policy, patch)
+}
+
+export function validate(form: Policy, section: SalesSection, fixed = false): Patch {
+  if (section === 'limits') {
+    const v = parse(ceilings, form)
+    if (v.order_nano === '0') throw new FieldError('order_nano', 'سقف هر سفارش باید بیشتر از صفر باشه.')
+    if (BigInt(v.auto_nano) > BigInt(v.order_nano))
+      throw new FieldError('auto_nano', 'سقف خودکار نباید از سقف هر سفارش بیشتر باشه.')
+    let previous: keyof typeof ceilings = 'order_nano'
+    for (const key of periods) {
+      if (BigInt(v[key]) < BigInt(v[previous]))
+        throw new FieldError(key, 'این سقف نباید از ' + ceilings[previous][0] + ' کمتر باشه.')
+      previous = key
+    }
+    return v
   }
-  for (const key of keys(policyFields)) add(key, policyFields[key][0], before[key], after[key])
+  if (section === 'drift') {
+    const v = parse(tolerance, form)
+    if (BigInt(v.drift_bps) > 10000n) throw new FieldError('drift_bps', 'اختلاف مجاز قیمت حداکثر ۱۰۰ درصده.')
+    return v
+  }
+  if (section === 'circuit') {
+    const v = parse(circuit, form)
+    for (const key of keys(circuit)) {
+      if (v[key] === '0') throw new FieldError(key, 'مقدار باید بیشتر از صفر باشه.')
+      if (BigInt(v[key]) >= 2n ** 31n) throw new FieldError(key, 'عدد وارد شده بیش از حد بزرگه.')
+    }
+    if (BigInt(v.warn_bps) > 10000n) throw new FieldError('warn_bps', 'آستانه هشدار حداکثر ۱۰۰ درصده.')
+    return v
+  }
+  const raw = form.products[section]
+  const value = { ...parse(pricing, raw), enabled: raw.enabled }
+  if (BigInt(value.quote_seconds) >= 2n ** 31n) throw new FieldError('quote_seconds', 'مهلت تایید بیش از حد طولانیه.')
+  if (raw.enabled) {
+    const low = BigInt(value.min_units), high = BigInt(value.max_units)
+    if (!low) throw new FieldError('min_units', 'حداقل خرید باید بیشتر از صفر باشه.')
+    if (low > high) throw new FieldError('max_units', 'حداکثر خرید از حداقل خرید کمتره.')
+    if (section === 'stars' && (low < 50n || high > 10000000n))
+      throw new FieldError(low < 50n ? 'min_units' : 'max_units', 'از ۵۰ تا ۱۰٬۰۰۰٬۰۰۰ استارز مجازه.')
+    if (section === 'premium' && ![3n, 6n, 12n].some(n => low <= n && high >= n))
+      throw new FieldError(low > 12n ? 'min_units' : 'max_units', 'دوره ۳، ۶ یا ۱۲ ماهه باید در این بازه باشه.')
+    if (section.startsWith('giveaway') && high > (section === 'giveaway_stars' ? 10000n : 24000n))
+      throw new FieldError('max_units', 'تعداد برنده‌ها بیشتر از حد مجازه.')
+    if (value.quote_seconds === '0') throw new FieldError('quote_seconds', 'مهلت تایید باید بیشتر از صفر باشه.')
+    if ((value.markup_bps === '0') === (value.markup_toman === '0'))
+      throw new FieldError(fixed ? 'markup_toman' : 'markup_bps', 'یک نوع سود مثبت انتخاب کنین.')
+  }
+  return value
+}
+export function changes(before: Policy, after: Policy, initial?: SalesSection) {
+  const rows: ReviewRow[] = []
+  function add(key: string, label: string, previous: string, next: string, first: boolean) {
+    if (first || previous !== next) rows.push({ label, before: first ? 'ثبت نشده' : display(key, previous), after: display(key, next) })
+  }
+  for (const k of keys(policyFields)) {
+    const first = initial === (k in ceilings ? 'limits' : k in tolerance ? 'drift' : 'circuit')
+    add(k, policyFields[k][0], before[k], after[k], first)
+  }
   for (const kind of products) {
     const a = before.products[kind], b = after.products[kind]
     const prefix = kinds[kind] + ' · '
-    if (a.enabled !== b.enabled) rows.push({ label: prefix + 'فروش', before: a.enabled ? 'روشن' : 'خاموش', after: b.enabled ? 'روشن' : 'خاموش' })
-    for (const key of keys(pricing)) add(key, prefix + pricing[key][0] + (key.endsWith('_units') ? ' (' + unit(kind) + ')' : ''), a[key], b[key])
+    if (a.enabled !== b.enabled || initial === kind) rows.push({ label: prefix + 'فروش آزمایشی',
+      before: initial === kind ? 'ثبت نشده' : a.enabled ? 'روشن' : 'خاموش', after: b.enabled ? 'روشن' : 'خاموش' })
+    for (const key of keys(pricing)) add(key, prefix + pricing[key][0] + (key.endsWith('_units') ? ' (' + unit(kind) + ')' : ''), a[key], b[key], initial === kind)
   }
   return rows
 }

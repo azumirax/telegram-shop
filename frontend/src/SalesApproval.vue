@@ -1,17 +1,25 @@
 <script setup lang="ts">
-import { request } from './api'
+import { ApiError, request } from './api'
 import { number } from './services'
 import OwnerProof from './OwnerProof.vue'
-import { actions, type Change, type ReviewRow, type SalesReport } from './sales'
+import { actions, sections, type Change, type ReviewRow, type SalesReport } from './sales'
 
 const props = defineProps<{ csrf: string; change: Change; rows: ReviewRow[] }>()
-const emit = defineEmits<{ saved: [SalesReport]; cancel: []; reload: []; unauthorized: [] }>()
+const emit = defineEmits<{ saved: [SalesReport]; sending: []; uncertain: []; rejected: []; cancel: []; reload: []; unauthorized: [] }>()
 const pending = defineModel<boolean>('pending', { required: true })
 async function submit(body: object, signal: AbortSignal) {
   pending.value = true
+  emit('sending')
   try {
     const result = await request<SalesReport>('sales/change', body, props.csrf, signal)
+    if (!result || !Array.isArray(result.history)) throw new Error()
     if (!signal.aborted) emit('saved', result)
+  } catch (e) {
+    if (!signal.aborted && props.change.section) {
+      if (e instanceof ApiError && [401, 403, 409, 422, 429].includes(e.status)) emit('rejected')
+      else emit('uncertain')
+    }
+    throw e
   } finally {
     if (!signal.aborted) pending.value = false
   }
@@ -20,7 +28,7 @@ async function submit(body: object, signal: AbortSignal) {
 <template>
   <section class="panel">
     <div class="split flex-wrap">
-      <h2>{{ actions[change.action] }}</h2><span class="pill neutral">نسخه {{ number(change.revision) }}</span>
+      <h2>{{ change.section ? 'مرور ' + sections[change.section] : actions[change.action] }}</h2><span class="pill neutral">نسخه {{ number(change.revision) }}</span>
     </div>
     <p class="mt-1">مقدار قبلی و جدید رو بررسی کنین.</p>
     <div class="mt-4 px-3 rounded-xl bg-pale">

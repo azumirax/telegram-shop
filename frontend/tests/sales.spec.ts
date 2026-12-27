@@ -1,7 +1,7 @@
 import { test, expect, type Page } from '@playwright/test'
 import { owner } from './fixture'
 import { id, waiting, complete, report } from './salesFixture'
-import type { Change } from '../src/sales'
+import { applyPatch, keys, policyFields, pricing, products, type Change } from '../src/sales'
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
 const open = async (page: Page, path = '') => {
@@ -9,13 +9,19 @@ const open = async (page: Page, path = '') => {
   await expect(page.locator('.sales fieldset').first()).toBeEnabled()
 }
 async function fixture(page: Page) {
-  const session = { ...owner(), services_trial: true }
+  const session = { ...owner(), services_trial: true, sales_scope: crypto.randomUUID() }
   const mock = { session, report: report(), paths: [] as string[], requests: [] as Change[],
-    passkey: false, fallback: true, changeStatus: 200, expires: 60, proofs: [] as string[] }
+    expired: false, dropReply: false, passkey: false, fallback: true, changeStatus: 200, expires: 60, proofs: [] as string[] }
   const nonce = crypto.randomUUID()
   await page.route('**/api/**', async route => {
     const req = route.request(), url = new URL(req.url())
-    if (url.pathname === '/api/session') return route.fulfill({ json: session })
+    if (url.pathname === '/api/session') return route.fulfill(mock.expired ? { status: 401 } : { json: session })
+    if (url.pathname === '/api/login') {
+      mock.expired = false
+      session.csrf = crypto.randomUUID()
+      return route.fulfill({ json: session })
+    }
+    if (url.pathname === '/api/logout') return route.fulfill({ status: 204 })
     if (!url.pathname.startsWith('/api/sales')) return route.fulfill({ status: 404 })
     mock.paths.push(req.method() + ' ' + url.pathname + url.search)
     const path = url.pathname.split('/').at(-1)
@@ -32,7 +38,15 @@ async function fixture(page: Page) {
         if (proof.assertion && !proof.password && !proof.code) mock.proofs.push('passkey')
         else if (proof.password && /^\d{6}$/.test(proof.code) && !proof.assertion) mock.proofs.push('fallback')
         if (mock.changeStatus !== 200) return route.fulfill({ status: mock.changeStatus, json: {} })
-        if (body.value) mock.report.value = body.value
+        if (body.value) {
+          const report = mock.report
+          applyPatch(report.value, body.section, body.value)
+          if (!report.completed.includes(body.section)) report.completed.push(body.section)
+          report.revision = String(BigInt(report.revision) + 1n)
+          report.history.unshift({ ...body, at: report.at!, completed: [...report.completed], paused: report.paused,
+            revision: report.revision, value: structuredClone(report.value) })
+        }
+        if (mock.dropReply) return route.abort()
       } else if (path === 'stop') {
         expect(body).toEqual({})
         mock.report.paused = true
@@ -100,6 +114,8 @@ test('sales navigation, pending approval, settled package and cost breakdown fit
   await open(page, '/' + complete)
   await expect(page.getByText(/مدیر کانال باید قرعه‌کشی/)).toBeVisible()
   await expect(page.locator('.sales')).toContainText('۲۰٬۸۲۰ تومان')
+  await expect(page.getByText('شناسه فنی تحویل')).toBeVisible()
+  await expect(page.locator('.receipt')).toHaveText(mock.report.orders[2].receipt!)
   await fits(page)
 })
 
@@ -108,7 +124,7 @@ test('a fresh fallback is required and changing limits preserves exact old and n
   await open(page)
   await button(page, 'تنظیم سقف‌ها').click()
   await page.getByLabel('سقف پرداخت خودکار').fill('۰٫۹۰۰۰۰۰۰۰۱')
-  await button(page, 'مرور تغییرها').click()
+  await button(page, 'مرور محدودیت‌ها').click()
   await expect(page.locator('.sales')).toContainText('۱٫۱۱۱۱۱۱۱۱۱')
   await expect(page.locator('.sales')).toContainText('۰٫۹۰۰۰۰۰۰۰۱')
   await challenge(page)
@@ -116,7 +132,7 @@ test('a fresh fallback is required and changing limits preserves exact old and n
   await expect(page.getByRole('alert')).toContainText('کد شش رقمی')
   expect(mock.proofs).toEqual([])
   await backup(page)
-  await expect(page.getByText('تغییر آزمایشی ثبت شد.')).toBeVisible()
+  await expect(page.getByText('محدودیت‌ها ذخیره شد.')).toBeVisible()
   expect(mock.requests).toMatchObject([{ revision: '7', confirmed: true, action: 'configure', value: { auto_nano: '900000001' } }])
   expect(mock.proofs).toEqual(['fallback'])
   await expect(page.getByLabel('رمز حساب مالک')).toHaveCount(0)
@@ -190,15 +206,216 @@ test('no sales access outside owner trial even on a direct status link', async (
 
 test('manual stop before configuration can release TON alone after fresh owner approval', async ({ page }) => {
   const mock = await fixture(page)
-  Object.assign(mock.report, { revision: '0', paused: true, cause: 'unconfigured' })
+  Object.assign(mock.report, { revision: '0', ready: false, completed: [], paused: true, cause: 'unconfigured' })
   mock.report.value.order_nano = '0'
   await open(page)
   await expect(button(page, 'ازسرگیری پرداخت‌ها')).toBeDisabled()
   await button(page, 'توقف فوری پرداخت‌ها').click()
   await button(page, 'ازسرگیری پرداخت‌ها').click()
-  await expect(page.locator('.sales')).toContainText('خرید فرگمنت تا تنظیم محدودیت‌ها بسته می‌مونه')
+  await expect(page.locator('.sales')).toContainText('خرید فرگمنت تا تکمیل تنظیمات و تایید جدا بسته می‌مونه')
   await challenge(page)
   await expect(page.getByLabel('رمز حساب مالک')).toBeVisible()
   expect(mock.requests.at(-1)?.action).toBe('resume')
+  expect(mock.proofs).toEqual([])
+})
+
+test.describe('mobile sales', () => {
+  test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
+
+  const section = (page: Page) => page.getByLabel('بخش مدیریت فروش')
+  const foreground = (page: Page) => page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+  const limits = ['۱', '۰٫۱', '۲', '۳', '۴']
+  const inputs = (page: Page) => page.locator('.sales .fields input')
+  async function fillLimits(page: Page) {
+    await section(page).selectOption('limits')
+    for (const [index, value] of limits.entries()) {
+      const field = inputs(page).nth(index)
+      await field.tap()
+      await expect(field).toBeFocused()
+      await field.fill(value)
+    }
+  }
+
+  test('review and confirm only one section, preserve other drafts and accept explicit zero drift', async ({ page }) => {
+    const mock = await fixture(page)
+    Object.assign(mock.report, { completed: [], ready: false, paused: true, cause: 'unconfigured' })
+    for (const k of keys(policyFields)) mock.report.value[k] = '0'
+    for (const k of products) {
+      const p = mock.report.value.products[k]
+      p.enabled = false
+      for (const field of keys(pricing)) p[field] = '0'
+    }
+    await open(page)
+    await section(page).selectOption('circuit')
+    await inputs(page).first().fill('۹')
+    await fillLimits(page)
+    await inputs(page).nth(2).fill('۰٫۵')
+    await button(page, 'مرور محدودیت‌ها').tap()
+    await expect(inputs(page).nth(2)).toBeFocused()
+    await expect(inputs(page).nth(2)).toHaveAttribute('aria-invalid', 'true')
+    await expect(page.getByRole('alert')).toContainText('سقف هر سفارش')
+    await inputs(page).nth(2).fill('۲')
+    await button(page, 'مرور محدودیت‌ها').tap()
+    await expect(page.locator('.sales .detail')).toHaveCount(5)
+    await challenge(page)
+    await backup(page)
+    await expect(page.getByText('محدودیت‌ها ذخیره شد.')).toBeVisible()
+    const [change] = mock.requests
+    expect(change.section).toBe('limits')
+    expect(change.change_id).toMatch(/^[a-f0-9-]{36}$/)
+    expect(change.value).toEqual({ order_nano: '1000000000', auto_nano: '100000000', minute_nano: '2000000000',
+      hour_nano: '3000000000', day_nano: '4000000000' })
+    await expect(button(page, 'ازسرگیری پرداخت‌ها')).toBeDisabled()
+    await section(page).selectOption('circuit')
+    await expect(inputs(page).first()).toHaveValue('۹')
+    await section(page).selectOption('drift')
+    await button(page, 'مرور کنترل تغییر قیمت').tap()
+    await expect(page.locator('.sales .detail')).toContainText('ثبت نشده')
+    await challenge(page)
+    await backup(page)
+    await expect(page.getByText('کنترل تغییر قیمت ذخیره شد.')).toBeVisible()
+    expect(mock.requests[1]).toMatchObject({ revision: '8', section: 'drift', value: { drift_bps: '0' } })
+    expect(mock.requests[1].change_id).not.toBe(change.change_id)
+    await section(page).selectOption('products')
+    await inputs(page).first().fill('۵۰')
+    await button(page, 'مرور استارز').tap()
+    await challenge(page)
+    await backup(page)
+    await expect(page.getByText('تنظیمات استارز ذخیره شد.')).toBeVisible()
+    expect(mock.requests[2]).toMatchObject({ section: 'stars', revision: '9' })
+    expect(mock.requests[2].value).toEqual(mock.report.value.products.stars)
+    await expect(button(page, 'ازسرگیری پرداخت‌ها')).toBeDisabled()
+    await section(page).selectOption('circuit')
+    await expect(inputs(page).first()).toHaveValue('۹')
+    await fits(page)
+  })
+
+  test('foreground latency and a session network failure keep inputs focused and editable', async ({ page }) => {
+    await fixture(page)
+    await open(page)
+    await fillLimits(page)
+    let release!: () => void
+    const hold = new Promise<void>(resolve => { release = resolve })
+    await page.route('**/api/session', async route => {
+      await hold
+      await route.abort()
+    }, { times: 1 })
+    const request = page.waitForRequest('**/api/session')
+    await foreground(page)
+    await request
+    await expect(inputs(page).last()).toBeFocused()
+    await expect(page.locator('.sales input:disabled')).toHaveCount(0)
+    await inputs(page).last().fill('۵')
+    release()
+    await expect(page.getByRole('alert')).toContainText('بررسی اتصال')
+    await expect(inputs(page).last()).toHaveValue('۵')
+    await foreground(page)
+    await expect(page.getByRole('alert')).toHaveCount(0)
+    await expect(inputs(page).last()).toHaveValue('۵')
+  })
+
+  test('only same owner gets volatile drafts after expiry and logout clears them', async ({ page }) => {
+    const mock = await fixture(page)
+    await open(page)
+    async function login() {
+      await page.locator('#username').fill('fixture')
+      await page.locator('#password').fill(crypto.randomUUID())
+      await button(page, 'ورود به پنل').click()
+      await expect(section(page)).toBeEnabled()
+    }
+    await fillLimits(page)
+    mock.expired = true
+    await foreground(page)
+    await login()
+    await expect(inputs(page).nth(1)).toHaveValue(limits[1])
+    await button(page, 'خروج').click()
+    await login()
+    await section(page).selectOption('limits')
+    await expect(inputs(page).first()).toHaveValue('3')
+    await fillLimits(page)
+    mock.session.sales_scope = crypto.randomUUID()
+    mock.expired = true
+    await foreground(page)
+    await login()
+    await section(page).selectOption('limits')
+    await expect(inputs(page).first()).toHaveValue('3')
+    expect(await page.evaluate(() => localStorage.length + sessionStorage.length)).toBe(0)
+  })
+
+  test('failed recheck blocks changes, unrelated history does not replace edits or count as confirmation', async ({ page }) => {
+    const mock = await fixture(page)
+    mock.dropReply = true
+    await open(page)
+    await fillLimits(page)
+    await button(page, 'مرور محدودیت‌ها').tap()
+    await challenge(page)
+    await backup(page)
+    const check = button(page, 'بررسی نتیجه ثبت')
+    await expect(check).toBeVisible()
+    await page.route('**/api/sales', route => route.abort(), { times: 1 })
+    await check.click()
+    await expect(button(page, 'گرفتن وضعیت تازه')).toBeVisible()
+    await expect(button(page, 'مرور محدودیت‌ها')).toBeDisabled()
+    await inputs(page).last().fill('۶')
+    mock.report.history[0].change_id = crypto.randomUUID()
+    await check.click()
+    await expect(page.getByText(/ثبت این تغییر توی سابقه تایید نشد/)).toBeVisible()
+    await expect(inputs(page).last()).toHaveValue('۶')
+    await button(page, 'مرور محدودیت‌ها').tap()
+    await challenge(page)
+    await expect(page.getByLabel('رمز حساب مالک')).toBeVisible()
+    expect(mock.requests[1].revision).toBe('8')
+    expect(mock.requests[0].change_id).not.toEqual(mock.requests[1].change_id)
+    expect(mock.proofs).toHaveLength(1)
+  })
+
+  test('visibility during a simulated passkey and lost response require history reconciliation without resend', async ({ page }) => {
+    const mock = await fixture(page)
+    mock.dropReply = mock.passkey = true
+    await page.addInitScript(() => {
+      // Playwright WebKit on Linux may not provide a platform authenticator.
+      if (!window.PublicKeyCredential) Object.defineProperty(window, 'PublicKeyCredential', { value: class {} })
+      if (!navigator.credentials) Object.defineProperty(navigator, 'credentials', { value: {} })
+      navigator.credentials.get = async options => {
+        if (options?.publicKey?.userVerification !== 'required') throw new Error()
+        document.dispatchEvent(new Event('visibilitychange'))
+        const result = Object.create(PublicKeyCredential.prototype)
+        result.toJSON = () => ({ type: 'public-key' })
+        return result
+      }
+    })
+    await open(page)
+    await fillLimits(page)
+    await button(page, 'مرور محدودیت‌ها').tap()
+    await challenge(page)
+    await button(page, 'تایید با کلید عبور').click()
+    await expect(button(page, 'بررسی نتیجه ثبت')).toBeVisible()
+    await expect(inputs(page).first()).toHaveValue('۱')
+    await expect(button(page, 'مرور محدودیت‌ها')).toBeDisabled()
+    await button(page, 'بررسی نتیجه ثبت').click()
+    await expect(page.getByText(/نتیجه از سابقه تایید شد/)).toBeVisible()
+    expect(mock.paths.at(-1)).toBe('GET /api/sales')
+    expect(mock.proofs).toEqual(['passkey'])
+    expect(mock.requests).toHaveLength(1)
+  })
+})
+
+test('history rollback only proposes the selected section at the current revision', async ({ page }) => {
+  const mock = await fixture(page)
+  const previous = report().value
+  previous.drift_bps = '0'
+  previous.products.stars.min_units = '100'
+  mock.report.history.push({ at: mock.report.at!, value: previous, revision: '6', completed: ['drift', 'stars'],
+    action: 'configure', reason: 'مرحله قبل', change_id: null, section: null, paused: true })
+  await open(page)
+  await button(page, 'سابقه تغییرات').click()
+  await page.locator('.sales summary').click()
+  await button(page, 'مرور بازگردانی کنترل تغییر قیمت').click()
+  await expect(page.locator('.sales .detail')).toHaveCount(1)
+  await challenge(page)
+  await expect(page.getByLabel('رمز حساب مالک')).toBeVisible()
+  const [change] = mock.requests
+  expect(change).toMatchObject({ section: 'drift', revision: '7', action: 'configure' })
+  expect(change.value).toEqual({ drift_bps: '0' })
   expect(mock.proofs).toEqual([])
 })

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { CircleStop, RefreshCw, ShieldCheck } from '@lucide/vue'
 import { ApiError, request } from './api'
 import { latin, stamp } from './business'
@@ -8,11 +8,11 @@ import { failureText, toman } from './ton'
 import CostBreakdown from './CostBreakdown.vue'
 import { conversion, supplyTotal } from './tonOperations'
 import SalesApproval from './SalesApproval.vue'
-import { actions, ceilings, changes, circuit, draft, keys, kinds, parseSupply, payment, periods, policyFields,
-  pricing, products, remainder, salesLink, supplyFields, supplyMethod, supplyRows, tolerance, ton, unit, validate,
-  type Change, type Kind, type Order, type Policy, type ReviewRow, type SalesReport, type Supply } from './sales'
+import { actions, applyPatch, ceilings, changes, circuit, draft, keys, kinds, parseSupply, payment, periods, policyFields,
+  pricing, products, remainder, salesLink, scale, sections, sectionValue, shared, FieldError, supplyFields, supplyMethod, supplyRows, tolerance, ton, unit, validate,
+  type Change, type Kind, type Order, type Policy, type ReviewRow, type SalesMemory, type SalesReport, type SalesSection, type Supply } from './sales'
 
-const props = defineProps<{ csrf: string }>()
+const props = defineProps<{ csrf: string; memory: SalesMemory }>()
 const pending = defineModel<boolean>('pending', { required: true })
 const emit = defineEmits<{ unauthorized: []; device: [] }>()
 const tabs = {
@@ -30,7 +30,7 @@ const error = ref(''), success = ref(''), stale = ref(false), checked = ref('')
 const review = shallowRef<{ change: Change; rows: ReviewRow[] }>()
 const product = computed(() => form.value!.products[selected.value])
 const reasons: Record<string, string> = {
-  unconfigured: 'هنوز محدودیت‌ها تنظیم نشدن.', manual: 'توقف دستی مالک', security: 'مغایرت امنیتی',
+  unconfigured: 'آماده‌سازی فروش کامل نشده.', manual: 'توقف دستی مالک', security: 'مغایرت امنیتی',
   failures: 'خطاهای مالی پیاپی', '': 'بدون توقف',
 }
 const outcomes: Record<string, string> = {
@@ -39,7 +39,14 @@ const outcomes: Record<string, string> = {
   security: 'اطلاعات پرداخت با سفارش یکی نیست', delivered: 'تحویل تایید شده', rejected: 'تحویل رد شده',
   expired: 'مهلت سفارش تموم شده', price: 'هزینه سفارش تغییر کرده', paused: 'پرداخت تازه متوقفه', unavailable: 'خدمت در دسترس نیست',
 }
-const configured = computed(() => !!data.value && data.value.value.order_nano !== '0')
+const configured = computed(() => data.value?.ready === true)
+const current = computed(() => tab.value === 'limits' || tab.value === 'drift' || tab.value === 'circuit'
+  ? tab.value : selected.value)
+const prepared = computed(() => products.filter(k => data.value?.value.products[k].enabled))
+const fieldError = shallowRef<FieldError>()
+const warning = ref('')
+const uncertain = shallowRef(props.memory.uncertain)
+const blocked = computed(() => !!uncertain.value || stale.value)
 const reason = computed(() => data.value?.cause === 'unconfigured' && configured.value
   ? 'تنظیمات آماده‌ست و منتظر تایید شروع آزمایشی هستیم.'
   : reasons[data.value?.cause ?? ''] ?? 'پرداخت نیاز به بررسی داره.')
@@ -57,7 +64,8 @@ const order = computed(() => rows.value.find(o => o.id === detail.value))
 const available = computed(() => data.value ? ton(remainder(data.value.stock.nano, data.value.stock.held)) : '—')
 const previous = computed(() => data.value?.history.map((change, i, rows) => ({
   ...change, title: actions[change.action as keyof typeof actions] ?? reasons[change.action] ?? 'تغییر وضعیت',
-  rows: rows[i + 1] ? changes(rows[i + 1].value, change.value) : [],
+  rows: rows[i + 1] ? changes(rows[i + 1].value, change.value,
+    change.section && !rows[i + 1].completed.includes(change.section) ? change.section : undefined) : [],
 })) ?? [])
 let active: AbortController | undefined
 
@@ -65,7 +73,12 @@ function emptySupply(): Supply {
   return { method: 'ton', source: '', nano: '', purchase_toman: '', trade_toman: '0', withdrawal_toman: '0',
     conversion_toman: '0', other_toman: '0', reference_toman: '', usdt_micro: '' }
 }
-function clear() { error.value = success.value = '' }
+function clear() {
+  fieldError.value = undefined
+  warning.value = ''
+  if (!stale.value) error.value = ''
+  success.value = ''
+}
 function overview(target: Tab) {
   if (pending.value || review.value) return
   clear()
@@ -75,29 +88,82 @@ function overview(target: Tab) {
   }
   tab.value = target
 }
-function populate(v: Policy) {
-  form.value = draft(v)
-  for (const k of products) fixed.value[k] = v.products[k].markup_toman !== '0'
+function resetSection() {
+  const k = current.value
+  applyPatch(form.value!, k, sectionValue(draft(data.value!.value), k))
+  if (tab.value === 'products') fixed.value[selected.value] = product.value.markup_toman !== '0'
+  clear()
 }
-function accept(next: SalesReport, msg = '') {
-  if (next.trial !== true || next.connected !== false) {
+function edits(): SalesMemory['draft'] {
+  if (!data.value || !form.value) return props.memory.draft
+  const before = draft(data.value.value)
+  const changes: Partial<Record<SalesSection, ReturnType<typeof sectionValue>>> = {}
+  for (const k of keys(sections)) {
+    const patch = sectionValue(form.value, k)
+    if (JSON.stringify(patch) !== JSON.stringify(sectionValue(before, k)) ||
+        ('enabled' in patch && fixed.value[k as Kind] !== (before.products[k as Kind].markup_toman !== '0')))
+      changes[k] = patch
+  }
+  return { changes, fixed: { ...fixed.value }, current: tab.value === 'products' || policyKeys.value.length ? current.value : undefined }
+}
+function savedMessage(section: SalesSection) {
+  return (section in kinds ? 'تنظیمات ' : '') + sections[section] + ' ذخیره شد.'
+}
+function sending() {
+  const change = review.value?.change
+  if (!change?.section || !change.change_id) return
+  uncertain.value = { section: change.section, revision: change.revision, change_id: change.change_id,
+    snapshot: JSON.stringify(sectionValue(form.value!, change.section)) }
+}
+function unconfirmed() {
+  review.value = undefined
+  window.scrollTo(0, 0)
+}
+function accept(next: SalesReport, msg = '', saved?: SalesSection, reconcile = false) {
+  if (next.trial !== true || next.connected !== false || !Array.isArray(next.completed) || typeof next.ready !== 'boolean') {
     data.value = undefined
     error.value = 'وضعیت آزمایشی تایید نشد.'
     return
   }
+  const local = edits()
+  const check = uncertain.value
+  if (check && reconcile) {
+    const applied = next.history.some(h => h.action === 'configure' && h.change_id === check.change_id &&
+      h.section === check.section && BigInt(h.revision) === BigInt(check.revision) + 1n)
+    if (applied) {
+      msg = savedMessage(check.section) + ' نتیجه از سابقه تایید شد.'
+      if (JSON.stringify(local?.changes[check.section]) === check.snapshot) saved = check.section
+    } else warning.value = 'ثبت این تغییر توی سابقه تایید نشد. ورودی‌ها رو با آخرین نسخه مقایسه کنین و برای ثبت دوباره تایید بدین.'
+    uncertain.value = undefined
+  }
+  if (!data.value && !detail.value && local?.current) {
+    const k = local.current
+    if (k === 'limits' || k === 'drift' || k === 'circuit') tab.value = k
+    else { selected.value = k; tab.value = 'products' }
+  }
+  const merged = draft(next.value)
+  for (const k of products) fixed.value[k] = merged.products[k].markup_toman !== '0'
+  if (local) for (const k of keys(local.changes)) {
+    if (k === saved) continue
+    applyPatch(merged, k, local.changes[k]!)
+    if (k in kinds) fixed.value[k as Kind] = local.fixed[k as Kind]
+  }
   data.value = next
-  populate(next.value)
+  form.value = merged
   supply.value = emptySupply()
   review.value = undefined
   checked.value = stamp(new Date().toISOString())
   stale.value = false
+  error.value = ''
   success.value = msg
 }
 function complete(next: SalesReport) {
+  const section = review.value?.change.section
+  uncertain.value = undefined
   clear()
   tab.value = 'overview'
   detail.value = query.value = ''
-  accept(next, 'تغییر آزمایشی ثبت شد.')
+  accept(next, section ? savedMessage(section) : 'تغییر آزمایشی ثبت شد.', section)
   window.scrollTo(0, 0)
 }
 async function sync(method: 'refresh' | 'stop' | 'status' = 'refresh') {
@@ -119,7 +185,7 @@ async function sync(method: 'refresh' | 'stop' | 'status' = 'refresh') {
       if (!next.paused) throw new Error()
     }
     accept(next, method === 'stop' ? 'پرداخت تازه متوقف شد. پیگیری سفارش‌های قبلی ادامه داره.' :
-      method === 'status' ? 'وضعیت همین سفارش بررسی شد. پرداختی انجام نشد.' : '')
+      method === 'status' ? 'وضعیت همین سفارش بررسی شد. پرداختی انجام نشد.' : '', undefined, method === 'refresh')
   } catch (e) {
     if (control.signal.aborted) return
     stale.value = true
@@ -132,7 +198,11 @@ async function sync(method: 'refresh' | 'stop' | 'status' = 'refresh') {
     if (!control.signal.aborted) { pending.value = false; stopping.value = false }
   }
 }
-onBeforeUnmount(() => active?.abort())
+onBeforeUnmount(() => {
+  active?.abort()
+  props.memory.draft = edits()
+  props.memory.uncertain = uncertain.value
+})
 onMounted(() => {
   if (start?.status) history.replaceState(history.state, '', '#sales/' + start.id)
   void sync(start?.status ? 'status' : 'refresh')
@@ -145,17 +215,35 @@ function inspect(id: string) {
   void sync()
 }
 function confirm(action: Change['action'], rows: ReviewRow[], extra: Partial<Change> = {}) {
-  if (pending.value || stale.value || review.value || !data.value) return
+  if (pending.value || blocked.value || review.value || !data.value) return
   clear()
   if (!rows.length) { error.value = 'چیزی تغییر نکرده.'; return }
   review.value = { change: { action, confirmed: true, reason: '', revision: data.value.revision, ...extra }, rows }
   window.scrollTo(0, 0)
 }
-function configure(value?: Policy) {
+function configure(section: SalesSection, previous?: Policy) {
+  clear()
   try {
-    const next = validate(value ? draft(value) : form.value!)
-    confirm('configure', changes(data.value!.value, next), { value: next })
-  } catch (e) { error.value = (e as Error).message }
+    const report = data.value!
+    const patch = validate(previous ? draft(previous) : form.value!, section, fixed.value[selected.value])
+    const next = { ...report.value, products: { ...report.value.products } }
+    applyPatch(next, section, patch)
+    const first = !report.completed.includes(section) && (!('enabled' in patch) || patch.enabled ||
+      keys(pricing).some(k => patch[k] !== '0'))
+    confirm('configure', changes(report.value, next, first ? section : undefined),
+      { section, change_id: crypto.randomUUID(), value: patch })
+  } catch (e) {
+    if (!(e instanceof FieldError) || previous) {
+      error.value = e instanceof FieldError ? e.message : 'مرور امن ممکن نیست. اتصال امن پنل رو بررسی کنین.'
+      return
+    }
+    fieldError.value = e
+    void nextTick(() => {
+      const input = document.querySelector<HTMLInputElement>('.sales input[aria-invalid="true"]')
+      input?.focus({ preventScroll: true })
+      input?.scrollIntoView({ block: 'center' })
+    })
+  }
 }
 function addSupply() {
   try {
@@ -173,7 +261,7 @@ function addSupply() {
 function resume() {
   confirm('resume', [{ label: 'پرداخت تازه', before: 'متوقف · ' + reason.value, after: configured.value
     ? 'رفع توقف پرداخت‌های آزمایشی فرگمنت و ارسال تون در محدوده تنظیمات هر خدمت'
-    : 'رفع توقف ارسال تون طبق تنظیمات قبلی · خرید فرگمنت تا تنظیم محدودیت‌ها بسته می‌مونه' }])
+    : 'رفع توقف ارسال تون طبق تنظیمات قبلی · خرید فرگمنت تا تکمیل تنظیمات و تایید جدا بسته می‌مونه' }])
 }
 function decide(item: Order, action: 'approve' | 'reject') {
   confirm(action, [
@@ -197,19 +285,25 @@ function decide(item: Order, action: 'approve' | 'reject') {
     </header>
     <div v-if="error && (!data || stale)" class="warning mb-4" role="alert">{{ error }}
       <button class="underline" :disabled="pending" @click="sync()">گرفتن وضعیت تازه</button></div>
+    <p v-if="warning" class="warning mb-4" role="alert">{{ warning }}</p>
     <p v-if="success" class="success mb-4" role="status">{{ success }}</p>
     <p v-if="!data && !error" role="status">داریم اطلاعات فروش رو می‌گیریم…</p>
+    <div class="warning mb-4" role="alert" v-if="uncertain && !review">
+      جواب ثبت {{ sections[uncertain.section] }} نرسید. عددها رو نگه داشتیم. اول نتیجه همین تغییر رو بررسی کنین.
+      <button class="btn white" :disabled="pending" @click="sync()">بررسی نتیجه ثبت</button>
+    </div>
     <SalesApproval v-if="review" :change="review.change" :rows="review.rows" :csrf="csrf"
       v-model:pending="pending" @cancel="review = undefined" @reload="sync()" @saved="complete"
+      @sending="sending" @uncertain="unconfirmed" @rejected="uncertain = undefined"
       @unauthorized="emit('unauthorized')" />
-    <template v-else-if="data && form && !stale">
+    <template v-else-if="data && form">
       <div v-if="data.paused" class="warning mb-4 split flex-wrap">
         <span>پرداخت تازه فرگمنت متوقفه · {{ reason }} پیگیری‌های قبلی ادامه دارن.
           <template v-if="data.cause !== 'unconfigured'">ارسال تازه تون هم متوقفه.</template>
           <template v-if="!configured && data.cause === 'manual'">ازسرگیری فعلا فقط روی ارسال تون اثر داره.</template>
-          <template v-else-if="!configured">برای شروع خرید فرگمنت، اول محدودیت‌ها و توقف خودکار رو تنظیم کنین.</template>
+          <template v-else-if="!configured">برای شروع، سه بخش مشترک و حداقل یک خدمت رو تکمیل کنین.</template>
         </span>
-        <button class="btn white" :disabled="pending || (!configured && data.cause !== 'manual')" @click="resume">ازسرگیری پرداخت‌ها</button>
+        <button class="btn white" :disabled="pending || blocked || (!configured && data.cause !== 'manual')" @click="resume">ازسرگیری پرداخت‌ها</button>
       </div>
       <div class="subnav desktop-sales">
         <button v-for="(title,id) in tabs" :key="id" :disabled="pending" :aria-current="tab === id ? 'page' : undefined"
@@ -222,6 +316,21 @@ function decide(item: Order, action: 'approve' | 'reject') {
       <fieldset :disabled="pending" class="min-w-0">
         <div class="split mb-4 flex-wrap"><h2>{{ tabs[tab] }}</h2>
           <span class="pill neutral">نسخه {{ number(data.revision) }} · آزمایشی</span></div>
+        <section v-if="tab === 'overview'" class="panel mb-4">
+          <h3>آماده‌سازی فروش</h3>
+          <div class="detail" v-for="(label,k) in shared" :key="k">
+            <span>{{ label }}</span>
+            <b>{{ data.completed.includes(k) ? 'تکمیل شده' : 'ثبت نشده' }}</b>
+          </div>
+          <div class="detail">
+            <span>خدمات و قیمت فروش</span>
+            <b>{{ prepared.length ? number(String(prepared.length)) + ' خدمت آماده' : 'بدون خدمت آماده' }}</b>
+          </div>
+          <p v-if="!configured" class="hint mt-3">برای شروع، سه بخش مشترک و حداقل یک خدمت رو تکمیل کنین.
+            ثبت هر بخش جداست. شروع پرداخت به تایید جداگانه نیاز داره.</p>
+          <p v-else-if="data.paused" class="hint mt-3">تنظیمات کامل شده. برای شروع آزمایشی، وضعیت توقف رو بررسی و ازسرگیری رو جدا تایید کنین.</p>
+          <div class="actions"><button class="btn white" @click="overview('products')">رفتن به خدمات و قیمت فروش</button></div>
+        </section>
         <div v-if="tab === 'overview' || tab === 'wallet'" class="stats">
           <div class="panel"><div><small>موجودی کیف خرید</small><strong><bdi>{{ ton(data.stock.nano) }}</bdi></strong></div></div>
           <div class="panel"><div><small>تعهد سفارش‌های باز</small><strong><bdi>{{ ton(data.stock.held) }}</bdi></strong></div></div>
@@ -242,9 +351,9 @@ function decide(item: Order, action: 'approve' | 'reject') {
             <h2>خرید از فرگمنت</h2>
             <div class="detail"><span>اتصال بیرونی</span>قطع · شبیه‌سازی</div>
             <div v-for="(name,k) in kinds" :key="k" class="detail">
-              <span>{{ name }}</span>{{ data.value.products[k].enabled ? 'روشن در آزمایش' : 'خاموش' }}</div>
+              <span>{{ name }}</span>{{ !data.value.products[k].enabled ? 'خاموش' :
+                data.paused || !configured ? 'آماده · پرداخت متوقفه' : 'روشن در آزمایش' }}</div>
             <div class="actions">
-              <button class="btn white" @click="overview('products')">تنظیم قیمت فروش</button>
               <button class="btn white" @click="overview('limits')">تنظیم سقف‌ها</button>
             </div>
           </section>
@@ -273,7 +382,7 @@ function decide(item: Order, action: 'approve' | 'reject') {
             <p class="hint">اختلاف با نرخ مرجع فقط برای گزارشه. هزینه‌ای که در مبلغ اصلی هست رو دوباره ثبت نکنین.</p>
             <div v-if="data.stock.held !== '0'" class="warning mt-4">تا وقتی موجودی رزرو شده، ثبت تامین بسته‌ست.
               <button class="underline" @click="sync()">گرفتن وضعیت تازه</button></div>
-            <button v-else class="btn mt-4" @click="addSupply">مرور تامین</button>
+            <button v-else class="btn mt-4" :disabled="blocked" @click="addSupply">مرور تامین</button>
           </section>
           <section class="panel mt-4">
             <h3>سابقه تهیه موجودی</h3>
@@ -286,14 +395,15 @@ function decide(item: Order, action: 'approve' | 'reject') {
           </section>
         </template>
         <section v-else-if="tab === 'products' || policyKeys.length" class="panel">
-          <p v-if="!configured" class="warning mb-4">هنوز تنظیمی ثبت نشده. حدها و توقف خودکار رو تنظیم کنین. صفر به معنی نامحدود نیست.</p>
+          <p class="hint mb-4">{{ sections[current] }} · {{ data.completed.includes(current) ? 'ثبت شده' : 'ثبت نشده' }}</p>
+          <p v-if="tab !== 'products'" class="hint">فقط مقدارهای همین بخش رو بررسی می‌کنیم. صفر به معنی نامحدود نیست.</p>
           <template v-if="tab === 'products'">
             <div class="fields">
-              <label>خدمت<select class="field" v-model="selected">
+              <label>خدمت<select class="field" v-model="selected" @change="clear">
                 <option v-for="(name,k) in kinds" :key="k" :value="k">{{ name }}</option></select></label>
-              <label>فروش آزمایشی<select class="field" v-model="product.enabled">
+              <label>فروش آزمایشی<select class="field" v-model="product.enabled" @change="clear">
                 <option :value="false">خاموش</option><option :value="true">روشن</option></select>
-                <small>توقف فروش روی پیگیری سفارش‌های باز اثر نداره.</small></label>
+                <small>روشن بودن این خدمت فقط با تکمیل تنظیمات و رفع توقف اثر داره. پیگیری سفارش‌های باز ادامه پیدا می‌کنه.</small></label>
             </div>
             <p v-if="selected.startsWith('giveaway')" class="warning">خرید فقط برای بسته‌ست. شروع قرعه‌کشی در تلگرام با مدیر کاناله.
               محدودیت اینجا برای تعداد برنده‌هاست. ترکیب بسته هم باید تایید بشه.
@@ -303,11 +413,14 @@ function decide(item: Order, action: 'approve' | 'reject') {
             <p v-else-if="selected === 'premium'">فقط اشتراک ۳، ۶ و ۱۲ ماهه در بازه انتخابی بررسی می‌شه.</p>
             <p v-else>بازه آزمایشی از ۵۰ تا ۱۰٬۰۰۰٬۰۰۰ استارزه.</p>
             <div class="fields">
-              <label>روش تعیین سود<select class="field" v-model="fixed[selected]" @change="product.markup_bps = product.markup_toman = '0'">
+              <label>روش تعیین سود<select class="field" v-model="fixed[selected]" @change="product.markup_bps = product.markup_toman = '0'; clear()">
                 <option :value="false">درصدی</option><option :value="true">مبلغ ثابت هر سفارش</option></select></label>
               <template v-for="(field,k) in pricing" :key="k">
                 <label v-if="k !== (fixed[selected] ? 'markup_bps' : 'markup_toman')">{{ field[0] }} {{ k.endsWith('_units') ? '(' + unit(selected) + ')' : '' }}
-                  <input class="field" inputmode="decimal" maxlength="22" dir="ltr" v-model="product[k]"><small>{{ field[1] }}</small></label>
+                  <input class="field" :inputmode="scale(k) ? 'decimal' : 'numeric'" maxlength="22" dir="ltr" v-model="product[k]"
+                    :aria-invalid="fieldError?.key === k" :aria-describedby="fieldError?.key === k ? 'sales-error' : undefined" @input="clear">
+                  <small v-if="fieldError?.key === k" id="sales-error" role="alert">{{ fieldError.message }}</small>
+                  <small>{{ field[1] }}</small></label>
               </template>
             </div>
             <p class="hint">فاصله دریافت نرخ نمایشی تتر از تنظیمات خرید تون قابل تغییره. نرخ نمایشی جای هزینه واقعی تهیه رو نمی‌گیره.</p>
@@ -323,14 +436,16 @@ function decide(item: Order, action: 'approve' | 'reject') {
             <p v-if="tab === 'circuit'" class="warning">مغایرت امنیتی، پرداخت رو همون لحظه متوقف می‌کنه. برای ازسرگیری به تایید دوباره مالک نیاز داریم.</p>
             <div class="fields">
               <label v-for="k in policyKeys" :key="k">{{ policyFields[k][0] }}
-                <input class="field" inputmode="decimal" maxlength="30" dir="ltr" v-model="form[k]">
+                <input class="field" :inputmode="scale(k) ? 'decimal' : 'numeric'" maxlength="30" dir="ltr" v-model="form[k]"
+                  :aria-invalid="fieldError?.key === k" :aria-describedby="fieldError?.key === k ? 'sales-error' : undefined" @input="clear">
+                <small v-if="fieldError?.key === k" id="sales-error" role="alert">{{ fieldError.message }}</small>
                 <small>{{ policyFields[k][1] }}</small></label>
             </div>
           </template>
-          <p class="hint mt-3">همه تغییرهای قیمت، محدودیت، اختلاف قیمت و توقف خودکار با هم مرور و تایید می‌شن.</p>
+          <p class="hint mt-3">فقط {{ sections[current] }} ذخیره می‌شه. تغییرهای ثبت نشده بخش‌های دیگه تا وقتی این صفحه بازه نگه داشته می‌شن.</p>
           <div class="actions">
-            <button class="btn" @click="configure()">مرور تغییرها</button>
-            <button class="btn white" @click="populate(data.value); clear()">برگشت به نسخه ذخیره‌شده</button>
+            <button class="btn" :disabled="blocked" @click="configure(current)">مرور {{ sections[current] }}</button>
+            <button class="btn white" @click="resetSection">برگشت به نسخه ذخیره‌شده</button>
           </div>
         </section>
         <section v-else-if="tab === 'history'" class="panel">
@@ -341,7 +456,10 @@ function decide(item: Order, action: 'approve' | 'reject') {
             <div class="detail"><span>پرداخت</span>{{ entry.paused ? 'متوقف' : 'آزمایشی' }}</div>
             <div v-for="row in entry.rows" :key="row.label" class="detail"><span>{{ row.label }}</span>
               <b><bdi>{{ row.before }}</bdi> ← <bdi>{{ row.after }}</bdi></b></div>
-            <button v-if="entry.revision !== data.revision && entry.value.order_nano !== '0'" class="btn white mt-4" @click="configure(entry.value)">مرور بازگردانی تنظیمات</button>
+            <div v-if="entry.revision !== data.revision" class="actions">
+              <button v-for="k in entry.completed" :key="k" class="btn white" :disabled="blocked"
+                @click="configure(k, entry.value)">مرور بازگردانی {{ sections[k] }}</button>
+            </div>
           </details>
         </section>
         <section v-else-if="detail" class="panel">
@@ -361,8 +479,8 @@ function decide(item: Order, action: 'approve' | 'reject') {
             <template v-if="order.needs_approval">
               <p class="warning">مبلغ از سقف خودکار بیشتره. تایید شما فقط برای همین سفارشه. سقف‌های قطعی دوباره بررسی می‌شن.</p>
               <div class="actions">
-                <button class="btn" :disabled="data.paused" @click="decide(order,'approve')">تایید همین سفارش</button>
-                <button class="btn white" @click="decide(order,'reject')">رد پیش از ارسال</button>
+                <button class="btn" :disabled="blocked || data.paused" @click="decide(order,'approve')">تایید همین سفارش</button>
+                <button class="btn white" :disabled="blocked" @click="decide(order,'reject')">رد پیش از ارسال</button>
               </div>
             </template>
             <template v-else-if="order.state === 'unknown' || order.state === 'reserved'">
@@ -373,6 +491,9 @@ function decide(item: Order, action: 'approve' | 'reject') {
             </template>
             <template v-else-if="order.state === 'delivered' || order.state === 'failed' && order.fee !== null">
               <p v-if="order.winners && order.state === 'delivered'" class="success">بسته خریداری شد. مدیر کانال باید قرعه‌کشی رو در تلگرام شروع کنه.</p>
+              <div v-if="order.state === 'delivered' && order.receipt" class="detail">
+                <span>شناسه فنی تحویل</span><bdi class="select-all receipt" dir="ltr">{{ order.receipt }}</bdi>
+              </div>
               <h3 class="mt-5">هزینه‌ها و سود نهایی</h3>
               <CostBreakdown v-if="order.breakdown" :parts="order.breakdown" />
               <div class="detail"><span>هزینه‌های جانبی داخل بهای تامین</span>{{ toman(order.extras) }}</div>
@@ -398,7 +519,7 @@ function decide(item: Order, action: 'approve' | 'reject') {
             <button class="btn white" @click="inspect(item.id)">مشاهده جزئیات سفارش</button>
           </article>
         </section>
-        <p v-if="error" role="alert" class="warning mt-4">{{ error }}</p>
+        <p v-if="error && !stale" role="alert" class="warning mt-4">{{ error }}</p>
       </fieldset>
     </template>
   </div>
@@ -407,6 +528,9 @@ function decide(item: Order, action: 'approve' | 'reject') {
 .urgent:not(:disabled) { background:#a73433 }
 .urgent:not(:disabled):hover { background:#902823 }
 .fields { display:grid; gap:16px; margin:16px 0; grid-template-columns:repeat(2,minmax(0,1fr)) }
+.receipt { overflow-wrap:anywhere }
+.fields input[aria-invalid=true] { border-color:#a73433 }
+.fields #sales-error { color:#a73433; font-weight:600 }
 .fields label { min-width:0 }
 .fields small { display:block; font-weight:400; margin-top:5px; color:var(--color-muted) }
 .sales :deep(.detail) { flex-wrap:wrap }
@@ -415,6 +539,7 @@ function decide(item: Order, action: 'approve' | 'reject') {
 .mobile-sales { display:none }
 summary { cursor:pointer; color:var(--color-brand); font-weight:600 }
 @media(max-width:760px) {
+  .sales .field { font-size:16px; scroll-margin-block:90px }
   .fields,.sales .stats { grid-template-columns:minmax(0,1fr) }
   .sales .stats .panel div { width:100%; display:flex; justify-content:space-between; gap:10px; align-items:baseline; flex-wrap:wrap }
   .desktop-sales { display:none }

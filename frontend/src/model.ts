@@ -21,6 +21,7 @@ export interface Appearance {
 }
 
 export interface Session {
+  sales_scope?: string | null
   services_trial?: boolean
   csrf: string
   role: Role

@@ -15,6 +15,7 @@ const order: Order = {
 }
 export function report(): SalesReport {
   return {
+    completed: ['limits', 'drift', 'circuit', 'stars', 'premium', 'giveaway_stars', 'giveaway_premium'], ready: true,
     at, revision: '7', trial: true, connected: false, paused: false, cause: '',
     stock: { nano: '9007199254740993', held: '2456789123', cost: '30000000000' },
     used: { minute_nano: '2456789123', hour_nano: '2456789123', day_nano: '2456789123' },
@@ -30,7 +31,7 @@ export function report(): SalesReport {
     orders: [
       { ...order },
       { ...order, id: waiting, needs_approval: true, state: 'reserved', reason: 'wait' },
-      { ...order, id: complete, amount: '6', kind: 'giveaway_premium', state: 'delivered', reason: 'delivered',
+      { ...order, id: complete, receipt: '0123456789abcdef'.repeat(6), amount: '6', kind: 'giveaway_premium', state: 'delivered', reason: 'delivered',
         cost: '158000', fee: '180', fee_units: '1700000', profit: '20820', extras: '8000',
         breakdown: { purchase_toman: '150000', trade_toman: '1000', withdrawal_toman: '2000',
           conversion_toman: '4000', other_toman: '1000' } },

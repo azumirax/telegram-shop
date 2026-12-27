@@ -15,7 +15,7 @@ import Activity from './Activity.vue'
 import { roleNames, shopTitle, today, type Section } from './model'
 import { usePanel } from './usePanel'
 
-const { state, allowed, section, pending, checking, unavailable, notice, saved, expired,
+const { state, allowed, section, pending, checking, unavailable, notice, saved, expired, salesMemory,
   refresh, enter, save, logout } = usePanel()
 const more = ref<HTMLDialogElement>()
 const overflow = (item: Section) => allowed.value.length > 5 && (item === 'access' || item === 'appearance' || (allowed.value.length > 6 && item === 'history'))
@@ -114,7 +114,7 @@ async function navigate(target: Section) {
         </div>
         <div class="flex items-center gap-2"><CalendarDays />{{ today() }}</div>
       </header>
-      <div v-if="section && allowed.includes(section)" :key="state.csrf + section + state.revision" class="work">
+      <div v-if="section && allowed.includes(section)" :key="state.csrf + section + (section === 'sales' ? state.sales_scope ?? '' : state.revision)" class="work">
         <p v-if="notice" class="warning mb-4" role="alert">{{ notice }}</p>
         <Appearance v-if="section === 'appearance' && state.appearance" :data="state.appearance"
           :shop-name="state.shop_name" :bot-url="state.bot_url" />
@@ -128,7 +128,7 @@ async function navigate(target: Section) {
         </template>
         <template v-else-if="section === 'sales' && state.services_trial && state.role === 'owner'">
           <OwnerDevice v-if="device" :csrf="state.csrf" @close="showDevice(false)" @unauthorized="refresh(section)" />
-          <Sales v-else :csrf="state.csrf" v-model:pending="pending" @unauthorized="refresh(section)" @device="showDevice(true)" />
+          <Sales v-else :csrf="state.csrf" :memory="salesMemory" v-model:pending="pending" @unauthorized="refresh(section)" @device="showDevice(true)" />
         </template>
         <Finance v-else-if="section === 'finance'" :section="section"
           :services-trial="state.services_trial" :owner="state.role === 'owner'" :credit="state.role === 'owner' || state.permissions.includes('wallet.credit')"

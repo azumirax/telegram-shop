@@ -1,4 +1,4 @@
-import { salesLink } from './sales'
+import { salesLink, type SalesMemory } from './sales'
 import { serviceLink } from './services'
 import { computed, onMounted, onUnmounted, ref, shallowRef } from 'vue'
 import { api, ApiError, errorMessage } from './api'
@@ -15,7 +15,16 @@ export function usePanel() {
   const saved = ref(false)
   const expired = ref(false)
 
-  function reset() {
+  // Keep drafts only in this tab's memory, scoped to the authenticated owner.
+  const salesMemory = shallowRef<SalesMemory>({})
+  let scope: string | null = null
+  let foreground = 0, restoreSales = false
+  function reset(expiry = false) {
+    restoreSales = expiry && section.value === 'sales'
+    if (!expiry || !scope) {
+      salesMemory.value = {}
+      scope = null
+    }
     section.value = undefined
     state.value = undefined
     notice.value = ''
@@ -27,6 +36,11 @@ export function usePanel() {
     const ton = !state.value && location.hash === '#ton' && next.role === 'owner'
     const service = !state.value && next.role === 'owner' && next.services_trial ? serviceLink(location.hash) : undefined
     const sales = !state.value && next.role === 'owner' && next.services_trial && (location.hash === '#passkey' || salesLink(location.hash))
+    const owner = next.role === 'owner' && next.services_trial
+    const nextScope = owner && next.sales_scope || null
+    if (!owner || nextScope !== scope || (!nextScope && state.value?.csrf !== next.csrf)) salesMemory.value = {}
+    if (!state.value && restoreSales && nextScope && salesMemory.value.draft) destination = 'sales'
+    scope = nextScope
     state.value = next
     section.value = destination ?? (sales ? 'sales' : service?.section) ?? (ton ? 'finance' : allowed.value[0])
     expired.value = false
@@ -48,7 +62,7 @@ export function usePanel() {
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) {
         expired.value = !!state.value
-        reset()
+        reset(true)
       } else {
         unavailable.value = true
         notice.value = errorMessage(error)
@@ -88,7 +102,7 @@ export function usePanel() {
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) {
         expired.value = true
-        reset()
+        reset(true)
       } else if (error instanceof ApiError && [422, 429].includes(error.status)) {
         notice.value = errorMessage(error)
       } else {
@@ -103,8 +117,25 @@ export function usePanel() {
     }
   }
 
-  function resume() {
-    if (state.value && !document.hidden) void refresh(section.value)
+  async function resume() {
+    if (!state.value || document.hidden || pending.value) return
+    if (section.value !== 'sales') return refresh(section.value)
+    // An iOS foreground event can arrive during Face ID or while typing.
+    // Do not lock form controls, replace the editor, or replay an operation.
+    const current = state.value, request = ++foreground
+    const relevant = () => current === state.value && section.value === 'sales' && request === foreground && !pending.value
+    try {
+      const next = await api.session()
+      if (!relevant()) return
+      notice.value = ''
+      enter(next, current.csrf === next.csrf ? 'sales' : undefined)
+    } catch (error) {
+      if (!relevant()) return
+      if (error instanceof ApiError && error.status === 401) {
+        expired.value = true
+        reset(true)
+      } else notice.value = 'بررسی اتصال انجام نشد. ورودی‌ها هنوز اینجان. برای ثبت، اتصال رو بررسی کنین.'
+    }
   }
   onMounted(() => {
     void refresh()
@@ -112,6 +143,6 @@ export function usePanel() {
   })
   onUnmounted(() => document.removeEventListener('visibilitychange', resume))
 
-  return { state, allowed, section, pending, checking, unavailable, notice, saved, expired,
+  return { state, allowed, section, pending, checking, unavailable, notice, saved, expired, salesMemory,
     refresh, enter, save, logout }
 }
