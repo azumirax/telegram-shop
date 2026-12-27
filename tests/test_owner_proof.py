@@ -208,12 +208,19 @@ def test_passkey_bootstrap(
     enrolled = d.enroll()
     with pytest.raises(ValueError):
         d.enroll()
-    store = OwnerProof(
-        cache.redis,
-        settings.model_copy(
-            update={"owner_passkeys": enrolled, "owner_totp": SecretStr("")}
-        ),
+    original = settings.model_copy(update={"owner_totp": SecretStr("")})
+    active = original.model_copy(update={"owner_passkeys": enrolled})
+    rotated = active.model_copy(update={"owner_passkeys": Device().enroll()})
+    assert (
+        len(
+            {
+                s.accounts()[0].binding(ORIGIN)
+                for s in (original, active, rotated, settings)
+            }
+        )
+        == 4
     )
+    store = OwnerProof(cache.redis, active)
 
     async def run() -> None:
         options = await store.begin(USER, INTENT)

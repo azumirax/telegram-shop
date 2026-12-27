@@ -1,3 +1,5 @@
+import hashlib
+import json
 from typing import Literal, Self
 
 from pydantic import Field, SecretStr, model_validator
@@ -66,8 +68,17 @@ class Settings(BaseSettings):
             or not self.owner_hash.get_secret_value()
         ):
             return ()
+        factors = (
+            self.owner_passkeys.get_secret_value(),
+            self.owner_totp.get_secret_value(),
+        )
         owner = Account(
-            self.owner_id, self.owner_username, self.owner_hash.get_secret_value()
+            self.owner_id,
+            self.owner_username,
+            self.owner_hash.get_secret_value(),
+            factor_digest=hashlib.sha256(json.dumps(factors).encode()).hexdigest()
+            if any(factors)
+            else "",
         )
         if (
             self.manager_id

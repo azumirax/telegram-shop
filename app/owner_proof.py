@@ -168,15 +168,7 @@ class OwnerProof:
             if otp and not re.fullmatch("[A-Z2-7]{32}", otp):
                 raise ValueError
             self._totp = TOTP(base64.b32decode(otp), 6, SHA1(), 30) if otp else None
-            self._config = _digest(
-                json.dumps(
-                    [
-                        settings.accounts()[0].binding(settings.panel_origin),
-                        settings.owner_passkeys.get_secret_value(),
-                        otp,
-                    ]
-                ).encode()
-            )
+            self._config = settings.accounts()[0].binding(settings.panel_origin)
             self._ready = bool(self._devices or self._totp)
         except _INVALID:
             # خواندن CBOR/JSON نامعتبر نباید به لاگ شدن ورودی یا کاهش حفاظت بینجامد.

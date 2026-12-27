@@ -196,3 +196,45 @@ def test_rate_limit_and_cache_failure_before_hashing(
     assert unavailable.value.status_code == 503
     assert "private" not in str(unavailable.value)
     verify.assert_not_awaited()
+
+
+def test_owner_session_rejected_after_factor_change(
+    cache: MagicMock, owner: Account
+) -> None:
+    from pydantic import SecretStr
+
+    from app.config import Settings
+
+    settings = Settings(
+        environment="test",
+        db_password=SecretStr("x" * 32),
+        redis_password=SecretStr("y" * 32),
+        panel_origin=ORIGIN,
+        owner_id=owner.actor_id,
+        owner_username=owner.username,
+        owner_hash=SecretStr(owner.password_hash),
+        owner_passkeys=SecretStr(""),
+        owner_totp=SecretStr(""),
+        manager_id=202,
+        manager_username="manager",
+        manager_hash=SecretStr(owner.password_hash),
+    )
+    response = Response()
+    original = Auth(cache, settings.accounts(), ORIGIN)
+    session = asyncio.run(original.login(request(), response, owner.username, "نمونه"))
+    read = request(response.headers["set-cookie"].split(";")[0], method="GET")
+    assert (
+        asyncio.run(Auth(cache, settings.accounts(), ORIGIN).session(read)) == session
+    )
+    for field, value in (
+        ("owner_passkeys", "invalid-record"),
+        ("owner_totp", "A" * 32),
+    ):
+        changed = settings.model_copy(update={field: SecretStr(value)})
+        assert changed.accounts()[1].binding(ORIGIN) == settings.accounts()[1].binding(
+            ORIGIN
+        )
+        with pytest.raises(HTTPException) as denied:
+            asyncio.run(Auth(cache, changed.accounts(), ORIGIN).session(read))
+        assert denied.value.status_code == 401
+        assert value not in repr(cache.set.call_args)

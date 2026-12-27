@@ -34,10 +34,13 @@ class Account:
     actor_id: int
     username: str
     password_hash: str
+    factor_digest: str = ""
 
     def binding(self, origin: str) -> str:
-        """با تغییر حساب، رمز یا مبدأ، نشست قبلی از اعتبار می‌افتد."""
+        """با تغییر حساب، رمز، عامل تایید یا مبدا، نشست قبلی از اعتبار می‌افتد."""
         data = f"{self.actor_id}:{self.username}:{self.password_hash}:{origin}"
+        if self.factor_digest:
+            data += ":" + self.factor_digest
         return hashlib.sha256(data.encode()).hexdigest()
 
 
