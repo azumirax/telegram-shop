@@ -1,5 +1,13 @@
 # ادامه کار در Codex
 
+<a id="phase5"></a>
+## فاز پنجم ربات
+
+شروع از `main` در [a2dacce](https://github.com/azumirax/telegram-shop/commit/a2dacce93fef56cf939967b1b248b5167ca10e24) روی `feature/phase-five` با دستور مالک. فاز چهارم در PR ۱۲ ادغام و CI شاخه اصلی موفق شد. نتایج قبلی معتبرند. سوابق مراحل قبل دستور ادامه کار نیستند. [۸](https://github.com/azumirax/telegram-shop/issues/8)، [۹](https://github.com/azumirax/telegram-shop/issues/9) و [۱۱](https://github.com/azumirax/telegram-shop/issues/11) باز می‌مانند.
+
+پژوهش و پیش‌نمایش مستقل از فروش انجام می‌شوند. تامین‌کننده، پرداخت، طرح تعاملی و پذیرش نهایی هنوز تایید نشده‌اند. سایت مستقل، تغییر کیف، انتقال واقعی یا آزمایشی، Production، ادغام و فاز ششم خارج از این مرحله‌اند.
+
+
 <a id="phase4"></a>
 ## فاز چهارم ربات، ۶ دی ۱۴۰۵
 
@@ -24,7 +32,7 @@
 ### پس از پذیرش
 
 - [Issue ۱۱](https://github.com/azumirax/telegram-shop/issues/11) شامل شروط تامین، اعتبار قیمت و نگهداری امن کیف‌هاست. پیش از هر تعویض آینده، [اثبات کنترل و بازخوان تمام مقصدها](docs/TON_WALLETS.md#wallet-registry) را بررسی کنید. در این نسخه بازخوان زنده خاموش است. تغییر مقصد در پنل یا جایگزینی مستقیم تنظیم پایه برای آزمون مجاز نیست.
-- [۸](https://github.com/azumirax/telegram-shop/issues/8) و [۹](https://github.com/azumirax/telegram-shop/issues/9) مستقل باقی می‌مانند. فروش عملیاتی، Mainnet، خرید، پل، انتقال تازه حتی آزمایشی، تغییر کلیدها و شروع فاز پنجم بدون دستور جدا مجاز نیست. سایت مستقل خارج از محدوده است.
+- [۸](https://github.com/azumirax/telegram-shop/issues/8) و [۹](https://github.com/azumirax/telegram-shop/issues/9) مستقل باقی می‌مانند. فروش عملیاتی، Mainnet، خرید، پل، انتقال تازه حتی آزمایشی، تغییر کلیدها بدون دستور جدا مجاز نیست. سایت مستقل خارج از محدوده است.
 
 <a id="phase3-accepted"></a>
 ## پذیرش نهایی فاز سوم و مسیر ادامه — ۵ دی ۱۴۰۵
