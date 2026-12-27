@@ -15,7 +15,7 @@ from redis.exceptions import RedisError
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.appearance import CUSTOMER, Appearance, system
-from app.bot import finance, ton_customer, ton_management
+from app.bot import finance, service_management, ton_customer, ton_management
 from app.bot.customer import CustomerFlow, is_form, step
 from app.bot.dialog import CUSTOMER_PAGES, Dialog, can_edit, can_open_web, labels, staff
 from app.bot.telegram import deposit_progress, display, remove, same_channel_buttons
@@ -102,7 +102,7 @@ def _message(d: Dialog, msg: Message, snap: Snapshot) -> bool:
 def _revoked(d: Dialog, snap: Snapshot, actor: int) -> bool:
     return (
         (d.editing and not can_edit(snap, actor))
-        or (d.page == "ton_admin" and actor != snap.policy.owner_id)
+        or (d.page in {"ton_admin", "service_admin"} and actor != snap.policy.owner_id)
         or (d.page in {"manage", "settings"} and not staff(snap, actor))
         or (d.page == "panel" and not can_open_web(snap, actor))
     )
@@ -469,6 +469,8 @@ class Worker:
                         "finance",
                         "ton",
                         "ton_admin",
+                        "service_admin",
+                        "services_trial",
                     }:
                         await remove(bot, actor, event.message_id)
                     await bot.send_message(
@@ -513,7 +515,8 @@ class Worker:
                 and nonce == d.nonce
                 and (
                     candidate in d.issued
-                    if d.page in CUSTOMER_PAGES or d.page in {"finance", "ton_admin"}
+                    if d.page in CUSTOMER_PAGES
+                    or d.page in {"finance", "ton_admin", "service_admin"}
                     else render(d, snap, actor, name, self.panel_url).accepts(candidate)
                 )
             ):
@@ -539,7 +542,16 @@ class Worker:
             if action == "save":
                 snap = await self._commit(key, d, actor, snap)
             elif action:
-                if action == "ton_admin":
+                if action == "service_admin":
+                    d.start("service_admin")
+                elif d.page == "service_admin":
+                    if action == "service_admin_editor" and can_edit(snap, actor):
+                        d.start("manage")
+                        d.goto("settings")
+                        d.goto("appearance")
+                    elif action in {"service_admin_back", "service_admin_cancel"}:
+                        service_management.back(d)
+                elif action == "ton_admin":
                     d.start("ton_admin")
                 elif d.page == "ton_admin":
                     if action == "ta_editor" and can_edit(snap, actor):
@@ -564,7 +576,13 @@ class Worker:
             ):
                 text = (event.text or "").strip()
                 cancel = snap.appearance.buttons["cancel"]
-                if d.page == "ton_admin":
+                if d.page == "service_admin":
+                    if text in {"/back", "/cancel"}:
+                        service_management.back(d)
+                    elif d.service_admin in {"reason", "find"}:
+                        incoming = event
+                        temporary = True
+                elif d.page == "ton_admin":
                     if text in {"/back", "/cancel"}:
                         d.start("ton_admin" if d.ton_admin else "manage")
                     elif d.ton_admin == "reason" or d.ton_admin.startswith("find:"):
@@ -580,7 +598,15 @@ class Worker:
                     event.photo
                     and d.page in CUSTOMER_PAGES
                     and d.page
-                    not in {"kyc", "payment", "join", "otp", "contact", "ton"}
+                    not in {
+                        "kyc",
+                        "payment",
+                        "join",
+                        "otp",
+                        "contact",
+                        "ton",
+                        "services_trial",
+                    }
                 ):
                     d.start("account")
                     d.goto("history")
@@ -591,14 +617,22 @@ class Worker:
                 ):
                     action = (
                         "back"
-                        if d.page in {"kyc", "ton"} and text == "/back"
+                        if d.page in {"kyc", "ton", "services_trial"}
+                        and text == "/back"
                         else "cancel"
                     )
                     step(d, action, snap.appearance)
                 elif is_form(d):
                     d.hint = ""
                     incoming = event
-                    temporary = d.page in {"contact", "otp", "amount", "kyc", "ton"}
+                    temporary = d.page in {
+                        "contact",
+                        "otp",
+                        "amount",
+                        "kyc",
+                        "ton",
+                        "services_trial",
+                    }
                 else:
                     temporary = _message(d, event, snap)
             if d.draft:
@@ -646,7 +680,18 @@ class Worker:
             await self.customer.phone.cancel(actor, previous.challenge)
             d.challenge = 0
         view = prepared
-        if d.page == "ton_admin":
+        if d.page == "service_admin":
+            view = await service_management.render(
+                self.shop,
+                actor,
+                d,
+                snap,
+                action,
+                incoming,
+                self.customer.data_key,
+                self.panel_url,
+            )
+        elif d.page == "ton_admin":
             view = await ton_management.render(
                 self.shop,
                 actor,
@@ -708,6 +753,13 @@ class Worker:
             != (previous.page, previous.ton_step, previous.ton_id)
             else 0
         )
+        if (
+            previous.page == "services_trial"
+            and previous.service_step == "receipt"
+            and (d.page, d.service_step, d.service_id)
+            != (previous.page, previous.service_step, previous.service_id)
+        ):
+            retained = previous.active
         if retained:
             d.active = 0
         home = d.page == "home"
@@ -778,6 +830,7 @@ async def run(
     ton: TonRuntime | None = None,
 ) -> None:
     from app.notifications import deliver
+    from app.service_simulation import serve_services
     from app.ton_worker import serve
 
     worker = Worker(
@@ -799,6 +852,11 @@ async def run(
     async with Bot(token) as bot, asyncio.TaskGroup() as group:
         channel_checks = group.create_task(serve_checks(cache, bot))
         notifications = group.create_task(deliver(shop, bot, data_key))
+        services = (
+            group.create_task(serve_services(shop, data_key))
+            if shop.trial_owner_id and data_key.get_secret_value()
+            else None
+        )
         trial = group.create_task(serve(shop, ton, bot, panel_url)) if ton else None
         countdown = group.create_task(worker.countdown(bot)) if ton else None
         try:
@@ -813,5 +871,7 @@ async def run(
             notifications.cancel()
             if countdown:
                 countdown.cancel()
+            if services:
+                services.cancel()
             if trial:
                 trial.cancel()

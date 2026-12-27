@@ -104,6 +104,9 @@ _CODES = {
     "ton_code",
     "ton_memo",
     "ta_invoice",
+    "sv_code",
+    "sv_receipt_code",
+    "sv_target",
 }
 
 

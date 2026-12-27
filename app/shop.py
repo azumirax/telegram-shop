@@ -24,6 +24,8 @@ _GROUPS = {
     "labels": "عنوان پیام‌ها",
     "ton": "خرید و واریز TON",
     "ton_admin": "مدیریت TON",
+    "service": "خدمات تلگرام",
+    "service_admin": "مدیریت خدمات تلگرام",
     "finance": "امور مالی",
     "menus": "گروه‌های ظاهر",
     "editor_tools": "ابزار ویرایش",
@@ -53,6 +55,7 @@ class Snapshot:
     appearance: Appearance
     owner_name: str
     manager_name: str
+    trial_owner_id: int = 0
 
 
 def _clean(value: str, low: int, high: int) -> str:
@@ -129,6 +132,7 @@ class Shop:
             Appearance.model_validate(row["appearance"]),
             self._owner_name,
             self._manager_name,
+            self.trial_owner_id,
         )
 
     async def lock_policy(self, db: AsyncConnection) -> AccessPolicy:

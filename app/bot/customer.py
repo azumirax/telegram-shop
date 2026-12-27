@@ -18,7 +18,7 @@ from pydantic import SecretStr
 
 from app import cards, identity, wallet
 from app.appearance import CUSTOMER, MESSAGES, Appearance
-from app.bot import checkout, ton_customer, verification
+from app.bot import checkout, service_customer, ton_customer, verification
 from app.bot.dialog import Dialog, rows
 from app.bot.formatting import rich_text
 from app.bot.payment_views import DIGITS as _DIGITS
@@ -45,9 +45,11 @@ from app.customers import (
 from app.gateway import BezanCard
 from app.identity import Identity
 from app.phone import PhoneResult, PhoneVerification, own_mobile
+from app.private_data import PrivateData
 from app.providers import sms_enabled
 from app.receipts import Photo
 from app.rules import Method, Rules
+from app.service_sales import TrialSales
 from app.shop import ConflictError, Shop, Snapshot
 from app.ton_settings import load_settings
 from app.wallet import Deposit, State, Statement
@@ -76,7 +78,11 @@ def _start_clock(rules: Rules) -> str:
 
 
 def is_form(d: Dialog) -> bool:
-    return d.page in _FORMS or (d.page == "ton" and d.ton_step in ton_customer.FORMS)
+    return (
+        d.page in _FORMS
+        or (d.page == "ton" and d.ton_step in ton_customer.FORMS)
+        or (d.page == "services_trial" and d.service_step in service_customer.FORMS)
+    )
 
 
 def can_close(r: Deposit) -> bool:
@@ -92,8 +98,20 @@ def can_close(r: Deposit) -> bool:
 def step(d: Dialog, command: str, app: Appearance) -> None:
     """Only invoked after matching the issued callback, message and nonce."""
     d.hint = ""
-    if d.page == "ton" or command.startswith(("ton_", "to.", "ti.")):
+    if command.startswith(("sv_", "sv.")) or (
+        d.page == "services_trial" and not command.startswith("ton_")
+    ):
+        service_customer.navigate(d, command)
+    elif d.page == "ton" or command.startswith(("ton_", "to.", "ti.")):
+        # Only the original quotation id survives the trial top-up.
+        original = d.service_id
         ton_customer.navigate(d, command)
+        if (
+            original
+            and d.page == "ton"
+            and command in {"ton_deposit", "ton_invoices", "ton_new"}
+        ):
+            d.service_id = original
     elif command in {"upgrade", "kyc_status"}:
         d.goto("kyc")
         d.case_step = d.case_return = ""
@@ -859,7 +877,7 @@ class CustomerFlow:
         photo: Photo | None = None,
     ) -> View | None:
         d, app, rules = screen.dialog, screen.app, screen.rules
-        # Only the TON flow can use this short-lived copy. Verification, normal
+        # Only trial purchases can use a short-lived profile copy. Verification, normal
         # checkout and the real journal must keep the original profile.
         show_ton = a.profile.trial or (
             a.profile.user_id
@@ -868,10 +886,48 @@ class CustomerFlow:
         )
         if d.page == "home":
             return await screen.home(a, snap, name, show_ton and self.ton is not None)
+        trial_services = bool(self.data_key.get_secret_value()) and (
+            a.profile.user_id
+            == snap.policy.owner_id
+            == snap.trial_owner_id
+            == getattr(self.shop, "trial_owner_id", 0)
+        )
+        if d.page == "services_trial":
+            if not trial_services:
+                return service_customer.unavailable(app, "sv_blocked")
+            trial = replace(a, profile=replace(a.profile, trial=True))
+            flow = service_customer.Flow(
+                trial, d, app, TrialSales(PrivateData(self.data_key))
+            )
+            try:
+                return await flow.process(cmd, msg)
+            except ConflictError:
+                raise ton_customer.Interrupted(
+                    service_customer.unavailable(app, "sv_stock")
+                ) from None
+            except (ValueError, PermissionError):
+                raise ton_customer.Interrupted(
+                    service_customer.unavailable(app)
+                ) from None
         if d.page == "ton" or (show_ton and d.page in {"services", "orders"}):
             if show_ton and self.ton is not None and not a.profile.trial:
                 a = replace(a, profile=replace(a.profile, trial=True))
-            return await ton_customer.process(a, d, snap, name, self.ton, cmd, msg)
+            view = await ton_customer.process(a, d, snap, name, self.ton, cmd, msg)
+            if (
+                trial_services
+                and d.page == "ton"
+                and d.service_id
+                and d.ton_step == "credited"
+            ):
+                service_customer.return_to_quote(app, view)
+            if trial_services and d.page in {"services", "orders"}:
+                await service_customer.extend_menu(
+                    replace(a, profile=replace(a.profile, trial=True)),
+                    app,
+                    d.page,
+                    view,
+                )
+            return view
         if d.page == "support":
             body = app.messages["support"].render(snap.shop_name, name)
             if (

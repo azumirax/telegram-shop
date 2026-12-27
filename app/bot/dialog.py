@@ -149,6 +149,7 @@ CUSTOMER_PAGES = {
     "payment",
     "unpaid",
     "ton",
+    "services_trial",
 }
 
 
@@ -181,6 +182,19 @@ class Dialog(BaseModel):
     case_step: str = ""
     case_return: str = ""
     case_editing: bool = False
+    service_admin: str = ""
+    service_admin_key: str = ""
+    service_admin_id: UUID | None = None
+    service_admin_revision: int = 0
+    service_admin_reason: str = ""
+    service_admin_page: int = 1
+    service_step: str = ""
+    service_key: str = ""
+    service_id: UUID | None = None
+    service_units: int = 0
+    service_gift: int | None = None
+    service_self: bool = False
+    service_page: int = 1
     ton_admin: str = ""
     ton_admin_query: str = ""
     ton_admin_current: str = ""
@@ -219,6 +233,7 @@ class Dialog(BaseModel):
             "settings",
             "finance",
             "ton_admin",
+            "service_admin",
             "denied",
             "panel",
             "unavailable",
@@ -239,6 +254,13 @@ class Dialog(BaseModel):
 
     def start(self, page: str = "home") -> None:
         self.page = page
+        self.service_admin = self.service_admin_key = self.service_admin_reason = ""
+        self.service_admin_id = self.service_id = None
+        self.service_admin_revision = self.service_units = 0
+        self.service_admin_page = self.service_page = 1
+        self.service_step = self.service_key = ""
+        self.service_gift = None
+        self.service_self = False
         self.ton_admin = self.ton_admin_query = self.ton_admin_reason = ""
         self.ton_admin_current = ""
         self.ton_admin_revision = 0
