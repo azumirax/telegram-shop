@@ -4,10 +4,10 @@ import base64
 import json
 import secrets
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from hashlib import sha256
 from typing import Protocol
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from nacl.signing import VerifyKey
 from ton_core import (
@@ -103,12 +103,39 @@ class Checkpoint:
     limits: Limits
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class Claim:
+    """تصویر رخداد سفارش. شناسه اجرا فقط برای تشخیص برنده ثبت هم‌زمان است."""
+
+    payment: UUID
+    order: UUID
+    reference: bytes
+    wallet: bytes
+    seqno: int
+    invoice_hash: bytes
+    attempt: UUID
+    digest: bytes | None = None
+
+    @classmethod
+    def for_order(cls, data: Checkpoint, attempt: UUID) -> "Claim":
+        return cls(
+            data.order.payment,
+            data.order.order,
+            sha256(data.order.reference.encode()).digest(),
+            sha256(data.approval.sender.encode()).digest(),
+            data.order.seqno,
+            data.approval.invoice_hash,
+            attempt,
+        )
+
+
 class Store(Protocol):
     """فقط داده مستقلا مجاز. ثبت قصد پایدار و اتمیک در سفارش قبلی پیش‌شرط امضاست."""
 
     async def load(self, payment: UUID) -> Checkpoint: ...
-    async def claim(self, payment: UUID, checked: Checkpoint) -> bool: ...
-    async def record(self, payment: UUID, digest: bytes) -> None: ...
+    async def event(self, payment: UUID) -> Claim | None: ...
+    async def claim(self, claim: Claim, checked: Checkpoint) -> bool: ...
+    async def record(self, claim: Claim, digest: bytes) -> None: ...
     async def alert(self, payment: UUID, reason: str) -> None: ...
 
 
@@ -135,9 +162,12 @@ def _product(order: Order) -> None:
         and _number(abs(order.target_id))
         and type(order.target_id) is int
         and abs(order.target_id) < 2**52
-        and isinstance(order.recipient, str)
-        and order.recipient.startswith("demo_")
-        and 5 < len(order.recipient) <= 64,
+        and order.recipient
+        in (
+            ("demo_channel",)
+            if order.winners is not None
+            else ("demo_user", "demo_self")
+        ),
         "recipient",
     )
     if order.kind in ("giveaway_stars", "giveaway_premium"):
@@ -194,6 +224,7 @@ def _check(payment: UUID, data: Checkpoint, device: OfflineDevice) -> None:
         and wallet.config.subwallet_id.pack() == 0x7FFFFFFD
         and wallet.address.wc == 0
         and wallet.state_init.code.hash.hex() == _CODE
+        and type(proof.network) is int
         and proof.network == -3
         and proof.sender == device.sender,
         "wallet",
@@ -216,6 +247,7 @@ def _check(payment: UUID, data: Checkpoint, device: OfflineDevice) -> None:
         and (order.winners is None or proof.channel_admin is True)
         and isinstance(data.raw_invoice, bytes)
         and len(data.raw_invoice) <= 1_048_576
+        and type(proof.invoice_hash) is bytes
         and sha256(data.raw_invoice).digest() == proof.invoice_hash,
         "simulation",
     )
@@ -261,6 +293,7 @@ def _check(payment: UUID, data: Checkpoint, device: OfflineDevice) -> None:
     _require(
         all(_number(x) and proof.reserved <= x for x in caps)
         and _number(limits.auto_cap, 0)
+        and limits.auto_cap <= limits.order_cap
         and (
             proof.reserved <= limits.auto_cap
             or (
@@ -274,6 +307,7 @@ def _check(payment: UUID, data: Checkpoint, device: OfflineDevice) -> None:
         _number(limits.current_cost)
         and _number(limits.quoted_cost)
         and _number(limits.max_change_bps, 0)
+        and limits.max_change_bps <= 10_000
         and abs(limits.current_cost - limits.quoted_cost) * 10_000
         <= limits.max_change_bps * limits.quoted_cost,
         "price",
@@ -347,14 +381,22 @@ async def _compile(data: Checkpoint, device: OfflineDevice) -> list[WalletMessag
 
 async def sign_once(payment: UUID, store: Store, device: OfflineDevice) -> bytes:
     """از فرایند جدا، فقط با شناسه پرداخت. نتیجه اثر آزمایشی است و قابل پخش نیست."""
+    attempted = False
     try:
+        _require(type(payment) is UUID and payment.int != 0, "order")
+        # بعد از قطع فرایند، حتی در صورت تغییر کیف یا Seqno، ورود به امضا مجاز نیست.
+        _require(await store.event(payment) is None, "reconcile_only")
         data = await store.load(payment)
         _check(payment, data, device)
         messages = await _compile(data, device)
         wallet = device._wallet
         params = WalletV5Params(seqno=data.order.seqno, valid_until=data.order.expires)
         unsigned = await wallet._build_msg_cell(messages, params)
-        _require(await store.claim(payment, data) is True, "reconcile_only")
+        claim = Claim.for_order(data, uuid4())
+        attempted = True
+        _require(await store.claim(claim, data) is True, "reconcile_only")
+        # نتیجه مثبت claim به تنهایی کافی نیست. رخداد باید پس از commit خوانده شود.
+        _require(await store.event(payment) == claim, "reconcile_only")
         current = await store.load(payment)
         _require(current == data, "changed")
         _check(payment, current, device)
@@ -365,13 +407,17 @@ async def sign_once(payment: UUID, store: Store, device: OfflineDevice) -> bytes
             domain.data_to_sign(unsigned.hash), signature
         )
         digest = sha256(b"offline-only:" + signed.hash).digest()
-        await store.record(payment, digest)
+        await store.record(claim, digest)
+        _require(
+            await store.event(payment) == replace(claim, digest=digest),
+            "reconcile_only",
+        )
         return digest
     except _Rejected as error:
         reason = str(error)
     except Exception:  # noqa: BLE001 - never expose exceptions from SDK or storage
         # هیچ استثنای داخلی SDK نباید شامل متن یا داده خصوصی به مصرف‌کننده برسد.
-        reason = "unavailable"
+        reason = "reconcile_only" if attempted else "unavailable"
     try:
         await store.alert(payment, reason)
     except Exception:  # noqa: BLE001 - never expose exceptions from SDK or storage

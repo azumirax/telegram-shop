@@ -83,6 +83,7 @@ class IntentStore(Protocol):
 
     async def claim(self, payment: UUID, product: Product) -> bool: ...
     async def remember(self, payment: UUID, req_id: str) -> None: ...
+    async def prior(self, payment: UUID, product: Product) -> str | None: ...
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -303,11 +304,16 @@ class UnsignedClient:
                 raise Unavailable("changed") from None
 
     async def lookup(
-        self, product: Product, req_id: str
-    ) -> Literal["pending", "page_done"]:
-        """اتمام صفحه با همین شناسه شاهد کافی برای تحویل محصول نیست."""
+        self, payment: UUID, product: Product
+    ) -> Literal["unidentified", "pending", "page_done"]:
+        """فقط مرجع قبلی ثبت شده برای همین پرداخت و محصول قابل پیگیری است."""
+        if not isinstance(payment, UUID) or not payment.int:
+            raise Unavailable("changed")
         page, _, state, _, _ = _FLOWS[product.kind]
         async with self._lock:
+            req_id = await self._intents.prior(payment, product)
+            if req_id is None:
+                return "unidentified"
             data = await self._call(
                 page,
                 state,
@@ -316,7 +322,19 @@ class UnsignedClient:
                 lv="false",
                 dh=str(time.time_ns()),
             )
-        if any(data.get(k, req_id) != req_id for k in ("id", "req_id")):
+        echoes: dict[str, str | int] = {
+            "id": req_id,
+            "req_id": req_id,
+            "username": product.target,
+            "item_kind": product.kind,
+            **_terms(product),
+        }
+        if product.winners is not None:
+            echoes["winners"] = product.winners
+        if any(
+            k in data and (type(data[k]) is not type(v) or data[k] != v)
+            for k, v in echoes.items()
+        ):
             raise Unavailable("changed")
         if (
             ("id" in data or "req_id" in data)

@@ -230,7 +230,7 @@ def test_library_totals_do_not_imply_live_options() -> None:
 
 class Simulation:
     def __init__(self) -> None:
-        self.claimed: set[UUID] = set()
+        self.claimed: dict[UUID, Product] = {}
         self.ids: dict[UUID, str] = {}
         self.calls: list[tuple[str, Mapping[str, str | int]]] = []
         self.mode = ""
@@ -239,8 +239,13 @@ class Simulation:
     async def claim(self, payment: UUID, product: Product) -> bool:
         if payment in self.claimed:
             return False
-        self.claimed.add(payment)
+        self.claimed[payment] = product
         return True
+
+    async def prior(self, payment: UUID, product: Product) -> str | None:
+        if self.claimed.get(payment) != product:
+            raise ValueError
+        return self.ids.get(payment)
 
     async def remember(self, payment: UUID, req_id: str) -> None:
         assert payment in self.claimed and payment not in self.ids
@@ -283,6 +288,10 @@ class Simulation:
                 mode="done",
                 need_update=False,
             )
+            if self.mode == "wrong_target":
+                raw["username"] = "other"
+            if self.mode == "wrong_package":
+                raw["stars"] = 500
         return self.status, json.dumps(raw).encode()
 
     def client(self) -> UnsignedClient:
@@ -319,13 +328,13 @@ def test_no_payment_or_launch(product: Product, expected: dict[str, int]) -> Non
             "payment_method": "ton",
             **expected,
         }
-        assert await client.lookup(product, REF) == "page_done"
+        assert await client.lookup(key, product) == "page_done"
         assert all(
             m.startswith(("search", "update", "init", "get")) for m, _ in api.calls
         )
         api.mode = "wrong"
         with pytest.raises(Unavailable, match="changed"):
-            await client.lookup(product, REF)
+            await client.lookup(key, product)
 
     asyncio.run(run())
 
@@ -380,10 +389,37 @@ def test_blocked_or_unknown_does_not_retry(status: int, mode: str, error: str) -
             api.mode = ""
             with pytest.raises(Unavailable, match="claimed"):
                 await api.client().prepare_once(key, STARS, recipient=TOKEN)
-            assert await api.client().lookup(STARS, REF) == "page_done"
+            assert await api.client().lookup(key, STARS) == "page_done"
             assert sum(m.startswith("init") for m, _ in api.calls) == 1
             assert sum(m.startswith("get") for m, _ in api.calls) <= 1
         else:
             assert len(api.calls) == 1
+
+    asyncio.run(run())
+
+
+def test_lookup_after_restart_bound_to_previous_intent() -> None:
+    async def run() -> None:
+        api = Simulation()
+        payment = uuid4()
+        assert await api.claim(payment, PACKAGE)
+        assert await api.client().lookup(payment, PACKAGE) == "unidentified"
+        with pytest.raises(ValueError):
+            await api.client().lookup(payment, replace(PACKAGE, winners=2))
+        assert not api.calls
+        await api.remember(payment, REF)
+        for mode in ("wrong_target", "wrong_package"):
+            api.mode = mode
+            with pytest.raises(Unavailable, match="changed"):
+                await api.client().lookup(payment, PACKAGE)
+        api.mode = ""
+        api.status = 403
+        with pytest.raises(Unavailable, match="blocked"):
+            await api.client().lookup(payment, PACKAGE)
+        assert len(api.calls) == 3
+        assert all(
+            method == "updateStarsGiveawayState" and fields["id"] == REF
+            for method, fields in api.calls
+        )
 
     asyncio.run(run())

@@ -4,12 +4,14 @@ import asyncio
 import json
 import sys
 import time
+from dataclasses import replace
 from hashlib import sha256
 from uuid import UUID, uuid4
 
 from . import (
     Approval,
     Checkpoint,
+    Claim,
     Limits,
     OfflineDevice,
     Order,
@@ -90,34 +92,44 @@ class DemoStore:
 
     def __init__(self, *data: Checkpoint) -> None:
         self.data = {item.order.payment: item for item in data}
-        self.claims: dict[UUID, Checkpoint] = {}
-        self.results: dict[UUID, bytes] = {}
+        self.claims: dict[UUID, Claim] = {}
         self.alerts: list[str] = []
         self._lock = asyncio.Lock()
 
     async def load(self, payment: UUID) -> Checkpoint:
         return self.data[payment]
 
-    async def claim(self, payment: UUID, checked: Checkpoint) -> bool:
+    async def event(self, payment: UUID) -> Claim | None:
+        return self.claims.get(payment)
+
+    async def claim(self, claim: Claim, checked: Checkpoint) -> bool:
         async with self._lock:
-            if self.data[payment] != checked or payment in self.claims:
+            if (
+                self.data[claim.payment] != checked
+                or claim != Claim.for_order(checked, claim.attempt)
+                or claim.payment in self.claims
+            ):
                 return False
             for previous in self.claims.values():
                 if (
-                    previous.order.order == checked.order.order
-                    or previous.order.reference == checked.order.reference
-                    or (previous.approval.sender, previous.order.seqno)
-                    == (checked.approval.sender, checked.order.seqno)
+                    previous.order == claim.order
+                    or previous.reference == claim.reference
+                    or (previous.wallet, previous.seqno) == (claim.wallet, claim.seqno)
                 ):
                     return False
-            self.claims[payment] = checked
+            self.claims[claim.payment] = claim
             return True
 
-    async def record(self, payment: UUID, digest: bytes) -> None:
+    async def record(self, claim: Claim, digest: bytes) -> None:
         async with self._lock:
-            if self.claims[payment] != self.data[payment] or payment in self.results:
+            if (
+                self.claims[claim.payment] != claim
+                or claim != Claim.for_order(self.data[claim.payment], claim.attempt)
+                or claim.digest is not None
+                or len(digest) != 32
+            ):
                 raise Stop()
-            self.results[payment] = digest
+            self.claims[claim.payment] = replace(claim, digest=digest)
 
     async def alert(self, payment: UUID, reason: str) -> None:
         self.alerts.append(reason)
