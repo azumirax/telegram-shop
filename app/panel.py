@@ -68,6 +68,7 @@ def _state(request: Request, user: Session, snapshot: Snapshot) -> dict[str, obj
     return {
         "csrf": user.csrf,
         "role": role.value,
+        "services_trial": owner and _shop(request).trial_owner_id == user.actor_id,
         "name": snapshot.owner_name if owner else snapshot.manager_name,
         "permissions": permissions,
         "manager": manager,

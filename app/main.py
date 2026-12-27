@@ -25,6 +25,8 @@ from app.identity_api import router as identity_router
 from app.panel import router
 from app.payment_api import router as payment_router
 from app.provider_api import router as provider_router
+from app.service_api import router as service_router
+from app.service_reports import router as service_reports_router
 from app.shop import ConflictError
 from app.swapwallet import SwapObserver
 from app.ton_api import router as ton_router
@@ -105,6 +107,8 @@ app.include_router(router)
 app.include_router(finance_router)
 app.include_router(identity_router)
 app.include_router(provider_router)
+app.include_router(service_router)
+app.include_router(service_reports_router)
 app.include_router(payment_router)
 app.include_router(ton_router)
 app.include_router(risk_router)
@@ -170,7 +174,7 @@ async def live() -> dict[str, str]:
 async def check_database(engine: AsyncEngine) -> bool:
     async with engine.connect() as conn:
         return bool(
-            await conn.scalar(text("SELECT version_num FROM alembic_version")) == "0016"
+            await conn.scalar(text("SELECT version_num FROM alembic_version")) == "0017"
         )
 
 
