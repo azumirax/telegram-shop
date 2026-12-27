@@ -3,6 +3,8 @@
 <a id="phase5"></a>
 ## فاز پنجم ربات
 
+[پیش‌نویس PR ۱۴](https://github.com/azumirax/telegram-shop/pull/14) برای بازبینی است. [CI نسخه اجرایی 07a2d96](https://github.com/azumirax/telegram-shop/actions/runs/52079489873) با ۱۰۲۰ آزمون در چهار مجموعه و بررسی پنل و HTTPS موفق شد. تغییرهای بعد از آن فقط مستندات‌اند. پذیرش نهایی و ادغام انجام نشده‌اند.
+
 شروع از `main` در [a2dacce](https://github.com/azumirax/telegram-shop/commit/a2dacce93fef56cf939967b1b248b5167ca10e24) روی `feature/phase-five` با دستور مالک. فاز چهارم در PR ۱۲ ادغام و CI شاخه اصلی موفق شد. نتایج قبلی معتبرند. سوابق مراحل قبل دستور ادامه کار نیستند. [۸](https://github.com/azumirax/telegram-shop/issues/8)، [۹](https://github.com/azumirax/telegram-shop/issues/9) و [۱۱](https://github.com/azumirax/telegram-shop/issues/11) باز می‌مانند.
 
 مالک [پیش‌نمایش تلگرام و وب](docs/phase-five-preview.html) را پیش از پیاده‌سازی و سپس [اولویت اتصال](docs/SUPPLIERS.md) را فقط برای آزمایش تایید کرد. استارز با قرارداد Samaritan و مرجع قیمت Fragment، پرمیوم و گیفت با قرارداد Bot API و بوست و ری‌اکشن صرفا با شبیه‌ساز داخلی. انتخاب نهایی، اقدام مالی، فروش و پذیرش فاز تایید نشده‌اند.
