@@ -20,6 +20,7 @@ from app.fragment_source import (
     prepare_transaction,
 )
 from app.fragment_source.client import Payer, Unavailable, UnsignedClient
+from app.fragment_source.connection import Connection, Readiness
 
 NOW = 2_000_000_000
 SOURCE = "0:" + "ac" * 32
@@ -235,6 +236,9 @@ class Simulation:
         self.calls: list[tuple[str, Mapping[str, str | int]]] = []
         self.mode = ""
         self.status = 200
+        self.alerts: list[Readiness] = []
+        self.now = NOW
+        self.revocation: Connection | None = None
 
     async def claim(self, payment: UUID, product: Product) -> bool:
         if payment in self.claimed:
@@ -266,12 +270,20 @@ class Simulation:
             raise RuntimeError("private demo")
         if self.mode == "session":
             return 200, b'{"need_ton":true}'
+        if self.mode == "challenge":
+            return 200, b'{"ok":true,"challenge":true}'
+        if self.mode == "missing":
+            return 200, b'{"ok":true}'
         if self.mode == "duplicate":
             return 200, b'{"ok":true,"ok":false}'
         if method.startswith("search"):
             raw["found"] = {"recipient": TOKEN}
         elif method.startswith("init"):
             assert self.claimed
+            if self.mode == "lost_init":
+                raise TimeoutError("private demo")
+            if self.revocation:
+                self.revocation.revoke()
             raw.update(req_id=REF, amount="1.000000001")
             if self.mode == "changed":
                 raw["quantity"] = 99
@@ -283,6 +295,11 @@ class Simulation:
                 raise TimeoutError("private demo")
             raw = fixture()
         elif "id" in fields:
+            if self.mode == "hang":
+                await asyncio.Future[None]()
+            if self.mode == "once":
+                self.mode = ""
+                raise ConnectionError
             raw.update(
                 id="other" if self.mode == "wrong" else REF,
                 mode="done",
@@ -294,8 +311,22 @@ class Simulation:
                 raw["stars"] = 500
         return self.status, json.dumps(raw).encode()
 
-    def client(self) -> UnsignedClient:
-        return UnsignedClient(self, self, PAYER, clock=lambda: NOW)
+    def connection(self, *, timeout: float = 1) -> Connection:
+        return Connection(
+            timeout=timeout,
+            spacing=0.0001,
+            rate_floor=60,
+            clock=lambda: self.now,
+            on_stop=self.alerts.append,
+        )
+
+    def client(self, connection: Connection | None = None) -> UnsignedClient:
+        if connection is None:
+            connection = self.connection()
+            connection.authorize(expires_at=NOW + 60)
+        return UnsignedClient(
+            self, self, PAYER, connection=connection, clock=lambda: self.now
+        )
 
 
 @pytest.mark.parametrize(
@@ -421,5 +452,106 @@ def test_lookup_after_restart_bound_to_previous_intent() -> None:
             method == "updateStarsGiveawayState" and fields["id"] == REF
             for method, fields in api.calls
         )
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("status", "mode", "state"),
+    [
+        (401, "", Readiness.AUTH_REQUIRED),
+        (200, "session", Readiness.AUTH_REQUIRED),
+        (403, "", Readiness.LIMITED),
+        (429, "", Readiness.LIMITED),
+        (503, "", Readiness.DISRUPTED),
+        (200, "challenge", Readiness.LIMITED),
+        (200, "missing", Readiness.UNKNOWN),
+        (200, "duplicate", Readiness.UNKNOWN),
+    ],
+)
+def test_shared_connection_stops_queued_work(
+    status: int, mode: str, state: Readiness
+) -> None:
+    async def run() -> None:
+        api = Simulation()
+        connection = api.connection()
+        connection.authorize(expires_at=NOW + 60)
+        key = uuid4()
+        assert await api.claim(key, STARS)
+        await api.remember(key, REF)
+        api.status, api.mode = status, mode
+        failures = await asyncio.gather(
+            api.client(connection).lookup(key, STARS, retry_read=True),
+            api.client(connection).prepare_once(uuid4(), STARS, recipient=TOKEN),
+            return_exceptions=True,
+        )
+        assert all(isinstance(exc, Unavailable) for exc in failures)
+        assert len(api.calls) == 1 and api.claimed == {key: STARS}
+        assert connection.state == state and api.alerts == [state]
+        if status == 429:
+            with pytest.raises(Unavailable, match="limited"):
+                connection.authorize(expires_at=NOW + 60)
+            assert connection.state == Readiness.LIMITED
+
+    asyncio.run(run())
+
+
+def test_revoke_during_init_does_not_lose_id_or_expose_link() -> None:
+    async def run() -> None:
+        api = Simulation()
+        key = uuid4()
+        connection = api.connection()
+        client = api.client(connection)
+        with pytest.raises(Unavailable, match="unknown"):
+            await client.resolve(STARS)
+        assert not api.calls
+        connection.authorize(expires_at=NOW + 1)
+        api.now += 1
+        with pytest.raises(Unavailable, match="expired"):
+            await client.resolve(STARS)
+        assert api.alerts == [Readiness.EXPIRED] and not api.calls
+        connection.authorize(expires_at=NOW + 60)
+        api.revocation = connection
+        with pytest.raises(Unavailable, match="session"):
+            await client.prepare_once(key, STARS, recipient=TOKEN)
+        assert api.alerts[-1] == Readiness.AUTH_REQUIRED and api.ids == {key: REF}
+        assert not any(m.startswith("get") for m, _ in api.calls)
+        restarted = api.connection()
+        with pytest.raises(Unavailable, match="unknown"):
+            await api.client(restarted).lookup(key, STARS)
+        restarted.authorize(expires_at=NOW + 60)
+        assert await api.client(restarted).lookup(key, STARS) == "page_done"
+        assert api.calls[-1][1]["id"] == REF
+        assert sum(m.startswith("init") for m, _ in api.calls) == 1
+
+    asyncio.run(run())
+
+
+def test_timeout_never_recreates_invoice_and_lookup_retry_is_bounded() -> None:
+    async def run() -> None:
+        api = Simulation()
+        key = uuid4()
+        connection = api.connection(timeout=0.01)
+        connection.authorize(expires_at=NOW + 60)
+        client = api.client(connection)
+        api.mode = "lost_init"
+        with pytest.raises(Unavailable, match="offline"):
+            await client.prepare_once(key, STARS, recipient=TOKEN)
+        assert api.alerts == [Readiness.DISRUPTED]
+        assert await client.lookup(key, STARS) == "unidentified"
+        connection.authorize(expires_at=NOW + 60)
+        with pytest.raises(Unavailable, match="claimed"):
+            await client.prepare_once(key, STARS, recipient=TOKEN)
+        assert sum(m.startswith("init") for m, _ in api.calls) == 1
+        await api.remember(key, REF)
+        api.mode = "once"
+        assert await client.lookup(key, STARS, retry_read=True) == "page_done"
+        assert api.calls[-2] == api.calls[-1]
+        api.mode = "hang"
+        count = len(api.calls)
+        with pytest.raises(Unavailable, match="offline"):
+            await client.lookup(key, STARS, retry_read=True)
+        assert len(api.calls) == count + 2 and api.calls[-2] == api.calls[-1]
+        assert connection.state == Readiness.DISRUPTED
 
     asyncio.run(run())

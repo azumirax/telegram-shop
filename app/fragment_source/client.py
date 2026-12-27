@@ -17,6 +17,9 @@ from app.fragment_source import (
     prepare_transaction,
     request_id,
 )
+from app.fragment_source.connection import Connection, Unavailable
+
+__all__ = ["IntentStore", "Payer", "Transport", "Unavailable", "UnsignedClient"]
 
 # مسیرها و نام متدهای چهار خرید از نسخه ثابت. نام متد از پاسخ گرفته نمی‌شود.
 _FLOWS = {
@@ -49,25 +52,6 @@ _FLOWS = {
         "getGiveawayPremiumLink",
     ),
 }
-
-
-class Unavailable(ValueError):
-    """فقط کدهای داخلی ثابت، بدون متن پاسخ یا شناسه مشتری."""
-
-    def __init__(
-        self,
-        reason: Literal[
-            "blocked",
-            "session",
-            "response",
-            "offline",
-            "recipient",
-            "changed",
-            "claimed",
-        ],
-    ):
-        self.reason = reason
-        super().__init__(reason)
 
 
 class Transport(Protocol):
@@ -164,38 +148,47 @@ class UnsignedClient:
         intents: IntentStore,
         payer: Payer,
         *,
+        connection: Connection,
         clock: Callable[[], float] = time.time,
     ) -> None:
         self._transport = transport
         self._intents = intents
         self._payer = payer
-        self._lock = asyncio.Lock()
+        self._connection = connection
         self._clock = clock
 
     async def _call(
-        self, page: str, method: str, **fields: str | int
+        self, page: str, method: str, retry: bool = False, /, **fields: str | int
     ) -> dict[str, object]:
+        await self._connection.before_request(retry=retry)
         try:
-            status, body = await self._transport.call(
-                "https://fragment.com" + page, method, fields
-            )
-        except Unavailable:
-            raise
+            async with asyncio.timeout(self._connection.timeout):
+                status, body = await self._transport.call(
+                    "https://fragment.com" + page, method, fields
+                )
         except OSError:
             raise Unavailable("offline") from None
-        except (RuntimeError, ValueError, TypeError, LookupError):
+        except Exception:  # noqa: BLE001 - خطای خام حمل‌ونقل محرمانه است
             # جزئیات استثنای کلاینت شبکه می‌تواند نشانی یا اطلاعات نشست داشته باشد.
             raise Unavailable("response") from None
+        if type(status) is not int:
+            raise Unavailable("response")
         if status == 403:
             raise Unavailable("blocked")
         if status == 401:
             raise Unavailable("session")
+        if status == 429:
+            raise Unavailable("limited")
+        if 500 <= status < 600:
+            raise Unavailable("server")
         if status != 200:
             raise Unavailable("response")
         try:
             data = decode_response(body)
         except ValueError:
             raise Unavailable("response") from None
+        if data.get("challenge"):
+            raise Unavailable("blocked")
         if any(
             data.get(key)
             for key in ("need_login", "need_ton", "need_verify", "unauthorized")
@@ -222,21 +215,23 @@ class UnsignedClient:
             extra["quantity"] = ""
         elif product.kind in ("premium", "giveaway_premium"):
             extra.update(_terms(product))
-        found = (await self._call(page, search, query=product.target, **extra)).get(
-            "found"
-        )
-        if (
-            not isinstance(found, dict)
-            or found.get("username", product.target) != product.target
-        ):
+        response = await self._call(page, search, query=product.target, **extra)
+        if "found" not in response:
+            raise Unavailable("response")
+        found = response["found"]
+        if found is False or found is None:
             raise Unavailable("recipient")
+        if not isinstance(found, dict):
+            raise Unavailable("response")
+        if found.get("username", product.target) != product.target:
+            raise Unavailable("changed")
         token = found.get("recipient")
         if not isinstance(token, str) or not re.fullmatch("[!-~]{1,512}", token):
-            raise Unavailable("recipient")
+            raise Unavailable("response")
         return token
 
     async def resolve(self, product: Product) -> str:
-        async with self._lock:
+        async with self._connection.operation():
             return await self._resolve(product)
 
     async def prepare_once(
@@ -254,7 +249,7 @@ class UnsignedClient:
             channel_admin is not True or available != product
         ):
             raise Unavailable("changed")
-        async with self._lock:
+        async with self._connection.operation():
             if await self._resolve(product) != recipient:
                 raise Unavailable("recipient")
             terms = _terms(product)
@@ -265,7 +260,10 @@ class UnsignedClient:
                     price = await self._call(
                         page, "updatePremiumGiveawayPrices", quantity=product.winners
                     )
+                if price.get("ok") is not True:
+                    raise Unavailable("response")
                 _check_echo(price, product, recipient)
+            self._connection.check()
             if (
                 not isinstance(payment, UUID)
                 or not payment.int
@@ -304,24 +302,39 @@ class UnsignedClient:
                 raise Unavailable("changed") from None
 
     async def lookup(
-        self, payment: UUID, product: Product
+        self, payment: UUID, product: Product, *, retry_read: bool = False
     ) -> Literal["unidentified", "pending", "page_done"]:
         """فقط مرجع قبلی ثبت شده برای همین پرداخت و محصول قابل پیگیری است."""
         if not isinstance(payment, UUID) or not payment.int:
             raise Unavailable("changed")
         page, _, state, _, _ = _FLOWS[product.kind]
-        async with self._lock:
-            req_id = await self._intents.prior(payment, product)
-            if req_id is None:
-                return "unidentified"
-            data = await self._call(
-                page,
-                state,
-                id=request_id(req_id),
-                mode="new",
-                lv="false",
-                dh=str(time.time_ns()),
-            )
+        req_id = await self._intents.prior(payment, product)
+        if req_id is None:
+            return "unidentified"
+        async with self._connection.operation():
+            fields = {
+                "id": request_id(req_id),
+                "mode": "new",
+                "lv": "false",
+                "dh": str(time.time_ns()),
+            }
+            try:
+                data = await self._call(page, state, **fields)
+            except Unavailable as exc:
+                if retry_read is not True or exc.reason != "offline":
+                    raise
+                data = await self._call(page, state, True, **fields)
+            return self._result(data, req_id, product)
+
+    @staticmethod
+    def _result(
+        data: dict[str, object], req_id: str, product: Product
+    ) -> Literal["pending", "page_done"]:
+        if (
+            not isinstance(data.get("mode"), str)
+            or type(data.get("need_update")) is not bool
+        ):
+            raise Unavailable("response")
         echoes: dict[str, str | int] = {
             "id": req_id,
             "req_id": req_id,
