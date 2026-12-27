@@ -27,7 +27,7 @@ from app.orders import Stage
 from app.service_sales import Sale, Selection, TrialSales, price
 from app.service_settings import Service, ServiceSettings, load_settings
 
-FORMS = {"choose", "target", "history"}
+FORMS = {"choose", "target", "history", "channel", "winners"}
 _USER = 123456789
 _CHANNEL = -1000000000042
 _PRESETS = {

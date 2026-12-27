@@ -107,6 +107,7 @@ _CODES = {
     "sv_code",
     "sv_receipt_code",
     "sv_target",
+    "fg_channel",
 }
 
 

@@ -30,6 +30,10 @@ class Notice:
     reference: str
     nano: int
     amount: int | None
+    service: str = ""
+    state: str = ""
+    latest: str = ""
+    cause: str = ""
 
 
 async def _claim(shop: Shop) -> Notice | None:
@@ -56,6 +60,44 @@ async def _claim(shop: Shop) -> Notice | None:
             )
         ).one_or_none()
         if not row:
+            return None
+        if row.kind == "fragment":
+            detail = (
+                await db.execute(
+                    text("""
+                SELECT s.nano,o.total,o.state,o.service,EXISTS(SELECT FROM shop.fragment_audit
+                    WHERE order_id=o.id AND reason='transfer') transferred
+                FROM shop.fragment_sales s JOIN shop.orders o ON o.id=s.order_id
+                WHERE o.sandbox AND o.user_id=:actor AND o.id=:key
+            """),
+                    {"key": UUID(row.reference), "actor": actor},
+                )
+            ).one_or_none()
+            reason = row.event.rsplit(":", 1)[-1]
+            if detail and (
+                reason in {"security", "failures", "limit"}
+                or detail.state in {"reserved", "unknown"}
+            ):
+                latest = (
+                    "transfer"
+                    if detail.transferred and detail.state == "unknown"
+                    else detail.state
+                )
+                return Notice(
+                    row.event,
+                    row.kind,
+                    row.reference,
+                    detail.nano,
+                    detail.total,
+                    detail.service.removeprefix("fragment_"),
+                    detail.state,
+                    latest,
+                    "review" if reason == "unknown" else reason,
+                )
+            await db.execute(
+                text("UPDATE shop.ton_notices SET state='skipped' WHERE event=:event"),
+                {"event": row.event},
+            )
             return None
         if row.kind in {"low", "mismatch"}:
             return Notice(row.event, row.kind, "", int(row.reference), None)
@@ -102,6 +144,33 @@ async def _claim(shop: Shop) -> Notice | None:
 
 
 def render(app: Appearance, n: Notice, panel_url: str) -> View:
+    if n.kind == "fragment" and n.amount is not None:
+        view = heading(app, "fn_title")
+        line(view, app, "ta_demo")
+        table(
+            view,
+            app,
+            ("ton_order_id", n.reference),
+            ("fn_product", phrase(app, "fn_" + n.service).plain),
+            ("ta_amount", money(n.amount, app)),
+            ("ton_receive", phrase(app, "ton_unit", number=_quantity(n.nano)).plain),
+            ("fn_status_label", phrase(app, "fn_" + n.state).plain),
+            ("fn_cause", phrase(app, "fn_" + n.cause).plain),
+            ("fn_latest", phrase(app, "fn_" + n.latest).plain),
+        )
+        line(view, app, "fn_decide" if n.cause == "wait" else "fn_check")
+        for button, suffix in (("fn_detail", ""), ("fn_status", "/status")):
+            if panel_url.startswith("https://") and app.buttons[button].visible:
+                view.keys.append(
+                    [
+                        choice(
+                            app.buttons[button],
+                            button,
+                            url=f"{panel_url}#sales/{n.reference}{suffix}",
+                        )
+                    ]
+                )
+        return view
     key = (
         n.kind
         if n.kind

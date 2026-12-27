@@ -16,6 +16,8 @@ from app.appearance_text import (
     SYSTEM_TEXT,
     WELCOME_TEXT,
 )
+from app.fragment_notice_text import NOTICE_BUTTONS, NOTICE_PRIMARY, NOTICE_TEXT
+from app.fragment_text import FRAGMENT_BUTTONS, FRAGMENT_PRIMARY, FRAGMENT_TEXT
 from app.payment_text import PAYMENT_BUTTONS, PAYMENT_TEXT
 from app.service_admin_text import (
     SERVICE_ADMIN_BUTTONS,
@@ -250,8 +252,8 @@ def _buttons() -> dict[str, Button]:
         "finance": PAYMENT_BUTTONS,
         "ton": TON_BUTTONS,
         "ton_admin": ADMIN_BUTTONS,
-        "service": SERVICE_BUTTONS,
-        "service_admin": SERVICE_ADMIN_BUTTONS,
+        "service": [*SERVICE_BUTTONS, *FRAGMENT_BUTTONS],
+        "service_admin": [*SERVICE_ADMIN_BUTTONS, *NOTICE_BUTTONS],
         "settings": [[("web_settings", "تنظیمات فروشگاه در وب", "")]],
         "editor_tools": EDITOR_BUTTONS,
         "menus": [
@@ -387,6 +389,8 @@ def _buttons() -> dict[str, Button]:
         "service_admin",
         *SERVICE_PRIMARY,
         *SERVICE_ADMIN_PRIMARY,
+        *FRAGMENT_PRIMARY,
+        *NOTICE_PRIMARY,
     ):
         colors[key] = "primary"
     return {
@@ -598,6 +602,8 @@ for _group, _catalog in (
     ("main", WELCOME_TEXT),
     ("service", SERVICE_TEXT),
     ("service_admin", SERVICE_ADMIN_TEXT),
+    ("service", FRAGMENT_TEXT),
+    ("service_admin", NOTICE_TEXT),
 ):
     for _id, (_label, _body) in _catalog.items():
         if _id in MESSAGES:
@@ -630,6 +636,8 @@ def optional_fields(key: str) -> set[str]:
         or key in ADMIN_TEXT
         or key in SERVICE_TEXT
         or key in SERVICE_ADMIN_TEXT
+        or key in FRAGMENT_TEXT
+        or key in NOTICE_TEXT
     ):
         return set()
     if key in MANAGEMENT_TEXT:

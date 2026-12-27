@@ -45,6 +45,7 @@ class Demo:
         self.clock = datetime.now(UTC)
         self.sales: dict[UUID, Sale] = {}
         self.sold_out = False
+        m.setattr("app.bot.fragment_customer.menu_rows", AsyncMock(return_value=[]))
         m.setattr(service_customer, "load_settings", self.settings)
         m.setattr(wallet, "statement", self.statement)
         m.setattr(wallet, "_now", AsyncMock(side_effect=lambda db: self.clock))

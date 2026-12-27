@@ -18,7 +18,13 @@ from pydantic import SecretStr
 
 from app import cards, identity, wallet
 from app.appearance import CUSTOMER, MESSAGES, Appearance
-from app.bot import checkout, service_customer, ton_customer, verification
+from app.bot import (
+    checkout,
+    fragment_customer,
+    service_customer,
+    ton_customer,
+    verification,
+)
 from app.bot.dialog import Dialog, rows
 from app.bot.formatting import rich_text
 from app.bot.payment_views import DIGITS as _DIGITS
@@ -42,6 +48,7 @@ from app.customers import (
     MembershipRequired,
     Profile,
 )
+from app.fragment_sales import Sales
 from app.gateway import BezanCard
 from app.identity import Identity
 from app.phone import PhoneResult, PhoneVerification, own_mobile
@@ -98,13 +105,22 @@ def can_close(r: Deposit) -> bool:
 def step(d: Dialog, command: str, app: Appearance) -> None:
     """Only invoked after matching the issued callback, message and nonce."""
     d.hint = ""
-    if command.startswith(("sv_", "sv.")) or (
+    if command.startswith(("fg_", "fg.")) or (
+        d.fragment
+        and (
+            command == "sv_resume"
+            or d.page == "services_trial"
+            and not command.startswith("ton_")
+        )
+    ):
+        fragment_customer.navigate(d, command)
+    elif command.startswith(("sv_", "sv.")) or (
         d.page == "services_trial" and not command.startswith("ton_")
     ):
         service_customer.navigate(d, command)
     elif d.page == "ton" or command.startswith(("ton_", "to.", "ti.")):
         # Only the original quotation id survives the trial top-up.
-        original = d.service_id
+        original, fragment = d.service_id, d.fragment
         ton_customer.navigate(d, command)
         if (
             original
@@ -112,6 +128,7 @@ def step(d: Dialog, command: str, app: Appearance) -> None:
             and command in {"ton_deposit", "ton_invoices", "ton_new"}
         ):
             d.service_id = original
+            d.fragment = fragment
     elif command in {"upgrade", "kyc_status"}:
         d.goto("kyc")
         d.case_step = d.case_return = ""
@@ -896,6 +913,10 @@ class CustomerFlow:
             if not trial_services:
                 return service_customer.unavailable(app, "sv_blocked")
             trial = replace(a, profile=replace(a.profile, trial=True))
+            if d.fragment:
+                return await fragment_customer.process(
+                    trial, d, app, Sales(PrivateData(self.data_key)), cmd, msg
+                )
             flow = service_customer.Flow(
                 trial, d, app, TrialSales(PrivateData(self.data_key))
             )
@@ -914,9 +935,19 @@ class CustomerFlow:
                 a = replace(a, profile=replace(a.profile, trial=True))
             extra = []
             if trial_services and d.page in {"services", "orders"}:
-                extra = await service_customer.menu_rows(
-                    replace(a, profile=replace(a.profile, trial=True)), app, d.page
-                )
+                trial = replace(a, profile=replace(a.profile, trial=True))
+                extra = list(await fragment_customer.menu_rows(trial, app, d.page))
+                live = {
+                    button.action.removeprefix("fg_buy_")
+                    for row in extra
+                    for button in row
+                }
+                for group in await service_customer.menu_rows(trial, app, d.page):
+                    kept = [
+                        b for b in group if b.action.removeprefix("sv_buy_") not in live
+                    ]
+                    if kept:
+                        extra.append(kept)
             view = await ton_customer.process(
                 a, d, snap, name, self.ton, cmd, msg, bool(extra)
             )
