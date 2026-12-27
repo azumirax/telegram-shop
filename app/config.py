@@ -26,6 +26,8 @@ class Settings(BaseSettings):
     manager_name: str = Field(default="مدیر", min_length=1, max_length=64)
     owner_username: str = Field(default="", max_length=64, repr=False)
     manager_username: str = Field(default="", max_length=64, repr=False)
+    owner_passkeys: SecretStr = Field(default=SecretStr(""), repr=False)
+    owner_totp: SecretStr = Field(default=SecretStr(""), repr=False)
     owner_hash: SecretStr = SecretStr("")
     manager_hash: SecretStr = SecretStr("")
     panel_origin: str = "http://127.0.0.1:8765"
