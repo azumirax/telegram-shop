@@ -165,5 +165,11 @@ def test_no_login_link_in_private_notification() -> None:
         "example.org",
     ):
         with pytest.raises(ValueError, match="پیوند"):
-            validate_message("fn_auth", Message(html=template, plain="ورود"))
+            validate_message(
+                "fn_auth", Message(html=template, plain="ورود", custom_plain=True)
+            )
+    with pytest.raises(ValueError, match="پیوند"):
+        validate_message(
+            "fn_expired", Message(html="ورود", plain="t.me/demo", custom_plain=True)
+        )
     validate_message("fn_connection", Message(html="<b>اتصال</b>", plain="اتصال"))
