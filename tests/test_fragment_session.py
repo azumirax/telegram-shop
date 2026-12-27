@@ -20,7 +20,6 @@ from app.fragment_source.session import (
     Challenge,
     Identity,
     ServerSession,
-    owner_alert,
 )
 from app.fragment_source.transport import ROOT, Wire
 from app.fragment_source.vault import COOKIE_KEYS, Session
@@ -69,7 +68,7 @@ class Provider:
             SOURCE, self.key.public_key().public_bytes_raw().hex(), "YQ=="
         )
         self.posts: list[str] = []
-        self.alerts: list[str] = []
+        self.alerts: list[Readiness] = []
         self.queries = 0
         self.owner = 100
         self.nonce = "demo-1"
@@ -83,7 +82,7 @@ class Provider:
             timeout=3,
             spacing=0.00001,
             rate_floor=1,
-            on_stop=owner_alert(self.alerts.append),
+            on_stop=self.alerts.append,
         )
         self.wire = Wire(
             self.connection, self.store, backend=httpx.MockTransport(self.handle)
@@ -277,7 +276,7 @@ def test_unsafe_bootstrap(error: str, reason: str) -> None:
         assert (
             not p.posts and not p.store.saved and p.connection.state != Readiness.READY
         )
-        assert len(p.alerts) == 1 and "demo" not in p.alerts[0]
+        assert p.alerts == [p.connection.state]
 
     asyncio.run(run())
 

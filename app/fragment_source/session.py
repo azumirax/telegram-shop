@@ -11,7 +11,7 @@ from typing import Literal
 
 from app.fragment_source import decode_response
 from app.fragment_source.client import Payer
-from app.fragment_source.connection import Readiness, Unavailable
+from app.fragment_source.connection import Unavailable
 from app.fragment_source.ownership import verify_v2
 from app.fragment_source.transport import ROOT, Wire, wallet_challenge
 from app.fragment_source.vault import COOKIE_KEYS
@@ -50,23 +50,6 @@ class Answer:
 type ProofApproval = Callable[[Challenge], Awaitable[Answer]]
 type TelegramApproval = Callable[[], Awaitable[str]]
 type Identify = Callable[[bytes], tuple[int, str] | None]
-
-_ALERTS = {
-    Readiness.UNKNOWN: "وضعیت اتصال فرگمنت مشخص نیست. پیش از ادامه، پاسخ سرویس را بررسی کنید.",
-    Readiness.AUTH_REQUIRED: "اتصال فرگمنت قطع است. ورود حساب و تأیید کیف را در مسیر خصوصی بررسی کنید.",
-    Readiness.EXPIRED: "اعتبار نشست فرگمنت تمام شد. دوباره وارد شوید.",
-    Readiness.DISRUPTED: "ارتباط با فرگمنت قطع شد. سفارش‌های قبلی را فقط پیگیری کنید.",
-    Readiness.LIMITED: "دسترسی فرگمنت محدود شد. تا رفع محدودیت، درخواست تازه نفرستید.",
-}
-
-
-def owner_alert(enqueue: Callable[[str], None]) -> Callable[[Readiness], None]:
-    """برای صف غیرمسدودکننده اعلان خصوصی مالک، بدون شناسه، پیوند یا اطلاعات نشست."""
-
-    def notify(state: Readiness) -> None:
-        enqueue(_ALERTS[state])
-
-    return notify
 
 
 def _check_json(raw: bytes) -> dict[str, object]:

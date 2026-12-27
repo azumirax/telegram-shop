@@ -1,5 +1,6 @@
 """اثبات غیرمالی TON Connect با کلید و چالش ساختگی. بدون ورودی کلید یا پیام مالی."""
 
+import base64
 import os
 import re
 import secrets
@@ -19,10 +20,14 @@ from ton_core import (
     PrivateKey,
     StateInit,
     WalletV5Data,
+    WalletV5SubwalletID,
 )
 from tonutils.contracts.wallet import WalletV5R1
 
+from app.fragment_source import account_id
+from app.fragment_source.client import Payer
 from app.fragment_source.ownership import proof_digest
+from app.fragment_source.session import Identity
 
 from . import _CODE, Stop, _Offline
 
@@ -140,29 +145,50 @@ class DemoAuthenticator:
         return Proof(bytes(self._key.verify_key), self._state, now, signature)
 
 
-def accept_demo(folder: Path, expected: Challenge, proof: Proof) -> None:
-    """نشانی و چالش از درخواست مورد انتظارند. پاسخ کیف اجازه تعیین آنها را ندارد."""
-    _check(type(expected) is Challenge and type(proof) is Proof)
-    expected.check(proof.timestamp, int(time.time()))
-    _check(type(proof.state_init) is bytes and 0 < len(proof.state_init) <= 8192)
+def _bind_account(
+    address: str, public_key: bytes, state_init: bytes, network: NetworkGlobalID
+) -> None:
+    _check(type(state_init) is bytes and 0 < len(state_init) <= 8192)
     try:
-        initial = StateInit.deserialize(
-            Cell.one_from_boc(proof.state_init).begin_parse()
-        )
-        data = WalletV5Data.deserialize(initial.data.begin_parse(), _TEST)
+        initial = StateInit.deserialize(Cell.one_from_boc(state_init).begin_parse())
+        data = WalletV5Data.deserialize(initial.data.begin_parse(), network)
         canonical = StateInit(
             code=initial.code,
             data=WalletV5Data(data.public_key, data.subwallet_id).serialize(),
         ).serialize()
         _check(
             initial.code.hash.hex() == _CODE
-            and data.subwallet_id.pack() == 0x7FFFFFFD
-            and data.public_key.as_bytes == proof.public_key
-            and canonical.to_boc() == proof.state_init
-            and expected.address == "0:" + canonical.hash.hex()
+            and data.subwallet_id.pack() == WalletV5SubwalletID(network=network).pack()
+            and data.public_key.as_bytes == public_key
+            and canonical.to_boc() == state_init
+            and address == "0:" + canonical.hash.hex()
         )
     except Exception:  # noqa: BLE001 - خطای خام تجزیه BOC نباید در خروجی بیاید
         raise Stop("proof_rejected") from None
+
+
+def public_identity(
+    *, telegram_id: int, approved_address: str, payer: Payer
+) -> Identity:
+    """تطبیق فقط خواندنی حساب عمومی استاندارد V5R1، پیش از ارسال درخواست احراز."""
+    try:
+        _check(account_id(approved_address) == account_id(payer.address))
+        _bind_account(
+            payer.address,
+            bytes.fromhex(payer.public_key),
+            base64.b64decode(payer.state_init, validate=True),
+            NetworkGlobalID.MAINNET,
+        )
+        return Identity(telegram_id, payer)
+    except ValueError:
+        raise Stop("proof_rejected") from None
+
+
+def accept_demo(folder: Path, expected: Challenge, proof: Proof) -> None:
+    """نشانی و چالش از درخواست مورد انتظارند. پاسخ کیف اجازه تعیین آنها را ندارد."""
+    _check(type(expected) is Challenge and type(proof) is Proof)
+    expected.check(proof.timestamp, int(time.time()))
+    _bind_account(expected.address, proof.public_key, proof.state_init, _TEST)
     digest = proof_digest(expected.address, expected.payload, proof.timestamp)
     _verify(proof.public_key, proof.signature, digest)
     _reserve(folder, "accept", expected.payload)

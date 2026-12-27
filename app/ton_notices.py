@@ -18,6 +18,7 @@ from app.bot.payment_views import heading, line, money, phrase, table
 from app.bot.telegram import display
 from app.bot.ton_customer import _quantity
 from app.bot.views import View, choice
+from app.fragment_connection_notice import CONNECTION_KIND, CONNECTION_MESSAGES
 from app.rules import owner_only
 from app.shop import Shop
 from app.ton_runtime import DEPOSIT_WALLET, SALE_WALLET
@@ -60,6 +61,14 @@ async def _claim(shop: Shop) -> Notice | None:
             )
         ).one_or_none()
         if not row:
+            return None
+        if row.kind == CONNECTION_KIND:
+            if row.reference in CONNECTION_MESSAGES:
+                return Notice(row.event, row.kind, row.reference, 0, None)
+            await db.execute(
+                text("UPDATE shop.ton_notices SET state='skipped' WHERE event=:event"),
+                {"event": row.event},
+            )
             return None
         if row.kind == "fragment":
             detail = (
@@ -144,6 +153,8 @@ async def _claim(shop: Shop) -> Notice | None:
 
 
 def render(app: Appearance, n: Notice, panel_url: str) -> View:
+    if n.kind == CONNECTION_KIND:
+        return heading(app, "fn_connection", CONNECTION_MESSAGES[n.reference])
     if n.kind == "fragment" and n.amount is not None:
         view = heading(app, "fn_title")
         line(view, app, "ta_demo")

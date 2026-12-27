@@ -16,7 +16,12 @@ from app.appearance_text import (
     SYSTEM_TEXT,
     WELCOME_TEXT,
 )
-from app.fragment_notice_text import NOTICE_BUTTONS, NOTICE_PRIMARY, NOTICE_TEXT
+from app.fragment_notice_text import (
+    CONNECTION_TEXT,
+    NOTICE_BUTTONS,
+    NOTICE_PRIMARY,
+    NOTICE_TEXT,
+)
 from app.fragment_text import FRAGMENT_BUTTONS, FRAGMENT_PRIMARY, FRAGMENT_TEXT
 from app.payment_text import PAYMENT_BUTTONS, PAYMENT_TEXT
 from app.service_admin_text import (
@@ -695,6 +700,11 @@ def validate_message(key: str, message: Message) -> None:
         raise ValueError("Unknown message ID")
     required, optional = required_fields(key), optional_fields(key)
     for text in (message.html, message.plain):
+        if key in CONNECTION_TEXT and re.search(
+            r"(?i)<a\s|://|\b(?:www\.|t\.me/)|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}\b",
+            text,
+        ):
+            raise ValueError("در هشدار اتصال فرگمنت پیوند قرار ندهید.")
         if variables(text) - optional != required:
             raise ValueError("Invalid message variables")
     if max(len(message.source), len(message.plain)) > message_limit(key):

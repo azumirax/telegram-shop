@@ -1,5 +1,6 @@
 """آزمون بدون شبکه و بدون دسترسی به حساب یا کلید بیرونی، فقط روی لینوکس مجزا."""
 
+import base64
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -9,12 +10,14 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from nacl.signing import SigningKey
+from ton_core import Cell, NetworkGlobalID, StateInit, WalletV5Data, WalletV5SubwalletID
 
+from app.fragment_source.client import Payer
 from app.fragment_source.connection import Unavailable
 from app.fragment_source.ownership import verify_v2
 
 from . import Stop
-from .proof import DemoAuthenticator, Proof, accept_demo
+from .proof import DemoAuthenticator, Proof, accept_demo, public_identity
 
 
 class ProofTest(unittest.TestCase):
@@ -29,6 +32,40 @@ class ProofTest(unittest.TestCase):
         return self.device.prove(
             self.request, approve_login=lambda req: req == self.request
         )
+
+    def test_public_identity_without_signing_a_live_challenge(self) -> None:
+        # فقط بازسازی داده عمومی با کلید ساختگی، بدون دسترسی به شبکه یا امضای مالی.
+        proof = self.sign()
+        init = StateInit.deserialize(Cell.one_from_boc(proof.state_init).begin_parse())
+        data = WalletV5Data.deserialize(
+            init.data.begin_parse(), NetworkGlobalID.TESTNET
+        )
+        public_state = StateInit(
+            code=init.code,
+            data=WalletV5Data(data.public_key, WalletV5SubwalletID()).serialize(),
+        ).serialize()
+        address = "0:" + public_state.hash.hex()
+        payer = Payer(
+            address,
+            proof.public_key.hex(),
+            base64.b64encode(public_state.to_boc()).decode(),
+        )
+        self.assertEqual(
+            public_identity(
+                telegram_id=101, approved_address=address, payer=payer
+            ).payer,
+            payer,
+        )
+        for changed in (
+            replace(payer, public_key="ab" * 32),
+            replace(payer, address="0:" + "cd" * 32),
+            replace(payer, state_init=base64.b64encode(proof.state_init).decode()),
+            replace(payer, state_init="YQ=="),
+        ):
+            with self.assertRaises(Stop):
+                public_identity(
+                    telegram_id=101, approved_address=address, payer=changed
+                )
 
     def test_upstream_v2_wire_vector(self) -> None:
         # فیلدهای ثابت مستقل از تابع ساخت پیام، با زمان little-endian و چالش غیرواقعی
