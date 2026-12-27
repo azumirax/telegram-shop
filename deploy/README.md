@@ -216,7 +216,13 @@ docker compose up --build --wait --wait-timeout 120
 <a id="device-staging"></a>
 ### نسخه فعال با ثبت مستقل دستگاه
 
-کد [ae118bb](https://github.com/azumirax/telegram-shop/commit/ae118bb2bb9f5282b143594c775f9e6a9fd9e559) برای API، فایل‌های وب و پراکسی ربات از ریشه `~/shop-phase5-ui-ae118bb` در حساب استقرار اجرا می‌شود. bot و سرویس‌های داده دست‌نخورده‌اند. تصویر API نسخه `starino-phase5-check:ae118bb` است. تصویر bot و migrate همان 4994349 است. نسخه‌های قبلی API و پراکسی و تنظیم محلی نگه داشته شدند. برای استفاده مدیریتی در پوشه فعال دستور پایه زیر است.
+نسخه [df5a8c0](https://github.com/azumirax/telegram-shop/commit/df5a8c0bab72bbcea195d5cf90775c47edbd4aaa) در `~/shop-phase5-ui-df5a8c0` ریشه فعال است. در همان پروژه با همان چهار فایل و مخزن دستگاه خارج از ریشه اجرا می‌شود. تصویر API و bot برابر `starino-phase5-check:df5a8c0` است. سرویس migrate اجرا نشده است. پراکسی فعلی از نسخه قبلی و قواعد محلی حفظ‌شده استفاده می‌کند. پایگاه و Redis تغییر نسخه نداشتند. مسیر خصوصی پشتیبان در حساب استقرار با پسوند همین نسخه نگهداری شد. [شواهد آزمون](../TESTING.md#sales-mobile) را ببینید.
+
+از مسیر مصوب قبلی و فقط پوشه فعال استفاده کنید. دستور پایه برای وضعیت همان دستور چهار فایلی زیر است. ثبت اولیه دستگاه را تکرار نکنید. پیش از هر برگشت، سازگاری تمام سابقه `fragment_policy` با خواننده قدیمی را کنترل کنید. نسخه پیشین قالب ناقص `draft` و قرارداد ثبت یک‌بخشی را نمی‌شناسد. برای حفظ تاریخچه، داده و توقف‌ها، در صورت وجود نسخه ناسازگار اصلاح رو به جلو لازم است. بازگرداندن پشتیبان روی داده جاری یا حذف ردیف‌ها مسیر برگشت نیست.
+
+### سابقه استقرار اولیه دستگاه
+
+در تحویل قبلی، کد [ae118bb](https://github.com/azumirax/telegram-shop/commit/ae118bb2bb9f5282b143594c775f9e6a9fd9e559) برای API، فایل‌های وب و پراکسی ربات از ریشه `~/shop-phase5-ui-ae118bb` در حساب استقرار اجرا می‌شد. تصویر API نسخه `starino-phase5-check:ae118bb` و تصویر bot و migrate همان 4994349 بود. نسخه‌های قبلی API و پراکسی و تنظیم محلی نگه داشته شدند. برای استفاده مدیریتی در پوشه فعال دستور پایه زیر است.
 
 ```sh
 docker compose -p telegram-shop-staging -f compose.yaml -f deploy/https.yaml -f deploy/trial-image.yaml -f deploy/device.yaml --profile telegram ps
