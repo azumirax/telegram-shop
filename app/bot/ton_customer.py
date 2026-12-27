@@ -598,8 +598,9 @@ class _Flow:
         d.ton_id = sale.order.id
         v = heading(app, "ton_in_queue" if stage == "sending" else "ton_" + stage)
         ref = str(info.order)
-        _copies(v, app, ton_copy_order=ref)
-        table(v, app, ("ton_order_id", ref), ("ton_receive", self.coins(info.nano)))
+        if info.state != Stage.DELIVERED:
+            _copies(v, app, ton_copy_order=ref)
+            table(v, app, ("ton_order_id", ref), ("ton_receive", self.coins(info.nano)))
         if info.state in {Stage.RESERVED, Stage.UNKNOWN}:
             table(v, app, ("ton_hold", money(info.total, app)))
             if stage == "sending":
@@ -620,23 +621,24 @@ class _Flow:
             table(v, app, ("ton_available", money(self.funds, app)))
         else:
             if (
-                not info.receipt
-                or info.balance_after is None
+                not isinstance(info.receipt, bytes)
+                or len(info.receipt) != 32
+                or not any(info.receipt)
+                or type(info.balance_after) is not int
                 or info.paid != info.total
             ):
                 raise ConflictError
-            tx = info.receipt.hex()
-            _copies(v, app, ton_copy_tx=tx)
-            line(v, app, "ton_delivered", amount=self.coins(info.nano))
+            table(v, app, ("ton_receive", self.coins(info.nano)))
+            self._destination(v, sale)
             table(
                 v,
                 app,
-                ("ton_paid", str(info.total)),
-                ("ton_tx_id", tx),
+                ("ton_paid", f"{info.total:,}".translate(DIGITS)),
                 ("ton_after", money(info.balance_after, app)),
+                ("ton_delivered_at", _time(info.at)),
+                ("ton_order_id", ref),
             )
-            line(v, app, "ton_fee_note")
-            self._destination(v, sale)
+            _copies(v, app, ton_copy_order=ref, ton_copy_amount=str(info.total))
             table(
                 v,
                 app,
@@ -644,7 +646,6 @@ class _Flow:
                     "ton_unit_price",
                     self.rate(sale.price.rates.selling_price(sale.price.policy)),
                 ),
-                ("ton_delivered_at", _time(info.at)),
                 details="ton_details",
             )
         return self.buttons(v, "orders", "services")

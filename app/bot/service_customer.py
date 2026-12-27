@@ -53,6 +53,23 @@ def _at(value: datetime) -> str:
     )
 
 
+def receipt_summary(
+    v: View, app: Appearance, total: int, record: dict[str, object]
+) -> bool:
+    """مدرک تحویل و گردش حساب باید منطبق باشند. خود مدرک فقط در گزارش مدیریت می‌آید."""
+    receipt, after = record["receipt"], record["balance_after"]
+    if (
+        not isinstance(receipt, bytes)
+        or len(receipt) != 32
+        or not any(receipt)
+        or record["paid"] != total
+        or type(after) is not int
+    ):
+        return False
+    table(v, app, ("sv_paid", money(total, app)), ("sv_after", money(after, app)))
+    return True
+
+
 def _buttons(v: View, app: Appearance, *keys: str, **copies: str) -> View:
     for group in rows(app, (k for k in (*keys, *copies) if app.buttons[k].visible)):
         v.keys.append(
@@ -315,32 +332,15 @@ class Flow:
         table(
             v,
             app,
-            ("sv_code", str(order.id)),
             ("sv_product", self.product(sale.item)),
             ("sv_target", self.destination(sale.item)),
-            ("sv_time", _at(record["at"])),
         )
-        if step == "receipt":
-            after = record["balance_after"]
-            receipt = record["receipt"]
-            if (
-                not isinstance(receipt, bytes)
-                or len(receipt) != 32
-                or record["paid"] != order.total
-                or type(after) is not int
-            ):
-                return unavailable(app)
-            table(
-                v,
-                app,
-                ("sv_paid", money(order.total, app)),
-                ("sv_after", money(after, app)),
-                ("sv_receipt_code", receipt.hex()),
-            )
-            _buttons(v, app, sv_copy_receipt=receipt.hex())
-        elif step == "failed":
+        if step == "receipt" and not receipt_summary(v, app, order.total, record):
+            return unavailable(app)
+        table(v, app, ("sv_time", _at(record["at"])), ("sv_code", str(order.id)))
+        if step == "failed":
             line(v, app, "sv_released")
-        else:
+        elif step != "receipt":
             table(v, app, ("ton_hold", money(order.total, app)))
             line(v, app, "sv_pending")
             _buttons(v, app, "sv_track" if accepted else "sv_check")

@@ -314,7 +314,7 @@ page('saved','ثبت و رزرو',safe,['pending','paid','lost','failed'],()=>ms
 page('pending','منتظر تایید پرداخت','این نمونه بالاتر از سقف خودکاره. تایید مالک هم باید داخل سقف‌های قطعی باشه.',['approval','lost','failed'],()=>msg('🕘 سفارش در صف تاییده',data([track(),...order(),['رزرو',money(total())]])+'مبلغ سفارش نیاز به تایید فروشگاه داره. نتیجه رو از همین‌جا پیگیری کنین.',waiting()));
 page('paid','منتظر تحویل','ثبت انتقال به تنهایی تحویل بسته یا محصول رو ثابت نمی‌کنه.',['receipt','lost','alert'],()=>msg('⏳ در حال بررسی '+(s.group?'خرید بسته':'تحویل'),data([track(),...order(),['رزرو',money(total())]])+info('پرداخت فروشگاه ثبت شده. هنوز تایید نهایی خرید نرسیده. دوباره سفارش ندین.','gold'),waiting()));
 page('receipt','رسید تحویل',safe,['orders','paid','profits'],()=>msg('✅ '+(s.group?'رسید خرید بسته':'رسید خرید'),
- info(delivery(),'green')+data([track(),...order(),['مبلغ پرداختی',copy(total(),fa(total()))+' تومان'],['اعتبار باقی‌مونده',money(balance()-total())],['مرجع تحویل',copy(number().replace('ST','DEMO'))]])+
+ info(delivery(),'green')+data([track(),...order(),['مبلغ پرداختی',copy(total(),fa(total()))+' تومان'],['اعتبار باقی‌مونده',money(balance()-total())]])+
  (s.group?more('مرحله بعدی چیه؟','بسته رو توی تنظیمات کانال در تلگرام پیدا کنین و زمان و شرایط قرعه‌کشی رو خودتون تعیین کنین.'):''),
  later(),'','','۱۴:۲۳'));
 page('orders','سفارش‌های من',safe,['receipt','lost','failed'],()=>msg('📦 سفارش‌های من',data([track(),...items(),['مبلغ',money(total())],['وضعیت',titles[latest]]])+'برای دیدن جزئیات، سفارش رو بزنین یا کد پیگیری رو بفرستین.',row(go('status','مشاهده سفارش · '+number(),'blue'))+row(go('home','بازگشت')),number()));

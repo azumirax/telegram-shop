@@ -154,20 +154,29 @@ def _destination(app: Appearance, item: Product) -> str:
     return "@" + item.target
 
 
-def _details(v: View, app: Appearance, item: Product) -> None:
+def _details(v: View, app: Appearance, item: Product, *, receipt: bool = False) -> None:
     quantity = _quantity(app, item.kind, item.amount)
     if item.winners:
+        name = phrase(app, "fg_channel_name").plain
+        if receipt:
+            table(v, app, ("fg_channel", name))
+        else:
+            table(v, app, ("fg_channel", _CHANNEL), ("fg_nickname", name))
         table(
             v,
             app,
-            ("fg_channel", _CHANNEL),
-            ("fg_nickname", phrase(app, "fg_channel_name").plain),
             ("fg_total" if item.kind == "giveaway_stars" else "fg_each", quantity),
             ("fg_winners", phrase(app, "fg_people", number=_fa(item.winners)).plain),
         )
     else:
-        table(v, app, ("sv_product", quantity), ("sv_target", _destination(app, item)))
-        if item.target == "demo_user":
+        friend = item.target == "demo_user"
+        destination = (
+            phrase(app, "fg_user_name").plain
+            if receipt and friend
+            else _destination(app, item)
+        )
+        table(v, app, ("sv_product", quantity), ("sv_target", destination))
+        if friend and not receipt:
             table(v, app, ("fg_nickname", phrase(app, "fg_user_name").plain))
 
 
@@ -235,29 +244,19 @@ class Flow:
             if record["transferred"] and order.state == Stage.UNKNOWN
             else "sv_" + d.service_step
         )
+        delivered = order.state == Stage.DELIVERED
+        if delivered and item.winners:
+            title = "fg_delivered"
         v = heading(app, title)
-        table(v, app, ("sv_code", str(order.id)), ("sv_time", _at(record["at"])))
-        _details(v, app, item)
-        if order.state == Stage.DELIVERED:
-            receipt, after = record["receipt"], record["balance_after"]
-            if (
-                not isinstance(receipt, bytes)
-                or len(receipt) != 32
-                or record["paid"] != order.total
-                or type(after) is not int
-            ):
-                return unavailable(app)
-            table(
-                v,
-                app,
-                ("sv_paid", money(order.total, app)),
-                ("sv_after", money(after, app)),
-                ("sv_receipt_code", receipt.hex()),
-            )
-            line(v, app, "fg_delivered" if item.winners else "fg_done_" + item.kind)
+        _details(v, app, item, receipt=delivered)
+        if delivered and not service_customer.receipt_summary(
+            v, app, order.total, record
+        ):
+            return unavailable(app)
+        table(v, app, ("sv_time", _at(record["at"])), ("sv_code", str(order.id)))
+        if delivered:
             if item.winners:
-                line(v, app, "fg_guide", details="fg_more")
-            _buttons(v, app, sv_copy_receipt=receipt.hex())
+                line(v, app, "fg_guide")
         elif order.state == Stage.FAILED:
             line(v, app, "sv_released")
         else:

@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from pydantic import SecretStr
+from receipt_checks import assert_receipt
 from test_bot import OWNER, ChatApp, customer_store
 
 from app import orders, service_reports, wallet
@@ -182,7 +183,7 @@ def test_service_dispatcher(
         demo.move(key, Stage.DELIVERED)
         await c.clicks("sv_check")
         assert c.dialog.service_step == "receipt"
-        assert str(key) in (c.bot.edits[-1].text or "")
+        assert_receipt(c, key, demo.sales[key].order.total, b"x" * 32)
         demo.p = replace_policy(demo.p, False)
         await c.say(BUTTONS["orders"].label)
         assert (
@@ -197,6 +198,7 @@ def test_service_dispatcher(
         assert c.dialog.hint == "sv_missing"
         await c.say(str(key))
         assert c.dialog.service_step == "receipt" and demo.reserved == 1
+        assert_receipt(c, key, demo.sales[key].order.total, b"x" * 32)
 
     asyncio.run(run())
 
@@ -311,3 +313,38 @@ def test_trial_topup_returns_to_fresh_quote(monkeypatch: pytest.MonkeyPatch) -> 
         assert demo.sales[key].item == demo.sales[original].item and demo.reserved == 0
 
     asyncio.run(run())
+
+
+def test_receipt_summary_keeps_evidence_private_and_rejects_mismatch() -> None:
+    app = Appearance()
+    for receipt in (None, b"x", bytes(32), "x" * 32):
+        assert not service_customer.receipt_summary(
+            View(""),
+            app,
+            601,
+            {"receipt": receipt, "paid": 601, "balance_after": 120199},
+        )
+    v = View("")
+    assert service_customer.receipt_summary(
+        v, app, 601, {"receipt": b"x" * 32, "paid": 601, "balance_after": 120199}
+    )
+    assert "۶۰۱ تومان" in v.plain and "۱۲۰٬۱۹۹ تومان" in v.plain
+
+
+def test_receipt_defaults_upgrade_without_overwriting_personal_labels() -> None:
+    legacy = Appearance().model_dump()
+    legacy["buttons"].pop("ton_copy_amount")
+    legacy["buttons"]["ton_copy_order"]["title"] = "کپی شماره سفارش"
+    legacy["messages"]["sv_after"] = {
+        "html": "مانده بعد از پرداخت",
+        "plain": "مانده بعد از پرداخت",
+    }
+    legacy["messages"]["sv_paid"] = {
+        "html": "پرداخت آزمایشی شما",
+        "plain": "پرداخت آزمایشی شما",
+    }
+    edited = Appearance.model_validate(legacy)
+    assert edited.buttons["ton_copy_order"].title == "کپی کد پیگیری"
+    assert edited.buttons["ton_copy_amount"].title == "کپی مبلغ"
+    assert edited.messages["sv_after"].plain == "مانده کیف پول"
+    assert edited.messages["sv_paid"].plain == "پرداخت آزمایشی شما"

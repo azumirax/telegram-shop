@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from pydantic import SecretStr
+from receipt_checks import assert_receipt
 from test_bot import OWNER, ChatApp, customer_store
 
 from app import orders, wallet
@@ -242,7 +243,9 @@ def test_one_order_tracking_after_pause(
         await c.clicks("fg_check")
         assert c.dialog.service_step == "receipt"
         text = c.bot.edits[-1].text or ""
-        assert str(key) in text and (b"x" * 32).hex() in text
+        assert_receipt(c, key, t.sales[key].order.total, b"x" * 32)
+        assert text.count(str(key)) == 1
+        assert "تحویل آزمایشی" in text or "خرید آزمایشی بسته" in text
         if item.winners:
             assert "مدیر کانال" in text and "شروع شد" not in text
         await c.say(BUTTONS["orders"].label)
@@ -251,6 +254,7 @@ def test_one_order_tracking_after_pause(
         assert c.dialog.hint == "sv_missing"
         await c.say(str(key))
         assert c.dialog.service_step == "receipt" and int(t.confirmations) == 1
+        assert_receipt(c, key, t.sales[key].order.total, b"x" * 32)
 
     asyncio.run(scenario())
 

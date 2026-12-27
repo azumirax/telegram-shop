@@ -20,6 +20,7 @@ from aiogram.types import (
     Update,
 )
 from pydantic import SecretStr
+from receipt_checks import assert_receipt
 from test_bot import OWNER, ChatApp, customer_store
 
 from app import orders, ton_deposits, ton_history, ton_reports, wallet
@@ -338,7 +339,8 @@ def test_purchase_and_receipt_after_reconnect(trial: Trial) -> None:
         trial.set_stage(key, Stage.DELIVERED)
         await c.clicks("ton_check")
         assert c.dialog.ton_step == "receipt"
-        assert {_TEST, memo, str(key), (b"T" * 32).hex(), "1115100"} == trial.copied
+        assert {_TEST, memo, str(key), "۱٬۱۱۵٬۱۰۰"} == trial.copied
+        assert_receipt(c, key, 1_115_100, b"T" * 32, _TEST, memo)
         receipt = c.dialog.active
         runtime = c.worker.customer.ton
         c.restart()
