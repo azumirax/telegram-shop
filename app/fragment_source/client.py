@@ -54,6 +54,21 @@ _FLOWS = {
 }
 
 
+def check_http_status(status: int) -> None:
+    if type(status) is not int:
+        raise Unavailable("response")
+    if status == 403:
+        raise Unavailable("blocked")
+    if status == 401:
+        raise Unavailable("session")
+    if status == 429:
+        raise Unavailable("limited")
+    if 500 <= status < 600:
+        raise Unavailable("server")
+    if status != 200:
+        raise Unavailable("response")
+
+
 class Transport(Protocol):
     async def call(
         self, page: str, method: str, fields: Mapping[str, str | int]
@@ -168,21 +183,12 @@ class UnsignedClient:
                 )
         except OSError:
             raise Unavailable("offline") from None
+        except Unavailable:
+            raise
         except Exception:  # noqa: BLE001 - خطای خام حمل‌ونقل محرمانه است
             # جزئیات استثنای کلاینت شبکه می‌تواند نشانی یا اطلاعات نشست داشته باشد.
             raise Unavailable("response") from None
-        if type(status) is not int:
-            raise Unavailable("response")
-        if status == 403:
-            raise Unavailable("blocked")
-        if status == 401:
-            raise Unavailable("session")
-        if status == 429:
-            raise Unavailable("limited")
-        if 500 <= status < 600:
-            raise Unavailable("server")
-        if status != 200:
-            raise Unavailable("response")
+        check_http_status(status)
         try:
             data = decode_response(body)
         except ValueError:

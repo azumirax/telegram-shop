@@ -1,0 +1,306 @@
+"""احراز غیرمالی سرویس مستقل. این ماژول هیچ کلید کیف، شماره تلفن یا کد ورود نمی‌گیرد."""
+
+import asyncio
+import base64
+import json
+import re
+import time
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
+from typing import Literal
+
+from app.fragment_source import decode_response
+from app.fragment_source.client import Payer
+from app.fragment_source.connection import Readiness, Unavailable
+from app.fragment_source.ownership import verify_v2
+from app.fragment_source.transport import ROOT, Wire, wallet_challenge
+from app.fragment_source.vault import COOKIE_KEYS
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class Identity:
+    telegram_id: int
+    payer: Payer
+
+    def __post_init__(self) -> None:
+        if (
+            type(self.telegram_id) is not int
+            or self.telegram_id <= 0
+            or not self.payer.state_init
+            or not re.fullmatch(r"0:[a-f0-9]{64}", self.payer.address)
+        ):
+            raise Unavailable("session")
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class Challenge:
+    payload: str
+    issued: int
+    expires: int
+    address: str
+    domain: str = "fragment.com"
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class Answer:
+    timestamp: int
+    signature: bytes
+
+
+type ProofApproval = Callable[[Challenge], Awaitable[Answer]]
+type TelegramApproval = Callable[[], Awaitable[str]]
+type Identify = Callable[[bytes], tuple[int, str] | None]
+
+_ALERTS = {
+    Readiness.UNKNOWN: "وضعیت اتصال فرگمنت مشخص نیست. پیش از ادامه، پاسخ سرویس را بررسی کنید.",
+    Readiness.AUTH_REQUIRED: "اتصال فرگمنت قطع است. ورود حساب و تأیید کیف را در مسیر خصوصی بررسی کنید.",
+    Readiness.EXPIRED: "اعتبار نشست فرگمنت تمام شد. دوباره وارد شوید.",
+    Readiness.DISRUPTED: "ارتباط با فرگمنت قطع شد. سفارش‌های قبلی را فقط پیگیری کنید.",
+    Readiness.LIMITED: "دسترسی فرگمنت محدود شد. تا رفع محدودیت، درخواست تازه نفرستید.",
+}
+
+
+def owner_alert(enqueue: Callable[[str], None]) -> Callable[[Readiness], None]:
+    """برای صف غیرمسدودکننده اعلان خصوصی مالک، بدون شناسه، پیوند یا اطلاعات نشست."""
+
+    def notify(state: Readiness) -> None:
+        enqueue(_ALERTS[state])
+
+    return notify
+
+
+def _check_json(raw: bytes) -> dict[str, object]:
+    data = decode_response(raw)
+    if data.get("challenge"):
+        raise Unavailable("blocked")
+    if any(
+        data.get(k) for k in ("need_login", "need_ton", "need_verify", "unauthorized")
+    ):
+        raise Unavailable("session")
+    return data
+
+
+class ServerSession:
+    """یک نمونه برای یک حساب تاییدشده و یک نویسنده در سرویس جدا از ربات."""
+
+    def __init__(
+        self,
+        wire: Wire,
+        identity: Identity,
+        *,
+        identify: Identify,
+        device: Mapping[str, object],
+        lifetime: int,
+        approval_timeout: int,
+    ) -> None:
+        # اطلاعات عمومی دستگاه باید از اتصال واقعی کیف تاییدشده بیاید.
+        if (
+            set(device)
+            != {"platform", "appName", "appVersion", "maxProtocolVersion", "features"}
+            or any(
+                not isinstance(device[k], str) or not device[k]
+                for k in ("platform", "appName", "appVersion")
+            )
+            or device["maxProtocolVersion"] != 2
+            or not isinstance(device["features"], list)
+            or type(approval_timeout) is not int
+            or type(lifetime) is not int
+            or not 0 < approval_timeout < lifetime < 2**63
+        ):
+            raise Unavailable("session")
+        self._wire = wire
+        self._expected = identity
+        self._identify = identify
+        self._device = json.dumps(dict(device), allow_nan=False, separators=(",", ":"))
+        self._lifetime = lifetime
+        self._timeout = approval_timeout
+        self._ready = False
+        self._generation = 0
+
+    async def revoke(self) -> None:
+        self._generation += 1
+        self._ready = False
+        self._wire.clear()
+        try:
+            self._wire.connection.revoke()
+        finally:
+            await self._wire.vault.revoke()
+
+    async def _stop(self, error: Unavailable) -> None:
+        self._ready = False
+        self._wire.clear()
+        if error.reason == "blocked":
+            await self._wire.vault.pause(0)
+        if error.reason in {"session", "changed", "blocked", "expired"}:
+            await self._wire.vault.revoke()
+
+    async def _login_post(self, method: str, html: bytes, **fields: str) -> None:
+        body = await self._wire.request(
+            ROOT, login=True, method=method, fields=fields, html=html
+        )
+        data = _check_json(body)
+        if data.get("error") or data.get("ok", True) is not True:
+            raise Unavailable("session")
+
+    async def _wallet(self, approve: ProofApproval) -> None:
+        wire = self._wire
+        payer = self._expected.payer
+        html = await wire.request(ROOT, login=True)
+        now = int(time.time())
+        challenge = Challenge(
+            wallet_challenge(html),
+            now,
+            min(now + self._timeout, wire.expires),
+            payer.address,
+        )
+        if not wire.cookies.get("stel_ssid") or now >= challenge.expires:
+            raise Unavailable("session")
+        await wire.vault.consume(challenge.payload)
+        wire.connection.check_establishing()
+        async with asyncio.timeout(challenge.expires - time.time()):
+            answer = await approve(challenge)
+            verify_v2(
+                address=payer.address,
+                public_key=bytes.fromhex(payer.public_key),
+                domain=challenge.domain,
+                payload=challenge.payload,
+                expected_payload=challenge.payload,
+                issued=challenge.issued,
+                expires=challenge.expires,
+                timestamp=answer.timestamp,
+                signature=answer.signature,
+                now=int(time.time()),
+            )
+            proof = {
+                "timestamp": answer.timestamp,
+                "domain": {
+                    "lengthBytes": len(challenge.domain.encode()),
+                    "value": challenge.domain,
+                },
+                "payload": challenge.payload,
+                "signature": base64.b64encode(answer.signature).decode("ascii"),
+            }
+            wire.cookies.pop("stel_ton_token", None)
+            await self._login_post(
+                "checkTonProofAuth",
+                html,
+                account=payer.account(),
+                device=self._device,
+                proof=json.dumps(proof),
+            )
+        if not wire.cookies.get("stel_ton_token"):
+            raise Unavailable("session")
+
+    async def _telegram(self, approve: TelegramApproval) -> None:
+        # فقط نتیجه تاییدشده OAuth مخصوص Fragment از مرز خصوصی صاحب حساب.
+        html = await self._wire.request(ROOT, login=True)
+        async with asyncio.timeout(self._timeout):
+            token = await approve()
+            if not isinstance(token, str) or not re.fullmatch(
+                r"[A-Za-z0-9_-]{1,16384}", token
+            ):
+                raise Unavailable("session")
+            await self._login_post("logIn", html, auth=token)
+
+    def _identity(self, html: bytes) -> None:
+        expected = self._expected
+        subject = self._identify(html)
+        if (
+            self._wire.cookies.keys() != COOKIE_KEYS
+            or subject is None
+            or type(subject[0]) is not int
+            or subject != (expected.telegram_id, expected.payer.address)
+        ):
+            raise Unavailable("session")
+
+    async def connect(
+        self,
+        mode: Literal["login", "restore", "refresh"],
+        *,
+        wallet: ProofApproval | None = None,
+        telegram: TelegramApproval | None = None,
+    ) -> None:
+        """تمدید فقط برای کیف در نشست تلگرام معتبر و با اثبات تازه است."""
+        wire = self._wire
+        generation = self._generation
+        async with wire.connection.establishing():
+            self._ready = False
+            established = False
+            wire.clear()
+            try:
+                if generation != self._generation:
+                    raise Unavailable("session")
+                if await wire.vault.paused():
+                    raise Unavailable("limited")
+                wire.expires = int(time.time()) + self._lifetime
+                if mode == "login" and wallet and telegram:
+                    await wire.vault.revoke()
+                    wire.cookies["stel_dt"] = str(time.timezone // 60)
+                    await self._wallet(wallet)
+                    if "stel_token" not in wire.cookies:
+                        await self._telegram(telegram)
+                elif mode in ("restore", "refresh") and telegram is None:
+                    stored = await wire.vault.load()
+                    if not stored:
+                        raise Unavailable("session")
+                    cookies, expires = stored
+                    wire.cookies.update(cookies)
+                    wire.expires = min(wire.expires, expires)
+                    if mode == "refresh" and wallet:
+                        if not wire.cookies.get("stel_token"):
+                            raise Unavailable("session")
+                        await self._wallet(wallet)
+                    elif mode != "restore" or wallet is not None:
+                        raise Unavailable("changed")
+                else:
+                    raise Unavailable("session")
+                self._identity(await wire.request(ROOT, login=True))
+                wire.connection.check_establishing()
+                await wire.vault.save(wire.cookies, wire.expires)
+                wire.connection.check_establishing()
+                if generation != self._generation:
+                    raise Unavailable("session")
+                if wire.expires <= time.time():
+                    raise Unavailable("expired")
+                established = True
+            except TimeoutError:
+                await self._stop(Unavailable("expired"))
+                raise Unavailable("expired") from None
+            except Unavailable as exc:
+                await self._stop(exc)
+                raise
+            finally:
+                if not established:
+                    wire.clear()
+        wire.connection.authorize(expires_at=wire.expires)
+        self._ready = True
+
+    async def call(
+        self, page: str, method: str, fields: Mapping[str, str | int]
+    ) -> tuple[int, bytes]:
+        wire = self._wire
+        wire.connection.check()
+        if not self._ready:
+            raise Unavailable("session")
+        data = dict(fields)
+        if "account" in data:
+            if data["account"] != self._expected.payer.account():
+                raise Unavailable("changed")
+            data["device"] = self._device
+        if data.get("payment_method", "ton") != "ton":
+            raise Unavailable("changed")
+        try:
+            before = wire.cookies.copy(), wire.expires
+            html = await wire.request(page, login=False)
+            self._identity(html)
+            raw = await wire.request(
+                page, login=False, method=method, fields=data, html=html
+            )
+            _check_json(raw)
+            if (wire.cookies, wire.expires) != before and self._ready:
+                await wire.vault.save(wire.cookies, wire.expires)
+            return 200, raw
+        except Unavailable as exc:
+            if exc.reason != "offline":
+                await self._stop(exc)
+            raise

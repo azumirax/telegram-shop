@@ -100,11 +100,49 @@ class Connection:
     def revoke(self) -> None:
         self._stop("session")
 
+    @property
+    def rate_floor(self) -> float:
+        return self._rate_floor
+
+    @asynccontextmanager
+    async def establishing(self) -> AsyncIterator[None]:
+        """ورود و بازیابی زیر همان قفل درخواست‌ها، بدون مجوز موقت خرید."""
+        async with self._lock:
+            if time.monotonic() < self._resume_after:
+                raise Unavailable("limited")
+            self._state = Readiness.UNKNOWN
+            self._reason = "unknown"
+            try:
+                yield
+                self.check_establishing()
+            except Unavailable as exc:
+                self._stop(exc.reason)
+                raise
+            except asyncio.CancelledError:
+                self._stop("offline")
+                raise
+            except Exception:  # noqa: BLE001 - خطای ابزار احراز یا ذخیره محرمانه است
+                self._stop("response")
+                raise Unavailable("response") from None
+
+    def check_establishing(self) -> None:
+        if (
+            not self._lock.locked()
+            or self._state != Readiness.UNKNOWN
+            or self._reason != "unknown"
+        ):
+            raise Unavailable("session")
+
+    async def before_handshake(self) -> None:
+        self.check_establishing()
+        await self._pace(False)
+        self.check_establishing()
+
     def _stop(self, reason: Reason) -> None:
         if reason == "limited":
             self._resume_after = time.monotonic() + self._rate_floor
         state = _STOPS.get(reason)
-        if state is None or self._state == state:
+        if state is None or (self._state == state and self._reason == reason):
             return
         self._state = state
         self._reason = reason
@@ -146,8 +184,11 @@ class Connection:
 
     async def before_request(self, *, retry: bool) -> None:
         self.check()
+        await self._pace(retry)
+        self.check()
+
+    async def _pace(self, retry: bool) -> None:
         delay = self._spacing if retry else self._next_call - time.monotonic()
         if delay > 0:
             await asyncio.sleep(delay)
-            self.check()
         self._next_call = time.monotonic() + self._spacing

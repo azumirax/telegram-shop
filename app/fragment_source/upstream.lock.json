@@ -26,5 +26,5 @@
     "FragmentAPI/tests/test_purchase_flows.py": "1a835f1859a5bb77c6b1905b7bde062dd9d7c354945b5f0bdb8aa2d96e915db4",
     "FragmentAPI/tests/test_batches.py": "76c55fadce2fd4a6d81162e13a468fe0f56fd27b237653b32807f4a63e2c7738"
   },
-  "runtime_packages": ["cryptography"]
+  "runtime_packages": ["cryptography", "httpx"]
 }

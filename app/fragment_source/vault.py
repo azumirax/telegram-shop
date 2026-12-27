@@ -10,6 +10,7 @@ import sys
 import time
 from collections.abc import Callable
 from contextlib import suppress
+from hashlib import sha256
 from pathlib import Path
 
 from cryptography.exceptions import InvalidTag
@@ -19,6 +20,7 @@ COOKIE_KEYS = frozenset({"stel_ssid", "stel_dt", "stel_token", "stel_ton_token"}
 # فقط نویسه‌های مقدار کوکی مجازند. جداکننده‌ها و خط جدید وارد سرآیند نمی‌شوند.
 _COOKIE = re.compile(r"[\x21\x23-\x2b\x2d-\x3a\x3c-\x5b\x5d-\x7e]{1,4096}")
 _FILE = "session.v1"
+_PAUSE = "pause.v1"
 _MAX = 20 * 1024
 type Session = tuple[dict[str, str], int]
 
@@ -48,7 +50,7 @@ def _remove(directory: int) -> None:
     os.fsync(directory)
 
 
-def _replace(directory: int, data: bytes) -> None:
+def _replace(directory: int, data: bytes, name: str = _FILE) -> None:
     if sys.platform != "linux":
         raise VaultError
     temp = secrets.token_hex(16)
@@ -59,7 +61,7 @@ def _replace(directory: int, data: bytes) -> None:
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temp, _FILE, src_dir_fd=directory, dst_dir_fd=directory)
+        os.replace(temp, name, src_dir_fd=directory, dst_dir_fd=directory)
         os.fsync(directory)
     finally:
         with suppress(FileNotFoundError):
@@ -125,7 +127,8 @@ class Vault:
         _validate(cookies, issued, expires)
         return (cookies, expires) if issued <= time.time() < expires else None
 
-    def _read(self, directory: int) -> Session | None:
+    @staticmethod
+    def _read_file(directory: int, name: str) -> bytes | None:
         if sys.platform != "linux":
             raise VaultError
         try:
@@ -142,7 +145,13 @@ class Vault:
                 or stat.S_IMODE(info.st_mode) != 0o600
             ):
                 raise VaultError
-            session = self._open(stream.read(_MAX + 1))
+            return stream.read(_MAX + 1)
+
+    def _read(self, directory: int) -> Session | None:
+        raw = self._read_file(directory, _FILE)
+        if raw is None:
+            return None
+        session = self._open(raw)
         if session is None:
             _remove(directory)
         return session
@@ -156,6 +165,43 @@ class Vault:
     async def load(self) -> Session | None:
         """وجود نشست سالم به تنهایی مجوز ازسرگیری خرید نیست."""
         return await self._exclusive(self._read)
+
+    def _paused(self, directory: int) -> bool:
+        raw = self._read_file(directory, _PAUSE)
+        if raw is None:
+            return False
+        if not 28 < len(raw) < 128:
+            raise VaultError
+        deadline = int(
+            self._cipher.decrypt(raw[:12], raw[12:], self._context + b":pause")
+        )
+        return deadline == 0 or time.time() < deadline
+
+    async def paused(self) -> bool:
+        return await self._exclusive(self._paused)
+
+    async def consume(self, challenge: str) -> None:
+        """رزرو پایدار چالش پیش از درخواست اثبات. حتی پاسخ گم‌شده قابل تکرار نیست."""
+        name = "used-" + sha256(self._context + challenge.encode()).hexdigest()
+
+        def claim(directory: int) -> None:
+            descriptor = os.open(
+                name, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=directory
+            )
+            os.close(descriptor)
+            os.fsync(directory)
+
+        await self._exclusive(claim)
+
+    async def pause(self, until: int) -> None:
+        """صفر برای منع دسترسی تا رفع دستی علت. ورود یا حذف نشست آن را رفع نمی‌کند."""
+        if type(until) is not int or until < 0:
+            raise VaultError
+        nonce = secrets.token_bytes(12)
+        raw = nonce + self._cipher.encrypt(
+            nonce, str(until).encode(), self._context + b":pause"
+        )
+        await self._exclusive(lambda fd: _replace(fd, raw, _PAUSE))
 
     async def revoke(self) -> None:
         """ابطال محلی. لغو اعتبار نزد ارائه‌دهنده جداگانه انجام می‌شود."""

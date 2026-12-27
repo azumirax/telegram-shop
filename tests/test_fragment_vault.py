@@ -22,6 +22,29 @@ _COOKIES = {k: "synthetic-only" for k in COOKIE_KEYS}
 _LINUX = pytest.mark.skipif(sys.platform != "linux", reason="Linux permissions")
 
 
+@_LINUX
+def test_durable_rate_limit_and_single_use(tmp_path: Path) -> None:
+    tmp_path.chmod(0o700)
+
+    async def run() -> None:
+        store = Vault(tmp_path, _KEY, _IDENTITY)
+        assert not await store.paused()
+        await store.pause(_NOW + 240)
+        await store.consume("test-challenge")
+        await store.revoke()
+        reopened = Vault(tmp_path, _KEY, _IDENTITY)
+        with pytest.raises(VaultError):
+            await reopened.consume("test-challenge")
+        assert await reopened.paused()
+        with patch("app.fragment_source.vault.time.time", return_value=_NOW + 240):
+            assert not await reopened.paused()
+            await store.pause(0)
+            assert await reopened.paused()
+
+    with patch("app.fragment_source.vault.time.time", return_value=_NOW):
+        asyncio.run(run())
+
+
 def test_session_authenticated_encryption(tmp_path: Path) -> None:
     store = Vault(tmp_path, _KEY, _IDENTITY)
     with patch("app.fragment_source.vault.time.time", return_value=_NOW):
