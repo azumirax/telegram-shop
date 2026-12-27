@@ -4,6 +4,8 @@ import asyncio
 import json
 import sys
 import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from hashlib import sha256
 from uuid import UUID, uuid4
@@ -19,6 +21,23 @@ from . import (
     _demo_message,
     sign_once,
 )
+
+
+def demo_invoice(order: Order, sender: str, amounts: tuple[int, ...]) -> bytes:
+    return json.dumps(
+        {
+            "ok": True,
+            "confirm_params": {"id": order.reference},
+            "transaction": {
+                "network": "-3",
+                "from": sender,
+                "validUntil": order.expires,
+                "messages": [
+                    _demo_message(order, i, amount) for i, amount in enumerate(amounts)
+                ],
+            },
+        }
+    ).encode()
 
 
 def example(device: OfflineDevice, kind: str = "stars") -> Checkpoint:
@@ -44,20 +63,7 @@ def example(device: OfflineDevice, kind: str = "stars") -> Checkpoint:
         revision=1,
     )
     amounts = (1000, 20)
-    raw = json.dumps(
-        {
-            "ok": True,
-            "confirm_params": {"id": order.reference},
-            "transaction": {
-                "network": "-3",
-                "from": device.sender,
-                "validUntil": order.expires,
-                "messages": [
-                    _demo_message(order, i, amount) for i, amount in enumerate(amounts)
-                ],
-            },
-        }
-    ).encode()
+    raw = demo_invoice(order, device.sender, amounts)
     approval = Approval(
         expected=order,
         sender=device.sender,
@@ -119,6 +125,13 @@ class DemoStore:
                     return False
             self.claims[claim.payment] = claim
             return True
+
+    @asynccontextmanager
+    async def guard(self, claim: Claim) -> AsyncIterator[Checkpoint]:
+        async with self._lock:
+            if self.claims[claim.payment] != claim:
+                raise Stop()
+            yield await self.load(claim.payment)
 
     async def record(self, claim: Claim, digest: bytes) -> None:
         async with self._lock:

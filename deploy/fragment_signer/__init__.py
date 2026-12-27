@@ -4,6 +4,7 @@ import base64
 import json
 import secrets
 import time
+from contextlib import AbstractAsyncContextManager
 from dataclasses import asdict, dataclass, replace
 from hashlib import sha256
 from typing import Protocol
@@ -135,6 +136,7 @@ class Store(Protocol):
     async def load(self, payment: UUID) -> Checkpoint: ...
     async def event(self, payment: UUID) -> Claim | None: ...
     async def claim(self, claim: Claim, checked: Checkpoint) -> bool: ...
+    def guard(self, claim: Claim) -> AbstractAsyncContextManager[Checkpoint]: ...
     async def record(self, claim: Claim, digest: bytes) -> None: ...
     async def alert(self, payment: UUID, reason: str) -> None: ...
 
@@ -397,10 +399,11 @@ async def sign_once(payment: UUID, store: Store, device: OfflineDevice) -> bytes
         _require(await store.claim(claim, data) is True, "reconcile_only")
         # نتیجه مثبت claim به تنهایی کافی نیست. رخداد باید پس از commit خوانده شود.
         _require(await store.event(payment) == claim, "reconcile_only")
-        current = await store.load(payment)
-        _require(current == data, "changed")
-        _check(payment, current, device)
-        signed = await wallet._build_signed_msg_cell(messages, params)
+        # قفل‌های توقف و رزرو تا ساخت امضای محلی حفظ می‌شوند. قصد قبلا ثبت شده است.
+        async with store.guard(claim) as current:
+            _require(current == data, "changed")
+            _check(payment, current, device)
+            signed = await wallet._build_signed_msg_cell(messages, params)
         signature = signed.bits[-512:].tobytes()
         domain = SignatureDomain(NetworkGlobalID.TESTNET)
         VerifyKey(wallet.config.public_key.as_bytes).verify(

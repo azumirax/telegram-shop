@@ -48,6 +48,37 @@ def delivery(sale: Sale) -> bytes:
     return sha256(b"sandbox:delivery:" + sale.digest).digest()
 
 
+async def settle_trial(
+    account: CustomerAction, sale: Sale, proof: bytes, paid: int
+) -> Stage:
+    """فقط پس از تطبیق دو مدرک، زیر قفل همان سفارش آزمایشی."""
+    if (
+        not sale.order.sandbox
+        or sale.order.state != Stage.UNKNOWN
+        or len(proof) != 32
+        or type(paid) is not int
+        or not 0 <= paid <= sale.offer.reserve
+    ):
+        raise ConflictError
+    db = account.db
+    await current(db, lock=True)
+    stock = await inventory(db, PURCHASE_WALLET)
+    cost, fee = stock.expense(sale.nano, paid)
+    detail = await allocate(db, PURCHASE_WALLET, cost, fee)
+    await audit(db, sale.order.user_id, sale.order.id, "delivered")
+    return await orders.finish(
+        account,
+        sale.order,
+        delivered=True,
+        reason="delivered",
+        receipt=proof,
+        cost=cost,
+        fee=fee,
+        fee_units=paid,
+        breakdown=detail,
+    )
+
+
 @dataclass(frozen=True)
 class Dispatcher:
     shop: Shop
@@ -104,7 +135,7 @@ class Dispatcher:
                 return False
             seqno = int(
                 await db.scalar(
-                    text("""SELECT count(*) FROM shop.order_events
+                    text("""SELECT coalesce(max((detail->>'seqno')::bigint), -1)+1 FROM shop.order_events
             WHERE state='unknown' AND detail->>'fragment_wallet'=:wallet"""),
                     {"wallet": str(PURCHASE_WALLET)},
                 )
@@ -142,6 +173,8 @@ class Dispatcher:
                     {"key": key},
                 )
             ).one()
+            if "offline_attempt" in event.detail:
+                return
             if sale.digest != event.reference:
                 await fault(db, self.actor, key, security=True)
                 return
@@ -174,7 +207,10 @@ class Dispatcher:
             sale = await self.sales.read(account, key)
             if sale.order.state == Stage.UNKNOWN and await db.scalar(
                 text("""
-                SELECT EXISTS(SELECT FROM shop.ton_simulated WHERE payment_id=:payment AND message=:digest)
+                SELECT EXISTS(SELECT FROM shop.ton_simulated t JOIN shop.orders o USING(payment_id)
+                    JOIN shop.order_events e ON e.order_id=o.id
+                    WHERE t.payment_id=:payment AND t.message=:digest AND e.state='unknown'
+                    AND NOT (e.detail ? 'offline_attempt'))
             """),
                 {"payment": sale.order.payment_id, "digest": sale.digest},
             ):
@@ -205,6 +241,9 @@ class Dispatcher:
                     {"payment": sale.order.payment_id, "key": key},
                 )
             ).one()
+            # حتی بعد از انقضا، نبود انتقال در شبیه‌ساز درباره امضاکننده چیزی ثابت نمی‌کند.
+            if "offline_attempt" in transfer.detail:
+                return Stage.UNKNOWN
             proof = await self.lookup(db, sale)
             if (
                 transfer.reference != sale.digest
@@ -247,22 +286,7 @@ class Dispatcher:
                     fee=0,
                     fee_units=0,
                 )
-            await current(db, lock=True)
-            stock = await inventory(db, PURCHASE_WALLET)
-            cost, fee = stock.expense(sale.nano, transfer.fee)
-            detail = await allocate(db, PURCHASE_WALLET, cost, fee)
-            await audit(db, self.actor, key, "delivered")
-            return await orders.finish(
-                account,
-                order,
-                delivered=True,
-                reason="delivered",
-                receipt=proof,
-                cost=cost,
-                fee=fee,
-                fee_units=transfer.fee,
-                breakdown=detail,
-            )
+            return await settle_trial(account, sale, proof, transfer.fee)
 
     async def process(self, key: UUID) -> Stage:
         if await self.claim(key):
