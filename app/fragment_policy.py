@@ -127,8 +127,13 @@ async def save(
         raise ConflictError
     if action == "configure" and value:
         cause = version.cause
-    elif action == "resume" and version.paused and version.value and value is None:
-        cause = ""
+    elif (
+        action == "resume"
+        and version.paused
+        and (version.value or version.cause != "unconfigured")
+        and value is None
+    ):
+        cause = "" if version.value else "unconfigured"
     elif action in ("manual", "security", "failures") and value is None:
         cause = action
     else:

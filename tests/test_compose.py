@@ -148,7 +148,7 @@ def test_panel() -> None:
                    WHERE value->>'group' IN ('identity','payments')""")
             == "0"
         )
-    assert sql("SELECT version_num FROM alembic_version") == "0017"
+    assert sql("SELECT version_num FROM alembic_version") == "0018"
     assert sql("SELECT to_regnamespace('phase2_saved') IS NULL") == "t"
     assert saved_state("shop") == before
 
@@ -280,5 +280,13 @@ def test_trial_services() -> None:
     run_probe("service_settings")
     with pytest.raises(subprocess.CalledProcessError):
         execute("api", "alembic", "downgrade", "0016")
-    assert sql("SELECT version_num FROM alembic_version") == "0017"
+    assert sql("SELECT version_num FROM alembic_version") == "0018"
+    assert status("ready") == "200"
+
+
+def test_fragment_trial() -> None:
+    run_probe("fragment")
+    with pytest.raises(subprocess.CalledProcessError):
+        execute("api", "alembic", "downgrade", "0017")
+    assert sql("SELECT version_num FROM alembic_version") == "0018"
     assert status("ready") == "200"

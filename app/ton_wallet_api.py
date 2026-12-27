@@ -11,6 +11,7 @@ from pydantic import Field, field_validator
 from sqlalchemy import RowMapping, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from app import ton_proof
 from app.finance_api import Confirmed
 from app.panel import Body, Current, _shop
 from app.rules import owner_only
@@ -45,6 +46,10 @@ class Prepare(Body):
 class Confirm(Confirmed):
     id: UUID
     revision: str = Field(pattern=r"^(0|[1-9][0-9]{0,17})$")
+
+
+class VerifiedConfirm(Confirm, ton_proof.Secured):
+    pass
 
 
 @dataclass(frozen=True)
@@ -420,10 +425,30 @@ async def proposal(request: Request, user: Current, key: UUID) -> dict[str, obje
         return await proposal_data(db, store.actor, key)
 
 
-@router.post("/confirm")
-async def confirm(request: Request, user: Current, body: Confirm) -> dict[str, object]:
+@router.post("/confirm/challenge")
+async def confirm_challenge(
+    request: Request, user: Current, body: Confirm
+) -> dict[str, object]:
     store = registry(request, user.actor_id)
-    await store.confirm(body)
+    async with store.shop.engine.begin() as db:
+        await store.authorize(db)
+        proposal = await proposal_data(db, store.actor, body.id)
+        if (
+            not proposal["verified"]
+            or proposal["revision"] != body.revision
+            or proposal["reason"] != body.reason
+        ):
+            raise ConflictError
+    return await ton_proof.begin(request, user, body)
+
+
+@router.post("/confirm")
+async def confirm(
+    request: Request, user: Current, body: VerifiedConfirm
+) -> dict[str, object]:
+    await ton_proof.verify(request, user, body)
+    store = registry(request, user.actor_id)
+    await store.confirm(Confirm.model_validate(body.model_dump(exclude={"proof"})))
     return await store.status()
 
 

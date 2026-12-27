@@ -7,11 +7,11 @@ from typing import Annotated
 from fastapi import APIRouter, Query, Request
 from pydantic import Field, field_validator
 
-from app import ton_admin
+from app import ton_admin, ton_proof
 from app.finance_api import Confirmed
 from app.panel import Body, Current, _shop
 from app.rules import owner_only
-from app.shop import Shop
+from app.shop import ConflictError, Shop
 from app.swapwallet import SwapObserver, SwapUnavailable
 from app.ton_reports import summary
 from app.ton_risk import active_risk
@@ -72,6 +72,10 @@ class Update(Confirmed):
         return value
 
 
+class VerifiedUpdate(Update, ton_proof.Secured):
+    pass
+
+
 class Pagination(Body):
     page: int = Field(default=1, ge=1, le=1_000_000)
     size: int = Field(default=10, ge=1, le=30)
@@ -100,9 +104,37 @@ async def settings(request: Request, user: Current) -> dict[str, object]:
     return result
 
 
+async def _previous(shop: Shop, actor: int, body: Update) -> TonSettings:
+    current = await settings_for(shop, actor)
+    if body.revision != current.revision:
+        raise ConflictError
+    return current.value
+
+
+@router.post("/settings/challenge")
+async def settings_challenge(
+    request: Request, user: Current, body: Update
+) -> dict[str, object]:
+    await _previous(_shop(request), user.actor_id, body)
+    return await ton_proof.begin(request, user, body)
+
+
 @router.post("/settings")
-async def update(request: Request, user: Current, body: Update) -> dict[str, object]:
+async def update(
+    request: Request, user: Current, body: VerifiedUpdate
+) -> dict[str, object]:
     shop = _shop(request)
+    previous = await _previous(shop, user.actor_id, body)
+    refresh_only = (
+        previous.pricing is not None
+        and body.value.pricing is not None
+        and previous.pricing.refresh_minutes != body.value.pricing.refresh_minutes
+        and previous.model_dump(exclude={"pricing": {"refresh_minutes"}})
+        == body.value.model_dump(exclude={"pricing": {"refresh_minutes"}})
+    )
+    if not refresh_only or body.proof is not None:
+        await ton_proof.verify(request, user, body)
+    # change_settings نسخه و مجوز را زیر قفل تنظیمات دوباره کنترل می‌کند.
     saved = await change_settings(
         shop,
         user.actor_id,

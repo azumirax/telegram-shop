@@ -20,8 +20,10 @@ from app.auth import Auth
 from app.bezanbecard import Contract
 from app.config import Settings
 from app.finance_api import router as finance_router
+from app.fragment_api import router as sales_router
 from app.gateway import BezanCard
 from app.identity_api import router as identity_router
+from app.owner_proof import OwnerProof
 from app.panel import router
 from app.payment_api import router as payment_router
 from app.provider_api import router as provider_router
@@ -60,6 +62,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             app.state.shop = settings.shop(engine)
             app.state.production_allowed = settings.production_allowed
             app.state.auth = Auth(cache, settings.accounts(), settings.panel_origin)
+            app.state.owner_proof = OwnerProof(cache, settings)
             app.state.bot_url = (
                 f"https://t.me/{settings.bot_username}?start=appearance"
                 if settings.bot_username
@@ -107,6 +110,7 @@ app.include_router(router)
 app.include_router(finance_router)
 app.include_router(identity_router)
 app.include_router(provider_router)
+app.include_router(sales_router)
 app.include_router(service_router)
 app.include_router(service_reports_router)
 app.include_router(payment_router)
@@ -174,7 +178,7 @@ async def live() -> dict[str, str]:
 async def check_database(engine: AsyncEngine) -> bool:
     async with engine.connect() as conn:
         return bool(
-            await conn.scalar(text("SELECT version_num FROM alembic_version")) == "0017"
+            await conn.scalar(text("SELECT version_num FROM alembic_version")) == "0018"
         )
 
 

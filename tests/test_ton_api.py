@@ -17,6 +17,7 @@ from app import ton_api
 from app.access import AccessPolicy, Permission, Role
 from app.auth import Account, Auth, _csrf
 from app.main import app
+from app.owner_proof import OwnerProof
 from app.shop import Shop
 from app.swapwallet import SwapObserver
 from app.ton_pricing import Pricing
@@ -27,6 +28,7 @@ OWNER = 101
 MANAGER = 202
 NOW = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
 SECRET = "a" * 64
+PROOF = {"challenge": "a" * 43}
 SETTINGS = TonSettings(
     pricing=Pricing(
         min_nano=1,
@@ -56,7 +58,9 @@ def db(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
         revision=4, value=SETTINGS.model_dump()
     )
     conn.execute.return_value = result
-    monkeypatch.setattr(app, "state", State({"shop": shop}))
+    monkeypatch.setattr(
+        app, "state", State({"shop": shop, "owner_proof": AsyncMock(spec=OwnerProof)})
+    )
     return conn
 
 
@@ -103,7 +107,7 @@ def test_trial_draft_is_owner_only_and_does_not_override_saved_values(
     assert all("INSERT" not in str(call.args[0]) for call in db.execute.await_args_list)
     proposed.update(sale_enabled=True, deposit_enabled=True)
     proposed["pricing"].update(markup_bps="0", markup_toman="5000")
-    request = {**body(), "revision": "0", "value": proposed}
+    request = {**body(), "revision": "0", "value": proposed, "proof": PROOF}
     result = client.post(path, json=request)
     assert result.status_code == 200
     assert result.json() == {"revision": "1", "trial": True, "value": proposed}
@@ -127,7 +131,7 @@ def test_exact_settings_require_session_origin_csrf_and_fresh_revision(
     for headers in [{"Origin": "https://elsewhere.example"}, {"X-CSRF-Token": "bad"}]:
         assert client.post(endpoint, json=body(), headers=headers).status_code == 403
     assert client.post(endpoint, json={**body(), "revision": "3"}).status_code == 409
-    updated = client.post(endpoint, json=body())
+    updated = client.post(endpoint, json={**body(), "proof": PROOF})
     assert updated.status_code == 200 and updated.json()["revision"] == "5"
     assert db.execute.await_args.args[1]["actor"] == OWNER
     client.cookies.clear()
