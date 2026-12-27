@@ -14,7 +14,7 @@
 
 ## اولویت جاری
 
-فازهای اول تا چهارم در محدوده آزمایشی به پذیرش مالک رسیدند. [PR ۱۲](https://github.com/azumirax/telegram-shop/pull/12) مرجع ادغام فاز چهارم و [تحویل](HANDOFF.md#phase4) مرجع نسخه و آزمون‌هاست. [فاز پنجم](HANDOFF.md#phase5) به دستور مالک شروع شده و هنوز پذیرفته نشده است. [رابط چهار مسیر](docs/fragment-preview.html) و کنترل‌های خرید در شبیه‌ساز پیاده شده‌اند. مدرک زنده فاکتور و تحویل، اتصال مستقل امضاکننده و پذیرش نهایی بازند. راه‌اندازی واقعی TON تا احراز [شرط‌های انتشار](https://github.com/azumirax/telegram-shop/issues/11) و مجوز صریح مالک بسته است. [Issue ۸](https://github.com/azumirax/telegram-shop/issues/8) و [Issue ۹](https://github.com/azumirax/telegram-shop/issues/9) مستقل بازند.
+فازهای اول تا چهارم در محدوده آزمایشی به پذیرش مالک رسیدند. [PR ۱۲](https://github.com/azumirax/telegram-shop/pull/12) مرجع ادغام فاز چهارم و [تحویل](HANDOFF.md#phase4) مرجع نسخه و آزمون‌هاست. [فاز پنجم](HANDOFF.md#phase5) به دستور مالک شروع شده و هنوز پذیرفته نشده است. [رابط چهار مسیر](docs/fragment-preview.html) و کنترل‌های خرید در شبیه‌ساز پیاده و [بازبینی آیفون و چهار خرید آزمایشی توسط مالک](TESTING.md#owner-phase5-acceptance) تایید شده‌اند. مدرک زنده فاکتور و تحویل، اتصال مستقل امضاکننده و پذیرش نهایی بازند. راه‌اندازی واقعی TON تا احراز [شرط‌های انتشار](https://github.com/azumirax/telegram-shop/issues/11) و مجوز صریح مالک بسته است. [Issue ۸](https://github.com/azumirax/telegram-shop/issues/8) و [Issue ۹](https://github.com/azumirax/telegram-shop/issues/9) مستقل بازند.
 
 [فروشگاه مستقل](https://github.com/azumirax/telegram-shop/blob/feature/starino-website/docs/website/HANDOFF.md) برنامه و استقرار جدا دارد. انتشار سایت به معنی پذیرش ربات نیست.
 
