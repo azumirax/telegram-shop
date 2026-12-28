@@ -1,6 +1,6 @@
 # اتصال خصوصی فرگمنت در محیط آزمایشی
 
-مرجع تصمیم [برنامه مالک](../../docs/FRAGMENT_LIVE_CONNECTION.md) و مرجع نتیجه [آزمون‌ها](../../TESTING.md#fragment-round-two) است. کد این بسته در تصویر ربات نیست. سرویس نه درگاه عمومی دارد و نه فرمان ارسال پول.
+مرجع تصمیم [برنامه مالک](../../docs/FRAGMENT_LIVE_CONNECTION.md) و مرجع نتیجه [آزمون‌ها](../../TESTING.md#premium-split) است. کد این بسته در تصویر ربات نیست. سرویس نه درگاه عمومی دارد و نه فرمان ارسال پول.
 
 ## اقدام مالک
 
@@ -29,6 +29,8 @@ sudo docker exec -it starino-fragment-monitor-1 python -E -s -B -m deploy.fragme
 ۵. `refresh` به جای `check` فقط اثبات تازه کیف را در مهلت معتبر همان حساب می‌گیرد. عمر ورود تلگرام را تمدید نمی‌کند. در انقضا یا قطع کیف، `login` لازم است. `revoke` نشست محلی را باطل می‌کند. لغو بیرونی را از بخش اتصالات کیف و دسترسی‌های تلگرام هم انجام دهید. در خطر فوری `sudo systemctl stop starino-fragment` پشته اتصال را متوقف می‌کند. توقف، سفارش نامشخص را آزاد نمی‌کند.
 
 ## بازبینی غیرمالی
+
+**ادامه دور دوم** — ۵۰ استارز تایید بازبینی گرفت و سه‌ماهه با مرجع ثبت‌شده هنگام بررسی پیام متوقف شد. برای این دو در همین دور فقط وضعیت خوانده می‌شود. نتیجه جدید پیگیری ممکن است `pending` باشد. این نتیجه جای گزارش پیشین را نمی‌گیرد. در صورت نبود مانع، تنها گزینه‌های ۶ و ۱۲ ماهه بدون قصد قبلی برای بازبینی جدید باقی‌اند. در صورت مشاهده درخواست ایجاد یا نمایش قیمت تازه برای دو گزینه اول متوقف شوید.
 
 **دور دوم با تایید مالک** — فقط پس از `ready` و `payments=off` در SSH خصوصی همان سرور یک بار اجرا کنید. برای این مرحله به ورود تازه، QR و تایید کیف نیازی نیست. در صورت درخواست امضای مالی یا پرداخت متوقف شوید.
 
@@ -72,7 +74,9 @@ Telegram username of the connected account (without @) >
 | `*_recipient`، `*_echo` | شناسه گیرنده یا اطلاعات بازگردانده‌شده با درخواست سازگار نیست |
 | `estimate_message_count`، `estimate_message_amount`، `estimate_message_destination` | تعداد پیام، مبلغ اصل یا مقصد مجاز تطبیق ندارد |
 | `estimate_message_state_init`، `estimate_message_payload`، `estimate_message_size` | حالت اولیه همراه پیام است، بدنه ندارد یا بیش از اندازه است |
-| `estimate_message_boc`، `estimate_message_cell`، `estimate_message_encoding` | داده باینری خوانده نشد، سلول ساده و بایت‌تراز نیست یا ساخت پیام داخلی ممکن نشد |
+| `estimate_message_boc`، `estimate_message_container`، `estimate_message_encoding` | داده باینری خوانده نشد، بسته با دو سلول مجاز منطبق نبود یا ساخت پیام داخلی ممکن نشد |
+| `estimate_message_exotic`، `estimate_message_alignment` | سلول از نوع عادی نیست یا طول داده مضرب هشت بیت نیست |
+| `estimate_message_branch`، `estimate_message_depth`، `estimate_message_split` | ریشه چند ارجاع دارد، سلول دوم ارجاع تازه‌ای دارد یا اندازه بخش‌ها برای این محصول با [قالب بررسی‌شده](../fragment_review/README.md#شکل-مجاز-توضیح) منطبق نیست |
 | `estimate_message_opcode`، `estimate_message_title`، `estimate_message_separator`، `estimate_message_reference` | عملگر صفر، عنوان دقیق محصول، جداکننده مجاز یا الگوی مرجع تایید نشد. توضیح یا مرجع را ارسال نکنید |
 | `estimate_wallet`، `estimate_clock` | اطلاعات کیف معتبر دریافت نشد یا پنجره زمانی برآورد قابل قبول نیست |
 | `estimate_rpc`، `estimate_fee`، `estimate_timeout` | درخواست برآورد هزینه ناموفق بود، ساختار یا مقدار کارمزد معتبر نیست یا مهلت تمام شد |
