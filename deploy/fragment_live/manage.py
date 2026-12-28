@@ -5,6 +5,7 @@ import os
 import pwd
 import re
 import secrets
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -84,9 +85,29 @@ def provision() -> None:
         os.fsync(dest.fileno())
 
 
+def prepare_directory(root: Path) -> None:
+    """پس از بوت ممکن است Docker پیش از واحد، پوشه اتصال خالی ساخته باشد."""
+    try:
+        root.mkdir(mode=0o700)
+    except FileExistsError:
+        fd = os.open(root, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
+        try:
+            info = os.fstat(fd)
+            if (
+                info.st_uid != os.geteuid()
+                or info.st_gid != os.getegid()
+                or stat.S_IMODE(info.st_mode) not in (0o700, 0o750, 0o755)
+                or os.listdir(fd)
+            ):
+                raise PermissionError
+            os.fchmod(fd, 0o700)
+        finally:
+            os.close(fd)
+
+
 def materialize(folder: str, uid: int, files: dict[str, bytes]) -> None:
     root = RUN / folder
-    root.mkdir(mode=0o700)
+    prepare_directory(root)
     for name, value in files.items():
         path = root / name
         with path.open("xb") as out:

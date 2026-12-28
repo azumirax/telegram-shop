@@ -6,7 +6,8 @@ ENV PATH="/srv/shop/.venv/bin:$PATH" PYTHONDONTWRITEBYTECODE=1
 COPY pyproject.toml uv.lock ./
 COPY deploy/testnet/requirements.txt deploy/testnet/
 COPY deploy/fragment_live/requirements.txt deploy/fragment_live/
-RUN uv sync --locked --no-dev --no-install-project --no-cache && \
+RUN export UV_CONCURRENT_BUILDS=1 UV_CONCURRENT_INSTALLS=1 UV_CONCURRENT_DOWNLOADS=2 && \
+    uv sync --locked --no-dev --no-install-project --no-cache && \
     uv pip install --no-cache --only-binary :all: --require-hashes -r deploy/fragment_live/requirements.txt && uv pip check
 COPY alembic.ini .
 COPY migrations migrations
