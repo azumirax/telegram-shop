@@ -215,6 +215,43 @@ def _check_comment(product: Product, data: bytes) -> None:
         raise ReviewError("estimate_message", "reference", "unknown")
 
 
+def _comment_part(cell: Cell) -> bytes:
+    if cell.is_exotic:
+        raise ReviewError("estimate_message", "exotic", "unknown")
+    if len(cell.bits) % 8:
+        raise ReviewError("estimate_message", "alignment", "unknown")
+    part: bytes = cell.bits.tobytes()
+    return part
+
+
+def _check_body(product: Product, body: Cell, payload: bytes) -> None:
+    data = _comment_part(body)
+    if body.refs:
+        # فقط شکل مشاهده‌شده پرمیوم. متن برای کنترل خوانده می‌شود و خود
+        # سلول اصلی با همان ارجاع در برآورد باقی می‌ماند.
+        if len(body.refs) != 1:
+            raise ReviewError("estimate_message", "branch", "unknown")
+        tail = body.refs[0]
+        if tail.refs:
+            raise ReviewError("estimate_message", "depth", "unknown")
+        rest = _comment_part(tail)
+        if (
+            product.kind != "premium"
+            or len(data) != 39
+            or len(rest) != {3: 10, 6: 10, 12: 8}.get(product.amount)
+        ):
+            raise ReviewError("estimate_message", "split", "unknown")
+        # بسته باید فقط همین دو سلول را داشته باشد، بدون داده یا سلول جدا.
+        if not any(
+            payload == body.to_boc(has_idx=index, hash_crc32=crc)
+            for index in (False, True)
+            for crc in (False, True)
+        ):
+            raise ReviewError("estimate_message", "container", "unknown")
+        data += rest
+    _check_comment(product, data)
+
+
 def _message(invoice: Invoice) -> WalletMessage:
     # در نسخه حاضر فقط یک پرداخت ساده TON با شرح و مرجع قابل تشخیص است.
     # در فاکتور چندپیامی کل بازبینی متوقف می‌شود. هیچ پیامی حذف نمی‌شود.
@@ -235,9 +272,7 @@ def _message(invoice: Invoice) -> WalletMessage:
         body = Cell.one_from_boc(row.payload)
     except Exception:  # noqa: BLE001 - داده خام BOC خصوصی است
         raise ReviewError("estimate_message", "boc", "unknown") from None
-    if body.refs or body.is_exotic or len(body.bits) % 8:
-        raise ReviewError("estimate_message", "cell", "unknown")
-    _check_comment(invoice.product, body.bits.tobytes())
+    _check_body(invoice.product, body, row.payload)
     try:
         return WalletMessage(
             3, InternalMessage(dest=row.address, value=row.amount, body=body)

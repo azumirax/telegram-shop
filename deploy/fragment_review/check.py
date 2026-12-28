@@ -35,6 +35,7 @@ from app.fragment_source.session import Identity
 from . import (
     _CODE,
     ToncenterEstimate,
+    _check_body,
     _decode,
     _encode,
     _fee,
@@ -219,6 +220,128 @@ class EstimateTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(original.bits.tobytes(), data)
                     self.assertEqual(invoice.messages[0].payload, body.to_boc())
 
+    def test_premium_split_preserves_original_cells(self) -> None:
+        for months, term in ((3, b"3 months"), (6, b"6 months"), (12, b"1 year")):
+            self.quote = replace(
+                self.quote, product=Product("premium", "demo_account", months)
+            )
+            data = bytes(4) + b"Telegram Premium for " + term + b" \n\nRef#Abc123xyZ"
+            tail = begin_cell().store_bytes(data[39:]).end_cell()
+            root = begin_cell().store_bytes(data[:39]).store_ref(tail).end_cell()
+            flat = begin_cell().store_bytes(data).end_cell()
+            for index in (False, True):
+                for crc in (False, True):
+                    raw = root.to_boc(has_idx=index, hash_crc32=crc)
+                    value = base64.urlsafe_b64encode(raw).decode().rstrip("=")
+                    with self.subTest(months=months, index=index, crc=crc):
+                        item = self.invoice({**self.row, "payload": value})
+                        encoded = _message(item)
+                        self.assertEqual(item.messages[0].payload, raw)
+                        expected = InternalMessage(
+                            dest=destinations()[0], value=self.quote.price, body=root
+                        )
+                        self.assertEqual(
+                            encoded.message.serialize().hash, expected.serialize().hash
+                        )
+                        self.assertEqual(encoded.send_mode, 3)
+                        other = self.invoice({**self.row, "payload": _encode(flat)})
+                        self.assertNotEqual(self.digest(item), self.digest(other))
+
+    async def test_split_rejections_before_rpc(self) -> None:
+        self.quote = replace(self.quote, product=Product("premium", "demo_account", 3))
+        data = bytes(4) + b"Telegram Premium for 3 months \n\nRef#Abc123xyZ"
+        part, end = data[:39], data[39:]
+
+        def split(left: bytes, right: bytes) -> Cell:
+            child = begin_cell().store_bytes(right).end_cell()
+            return begin_cell().store_bytes(left).store_ref(child).end_cell()
+
+        tail = begin_cell().store_bytes(end).end_cell()
+        exotic = Cell(
+            begin_cell().store_uint(2, 8).store_bytes(bytes(32)).end_cell().bits, [], 2
+        )
+        odd = begin_cell().store_bytes(end).store_bit(0).end_cell()
+        deep = begin_cell().store_bytes(end).store_ref(Cell.empty()).end_cell()
+        cases = [
+            (exotic, "exotic"),
+            (begin_cell().store_bytes(part).store_ref(exotic).end_cell(), "exotic"),
+            (
+                begin_cell().store_bytes(part).store_bit(0).store_ref(tail).end_cell(),
+                "alignment",
+            ),
+            (begin_cell().store_bytes(part).store_ref(odd).end_cell(), "alignment"),
+            (
+                begin_cell()
+                .store_bytes(part)
+                .store_ref(tail)
+                .store_ref(Cell.empty())
+                .end_cell(),
+                "branch",
+            ),
+            (begin_cell().store_bytes(part).store_ref(deep).end_cell(), "depth"),
+            (split(data, b""), "split"),
+            (split(data[:38], data[38:]), "split"),
+            (split(data[:40], data[40:]), "split"),
+            (split(part, end + b"x"), "split"),
+            (split(part, end[:-1]), "split"),
+            (split(part, end[:-1] + b"\x00"), "reference"),
+            (split(part, b"!" + end[1:]), "reference"),
+            (split(part.replace(b"3 months", b"6 months"), end), "title"),
+            (split(part.replace(b" \n\n", b"   "), end), "separator"),
+            (split(b"\x01" + part[1:], end), "opcode"),
+        ]
+        for cell, reason in cases:
+            item = self.invoice({**self.row, "payload": _encode(cell)})
+            with (
+                self.subTest(reason=reason),
+                patch("deploy.fragment_review._post") as rpc,
+                self.assertRaises(ReviewError) as error,
+            ):
+                await self.estimate()(item, self.digest(item))
+            self.assertEqual(error.exception.code, "estimate_message_" + reason)
+            self.assertEqual(str(error.exception), "unknown")
+            rpc.assert_not_called()
+        root = split(part, end)
+        with self.assertRaises(ReviewError) as mismatch:
+            _check_body(self.quote.product, root, root.to_boc() + b"\x00")
+        self.assertEqual(mismatch.exception.code, "estimate_message_container")
+        with self.assertRaises(ReviewError) as stars:
+            _check_body(Product("stars", "demo_account", 50), root, root.to_boc())
+        self.assertEqual(stars.exception.code, "estimate_message_split")
+
+    async def test_split_unsigned_body_and_fee(self) -> None:
+        self.quote = replace(self.quote, product=Product("premium", "demo_account", 3))
+        data = bytes(4) + b"Telegram Premium for 3 months \n\nRef#Abc123xyZ"
+        tail = begin_cell().store_bytes(data[39:]).end_cell()
+        root = begin_cell().store_bytes(data[:39]).store_ref(tail).end_cell()
+        item, expected = self.implicit_invoice(root)
+        q = self.quote
+        with patch(
+            "deploy.fragment_review._post", side_effect=[self.info, self.result]
+        ) as rpc:
+            result = await self.estimate()(item, estimate_scope(item, expected))
+        self.assertEqual(rpc.await_count, 2)
+        assert rpc.await_args is not None
+        self.assertEqual(rpc.await_args.args[0], "estimateFee")
+        body = _decode(rpc.await_args.args[3]).begin_parse()
+        body.load_uint(128)
+        self.assertEqual(body.load_uint(2), 2)
+        self.assertEqual(body.load_bytes(64), bytes(64))
+        action = body.load_ref().begin_parse()
+        self.assertEqual(action.load_ref().hash, Cell.empty().hash)
+        self.assertEqual(action.load_uint(32), 0x0EC3C86D)
+        self.assertEqual(action.load_uint(8), 3)
+        original = InternalMessage(dest=destinations()[0], value=q.price, body=root)
+        self.assertEqual(action.load_ref().hash, original.serialize().hash)
+        review = inspect_invoice(
+            item, expected, result, now=int(time.time()), unsigned_mainnet=True
+        )
+        self.assertTrue(review.network_from_wallet)
+        self.assertEqual(review.estimated_total_nanoton, q.price + 153)
+        self.assertEqual(item.messages[0].payload, root.to_boc())
+        with self.assertRaises(Unavailable):
+            inspect_invoice(item, expected, result, now=int(time.time()))
+
     async def test_wrong_comment_never_leaves_estimator(self) -> None:
         title = bytes(4) + b"50 Telegram Stars"
         suffix = b"Ref#demo12345"
@@ -305,10 +428,7 @@ class EstimateTest(unittest.IsolatedAsyncioTestCase):
                 await estimate(invoice, self.digest(invoice))
             rpc.assert_awaited_once_with("getAddressInformation", self.address, 4)
 
-    async def test_unsigned_network_verified_with_live_contract_checks(self) -> None:
-        self.quote = replace(self.quote, product=Product("premium", "demo_account", 12))
-        data = bytes(4) + b"Telegram Premium for 1 year \n\nRef#demo12345"
-        body = begin_cell().store_bytes(data).end_cell()
+    def implicit_invoice(self, body: Cell) -> tuple[Invoice, InvoiceExpectation]:
         raw = self.invoice({**self.row, "payload": _encode(body)}).raw
         tx = raw["transaction"]
         assert isinstance(tx, dict)
@@ -334,6 +454,15 @@ class EstimateTest(unittest.IsolatedAsyncioTestCase):
             payment_nanoton=q.price,
             now=self.now,
         )
+        self.assertEqual(invoice.raw, raw)
+        return invoice, expected
+
+    async def test_unsigned_network_verified_with_live_contract_checks(self) -> None:
+        self.quote = replace(self.quote, product=Product("premium", "demo_account", 12))
+        data = bytes(4) + b"Telegram Premium for 1 year \n\nRef#demo12345"
+        body = begin_cell().store_bytes(data).end_cell()
+        invoice, expected = self.implicit_invoice(body)
+        raw = invoice.raw
         scope = estimate_scope(invoice, expected)
         with self.assertRaises(Unavailable):
             invoice_digest(invoice, expected)

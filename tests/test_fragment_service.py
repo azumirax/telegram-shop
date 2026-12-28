@@ -166,6 +166,24 @@ def test_wrong_user_with_same_token_stops_before_initialization() -> None:
         (Unavailable("expired"), "estimate_clock"),
         (ReviewError("estimate", "rpc", "unknown"), "estimate_rpc"),
         (
+            ReviewError("estimate_message", "exotic", "unknown"),
+            "estimate_message_exotic",
+        ),
+        (
+            ReviewError("estimate_message", "alignment", "unknown"),
+            "estimate_message_alignment",
+        ),
+        (
+            ReviewError("estimate_message", "branch", "unknown"),
+            "estimate_message_branch",
+        ),
+        (ReviewError("estimate_message", "depth", "unknown"), "estimate_message_depth"),
+        (ReviewError("estimate_message", "split", "unknown"), "estimate_message_split"),
+        (
+            ReviewError("estimate_message", "container", "unknown"),
+            "estimate_message_container",
+        ),
+        (
             ReviewError("estimate_message", "separator", "unknown"),
             "estimate_message_separator",
         ),
