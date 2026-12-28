@@ -1,6 +1,7 @@
 """ارتباط واقعی httpx با پاسخ‌دهنده محلی ساختگی و بدون شبکه."""
 
 import asyncio
+import base64
 import json
 import time
 from urllib.parse import parse_qs
@@ -111,7 +112,17 @@ class Provider:
         assert challenge.payload == self.nonce
         now = int(time.time())
         key = Ed25519PrivateKey.generate() if self.error == "bad-proof" else self.key
-        return Answer(now, key.sign(proof_digest(SOURCE, challenge.payload, now)))
+        signature = key.sign(proof_digest(SOURCE, challenge.payload, now))
+        item = {
+            "name": "ton_proof",
+            "proof": {
+                "timestamp": now,
+                "payload": challenge.payload,
+                "domain": {"lengthBytes": 12, "value": "fragment.com"},
+                "signature": base64.b64encode(signature).decode(),
+            },
+        }
+        return Answer(self.payer.account().encode(), json.dumps(item).encode())
 
     async def telegram(self) -> str:
         return "demo-token"
@@ -182,6 +193,47 @@ class Provider:
             assert data["account"] == [self.payer.account()]
             return httpx.Response(200, json=fixture())
         return httpx.Response(200, json={"ok": True})
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "chain",
+        "publicKey",
+        "walletStateInit",
+        "address",
+        "payload",
+        "length",
+        "extra",
+        "error",
+    ],
+)
+def test_wallet_item_must_match_before_login(change: str) -> None:
+    async def run() -> None:
+        p = Provider()
+
+        async def wallet(request: Challenge) -> Answer:
+            answer = await p.prove(request)
+            account = json.loads(answer.account)
+            item = json.loads(answer.item)
+            if change in account:
+                account[change] = "-3"
+            elif change == "payload":
+                item["proof"]["payload"] = "different"
+            elif change == "length":
+                item["proof"]["domain"]["lengthBytes"] = 11
+            elif change == "extra":
+                item["proof"]["messages"] = []
+            else:
+                item = {"name": "ton_proof", "error": {"code": 400}}
+            return Answer(json.dumps(account).encode(), json.dumps(item).encode())
+
+        with pytest.raises(Unavailable, match="^session$"):
+            await p.session.connect("login", wallet=wallet, telegram=p.telegram)
+        assert not p.posts and not p.store.saved and not p.wire.cookies
+        assert p.store.challenges == {p.nonce}
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize(

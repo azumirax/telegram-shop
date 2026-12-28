@@ -43,8 +43,52 @@ class Challenge:
 
 @dataclass(frozen=True, slots=True, repr=False)
 class Answer:
-    timestamp: int
-    signature: bytes
+    """فقط حساب و آیتم ton_proof از مسیر خصوصی کیف، بدون پارامتر مالی."""
+
+    account: bytes
+    item: bytes
+
+
+def _wallet_proof(
+    answer: Answer, payer: Payer, challenge: Challenge
+) -> dict[str, object]:
+    try:
+        account = decode_response(answer.account)
+        item = decode_response(answer.item)
+        proof = item["proof"]
+        if (
+            account != json.loads(payer.account())
+            or item.keys() != {"name", "proof"}
+            or item["name"] != "ton_proof"
+            or not isinstance(proof, dict)
+            or proof.keys() != {"domain", "signature", "payload", "timestamp"}
+            or proof["domain"]
+            != {
+                "value": challenge.domain,
+                "lengthBytes": len(challenge.domain.encode()),
+            }
+            or not isinstance(proof["signature"], str)
+            or len(proof["signature"]) != 88
+        ):
+            raise ValueError
+        signature = base64.b64decode(proof["signature"], validate=True)
+        if base64.b64encode(signature).decode() != proof["signature"]:
+            raise ValueError
+        verify_v2(
+            address=payer.address,
+            public_key=bytes.fromhex(payer.public_key),
+            domain=challenge.domain,
+            payload=proof["payload"],
+            expected_payload=challenge.payload,
+            issued=challenge.issued,
+            expires=challenge.expires,
+            timestamp=proof["timestamp"],
+            signature=signature,
+            now=int(time.time()),
+        )
+        return proof
+    except (ValueError, KeyError, TypeError):
+        raise Unavailable("session") from None
 
 
 type ProofApproval = Callable[[Challenge], Awaitable[Answer]]
@@ -163,28 +207,7 @@ class ServerSession:
         await wire.vault.consume(challenge.payload)
         wire.connection.check_establishing()
         async with asyncio.timeout(challenge.expires - time.time()):
-            answer = await approve(challenge)
-            verify_v2(
-                address=payer.address,
-                public_key=bytes.fromhex(payer.public_key),
-                domain=challenge.domain,
-                payload=challenge.payload,
-                expected_payload=challenge.payload,
-                issued=challenge.issued,
-                expires=challenge.expires,
-                timestamp=answer.timestamp,
-                signature=answer.signature,
-                now=int(time.time()),
-            )
-            proof = {
-                "timestamp": answer.timestamp,
-                "domain": {
-                    "lengthBytes": len(challenge.domain.encode()),
-                    "value": challenge.domain,
-                },
-                "payload": challenge.payload,
-                "signature": base64.b64encode(answer.signature).decode("ascii"),
-            }
+            proof = _wallet_proof(await approve(challenge), payer, challenge)
             wire.cookies.pop("stel_ton_token", None)
             await self._login_post(
                 "checkTonProofAuth",
