@@ -46,10 +46,12 @@ class Service:
         intents: IntentStore,
         *,
         clock: Callable[[], float] = time.time,
+        recheck_price: bool = False,
     ) -> None:
         self._session = session
         self._intents = intents
         self._clock = clock
+        self._recheck_price = recheck_price
         self._client = UnsignedClient(
             session, intents, session.payer, connection=session.connection, clock=clock
         )
@@ -87,6 +89,7 @@ class Service:
             recipient=item.recipient,
             telegram_id=item.telegram_id,
             expected_price=item.price,
+            recheck_price=self._session._price_locked if self._recheck_price else None,
         )
         saved = await self._intents.prior(item.payment, item.product)
         if not saved:

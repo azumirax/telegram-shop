@@ -54,17 +54,36 @@ async def _amount(
             if exc.reason != "response":
                 raise
             await console.send(
-                "مبلغ مثبت به TON با حداکثر ۹ رقم اعشار وارد کنید، مانند 0.1"
+                "Enter a positive TON amount with up to 9 decimal places, e.g. 0.1."
             )
             continue
         if nano < minimum:
-            await console.send(f"حداقل سقف کل برای این گزینه {_ton(minimum)} TON است.")
+            await console.send(f"Minimum total for this option is {_ton(minimum)} TON.")
         elif nano > maximum:
-            await console.send(
-                "جمع هزینه و قیمت از محدوده مجاز بیشتر است. سقف هزینه را کمتر کنید."
-            )
+            await console.send("The total is out of range. Enter a lower fee limit.")
         else:
             return nano
+
+
+async def _target(console: Console, *, lookup: bool) -> str:
+    if not lookup:
+        await console.send(
+            "Unsigned quotes only. No payment. For a fee estimate, TON Center will "
+            "receive the public wallet address, destination, amount and unsigned reference. "
+            "Enter your username to agree, or press Ctrl+C to cancel."
+        )
+    while True:
+        username = (
+            await console.ask("Telegram username of the connected account (without @)")
+        ).removeprefix("@")
+        if not username:
+            raise Unavailable("changed")
+        try:
+            Product("stars", username, 50)
+        except ValueError:
+            await console.send("Invalid username. Use letters, digits and underscores.")
+        else:
+            return username
 
 
 class Runtime:
@@ -110,10 +129,12 @@ class Runtime:
 
     async def enroll(self, console: Console) -> None:
         self.stage = "account"
-        user = int(await console.ask("شناسه عددی تلگرام حساب اختصاصی فرگمنت"))
+        user = int(
+            await console.ask("Numeric Telegram ID of the dedicated Fragment account")
+        )
         _validate_user_id(user)
-        address = await console.ask("نشانی عمومی کیف خرید V5R1")
-        app = await console.ask("نام برنامه کیف از میان " + ", ".join(bridge.BRIDGES))
+        address = await console.ask("Public address of the V5R1 purchase wallet")
+        app = await console.ask("Choose a wallet app from " + ", ".join(bridge.BRIDGES))
         if app not in bridge.BRIDGES:
             raise Unavailable("session")
         self.stage = "v5r1"
@@ -180,17 +201,18 @@ class Runtime:
             raise Unavailable("session")
         session = self.monitor.session
         session.connection.check()
-        service = Service(session, self.intents)
+        service = Service(session, self.intents, recheck_price=True)
         orders = ReviewOrders(service, self.intents, session.identity)
-        username = await console.ask("نام کاربری عمومی همین حساب بدون @")
-        if (
-            not lookup
-            and await console.ask(
-                "برای برآورد، نشانی عمومی، مقصد، مبلغ و توضیح مرجع بدون امضا به TON Center فرستاده می‌شود. برای موافقت فقط YES بنویسید"
+        self.stage = "review_config"
+        configured = "" if lookup else os.environ.get("REVIEW_FEE_LIMIT_TON", "")
+        automatic = _principal(configured) if configured else None
+        if automatic is not None:
+            await console.send(
+                f"Review limits in TON. Network fee up to {_ton(automatic)}. "
+                "Total up to the displayed price plus this fee limit."
             )
-            != "YES"
-        ):
-            raise Unavailable("changed")
+        self.stage = "username"
+        username = await _target(console, lookup=lookup)
         products = [
             Product("stars", username, 50),
             *(Product("premium", username, n) for n in (3, 6, 12)),
@@ -207,17 +229,24 @@ class Runtime:
                 price = await session.price(product)
                 await console.send(f"{item}  {_ton(price)} TON")
                 self.stage = f"{item}_fee"
-                fee = await _amount(
-                    console,
-                    "سقف هزینه شبکه برای بررسی به TON، مانند 0.1",
-                    maximum=_MAX_NANO - price,
-                )
-                self.stage = f"{item}_total"
-                total = await _amount(
-                    console,
-                    f"سقف کل بررسی به TON، حداقل {_ton(price + fee)}",
-                    minimum=price + fee,
-                )
+                if automatic is not None:
+                    fee = automatic
+                    total = price + fee
+                    if total > _MAX_NANO:
+                        raise Unavailable("changed")
+                    await console.send(f"{item} maximum total {_ton(total)} TON")
+                else:
+                    fee = await _amount(
+                        console,
+                        "Network fee limit in TON, e.g. 0.1",
+                        maximum=_MAX_NANO - price,
+                    )
+                    self.stage = f"{item}_total"
+                    total = await _amount(
+                        console,
+                        f"Total review limit in TON, minimum {_ton(price + fee)}",
+                        minimum=price + fee,
+                    )
                 self.stage = f"{item}_review"
                 result = await orders.review(
                     product,
@@ -237,7 +266,7 @@ class Runtime:
                 if result.review:
                     for msg in result.review.messages:
                         await console.send(
-                            f"مقصد خصوصی  {msg.address}  {msg.amount_nanoton} nTON"
+                            f"Private destination  {msg.address}  {msg.amount_nanoton} nTON"
                         )
 
     def status(self) -> str:

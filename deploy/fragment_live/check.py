@@ -387,6 +387,7 @@ class LiveTests(unittest.IsolatedAsyncioTestCase):
             [b"review\n", b"0.1\n"],
         )
 
+    @patch.dict("os.environ", REVIEW_FEE_LIMIT_TON="")
     async def test_review_retries_only_invalid_field(self) -> None:
         from deploy.fragment_live.runtime import Runtime
 
@@ -400,7 +401,6 @@ class LiveTests(unittest.IsolatedAsyncioTestCase):
         console = AsyncMock()
         console.ask.side_effect = [
             "demo_account",
-            "YES",
             "bad-fee",
             "۰٫۱",
             "bad-total",
@@ -420,9 +420,10 @@ class LiveTests(unittest.IsolatedAsyncioTestCase):
             orders.review = AsyncMock(return_value=result)
             await Runtime.reviews(instance, console, lookup=False)
         labels = [call.args[0] for call in console.ask.await_args_list]
-        self.assertEqual(labels[2:4], [labels[2]] * 2)
-        self.assertEqual(labels[4:], [labels[4]] * 3)
-        self.assertIn("1.350000001", labels[4])
+        self.assertTrue(all(label.isascii() for label in labels))
+        self.assertEqual(labels[1:3], [labels[1]] * 2)
+        self.assertEqual(labels[3:], [labels[3]] * 3)
+        self.assertIn("1.350000001", labels[3])
         self.assertIn("1.350000001", str(console.send.await_args_list))
         session.price.assert_awaited_once()
         self.assertEqual(orders.lookup.await_count, 4)
@@ -431,6 +432,89 @@ class LiveTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(fields["price"], 1_250_000_001)
         self.assertEqual(fields["fee_limit"], 100_000_000)
         self.assertEqual(fields["total_limit"], 1_350_000_001)
+
+    @patch.dict("os.environ", REVIEW_FEE_LIMIT_TON="0.1")
+    async def test_review_username_only_skips_prior_and_caps_each_product(self) -> None:
+        from deploy.fragment_live.runtime import Runtime
+
+        instance = Mock(spec=Runtime)
+        instance.monitor = Mock()
+        instance.intents = Mock()
+        instance.notices = Mock()
+        instance.notices.monitor.return_value = nullcontext()
+        prices = [12_100_000_001, 22_430_000_000, 40_000_000_001]
+        instance.monitor.session.price = AsyncMock(side_effect=prices)
+        console = AsyncMock()
+        console.ask.side_effect = ["demo_account"]
+        with (
+            patch("deploy.fragment_live.runtime.Service"),
+            patch("deploy.fragment_live.runtime.ReviewOrders") as factory,
+        ):
+            orders = factory.return_value
+            orders.lookup = AsyncMock(side_effect=["pending", "new", "new", "new"])
+            result = Mock(review=None)
+            result.summary.return_value = {"status": "reviewed"}
+            orders.review = AsyncMock(return_value=result)
+            await Runtime.reviews(instance, console, lookup=False)
+        console.ask.assert_awaited_once()
+        self.assertIn("username", console.ask.await_args.args[0])
+        self.assertTrue(console.ask.await_args.args[0].isascii())
+        self.assertIn("TON Center", str(console.mock_calls[:2]))
+        self.assertNotIn("demo_account", str(console.send.await_args_list))
+        self.assertIn("stars_50 pending", str(console.send.await_args_list))
+        self.assertEqual(orders.review.await_count, 3)
+        for call, price, months in zip(
+            orders.review.await_args_list, prices, (3, 6, 12), strict=True
+        ):
+            product = call.args[0]
+            self.assertEqual((product.kind, product.amount), ("premium", months))
+            self.assertEqual(call.kwargs["price"], price)
+            self.assertEqual(call.kwargs["fee_limit"], 100_000_000)
+            self.assertEqual(call.kwargs["total_limit"], price + 100_000_000)
+
+    async def test_review_consent_and_username_stay_private(self) -> None:
+        from deploy.fragment_live.runtime import _target
+
+        console = AsyncMock()
+        console.ask.return_value = ""
+        with self.assertRaises(Unavailable):
+            await _target(console, lookup=False)
+        self.assertIn("TON Center", console.mock_calls[0].args[0])
+        console = AsyncMock()
+        console.ask.side_effect = ["1234", "@demo_account"]
+        self.assertEqual(await _target(console, lookup=True), "demo_account")
+        self.assertEqual(console.ask.await_count, 2)
+        self.assertNotIn("TON Center", str(console.mock_calls))
+        self.assertNotIn("demo_account", str(console.mock_calls))
+
+    async def test_review_invalid_auto_fee_or_overflow_stops_before_request(
+        self,
+    ) -> None:
+        from deploy.fragment_live.runtime import _MAX_NANO, Runtime
+
+        for limit in ("0", "1e-1", "0.1"):
+            instance = Mock(spec=Runtime)
+            instance.monitor = Mock()
+            instance.intents = Mock()
+            instance.notices = Mock()
+            instance.notices.monitor.return_value = nullcontext()
+            instance.monitor.session.price = AsyncMock(return_value=_MAX_NANO)
+            console = AsyncMock()
+            console.ask.return_value = "demo_account"
+            with (
+                patch.dict("os.environ", REVIEW_FEE_LIMIT_TON=limit),
+                patch("deploy.fragment_live.runtime.Service"),
+                patch("deploy.fragment_live.runtime.ReviewOrders") as factory,
+                self.assertRaises(Unavailable),
+            ):
+                orders = factory.return_value
+                orders.lookup = AsyncMock(return_value="new")
+                orders.review = AsyncMock()
+                await Runtime.reviews(instance, console, lookup=False)
+            orders.review.assert_not_awaited()
+            if limit != "0.1":
+                console.ask.assert_not_awaited()
+                orders.lookup.assert_not_awaited()
 
     async def test_console_does_not_forward_private_errors(self) -> None:
         from deploy.fragment_live.runtime import Runtime

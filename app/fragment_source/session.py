@@ -376,22 +376,24 @@ class ServerSession:
     async def price(self, product: Product) -> int:
         if product.kind not in ("stars", "premium"):
             raise Unavailable("changed")
+        async with self.connection.operation():
+            return await self._price_locked(product)
+
+    async def _price_locked(self, product: Product) -> int:
+        """خواندن قیمت در عملیات جاری، بدون گرفتن دوباره قفل اتصال."""
         wire = self._wire
-        async with wire.connection.operation():
-            try:
-                if not self._ready:
-                    raise Unavailable("session")
-                before = wire.cookies.copy(), wire.expires
-                await wire.connection.before_request(retry=False)
-                html = await wire.request(
-                    ROOT + _FLOWS[product.kind][0][1:], login=False
-                )
-                self._identity(html)
-                await self._persist_rotation(before)
-                return display_price(html, product.kind, product.amount)
-            except Unavailable as exc:
-                await self._stop(exc)
-                raise
+        try:
+            if not self._ready:
+                raise Unavailable("session")
+            before = wire.cookies.copy(), wire.expires
+            await wire.connection.before_request(retry=False)
+            html = await wire.request(ROOT + _FLOWS[product.kind][0][1:], login=False)
+            self._identity(html)
+            await self._persist_rotation(before)
+            return display_price(html, product.kind, product.amount)
+        except Unavailable as exc:
+            await self._stop(exc)
+            raise
 
     async def heartbeat(self) -> None:
         """فقط خواندن هویت جاری، حتی وقتی سفارشی ثبت نشده است."""

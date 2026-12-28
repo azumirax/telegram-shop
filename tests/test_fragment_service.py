@@ -5,11 +5,13 @@ from dataclasses import replace
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
+import httpx
 import pytest
 from test_fragment_session import Provider
 from test_fragment_source import DEST, DEST2, NOW, REF, STARS, TOKEN
 
 from app.fragment_source import Invoice, Product
+from app.fragment_source.client import ReviewError
 from app.fragment_source.connection import Unavailable
 from app.fragment_source.inspection import FeeEstimate
 from app.fragment_source.service import Quote, Service
@@ -19,6 +21,51 @@ def quote(item: Product) -> Quote:
     return Quote(
         uuid4(), item, 101, TOKEN, (DEST, DEST2), 1_000_000_001, 50, 1_015_000_052
     )
+
+
+@pytest.mark.parametrize(
+    ("latest", "error"),
+    [("1.000000002", "state_price"), ("1.000000001", None), ("1", "init_price")],
+)
+def test_live_price_guard_before_claim_and_after_init(
+    latest: str, error: str | None
+) -> None:
+    class Pricing(Provider):
+        def handle(self, request: httpx.Request) -> httpx.Response:
+            response = super().handle(request)
+            if request.method == "GET" and request.url.path == "/stars/buy":
+                row = (
+                    '<label class="tm-form-radio-item"><input name="stars" type="radio" value="50">'
+                    f'<div class="icon-ton">{latest}</div></label>'
+                )
+                return httpx.Response(200, text=response.text + row)
+            return response
+
+    async def run() -> None:
+        p = Pricing()
+        await p.login()
+        service = Service(p.session, p.records, clock=lambda: NOW, recheck_price=True)
+        item = quote(STARS)
+        if error == "init_price":
+            item = replace(item, price=1_000_000_000)
+
+        async def fees(invoice: Invoice, digest: bytes) -> FeeEstimate:
+            return FeeEstimate(digest, 27, NOW, NOW + 15)
+
+        async with asyncio.timeout(3):
+            if error is None:
+                review = await service.review_once(item, fees)
+                assert review.payment_nanoton == item.price
+            else:
+                with pytest.raises(ReviewError) as exc:
+                    await service.review_once(item, fees)
+                assert exc.value.reason == "changed" and exc.value.code == error
+                assert not any(method.startswith("get") for method in p.posts)
+        assert (item.payment in p.records.claimed) == (error != "state_price")
+        assert (item.payment in p.records.ids) == (error != "state_price")
+        assert p.posts.count("initBuyStarsRequest") == int(error != "state_price")
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize(

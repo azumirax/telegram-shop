@@ -4,7 +4,7 @@ import asyncio
 import json
 import re
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Literal, Protocol
 from uuid import UUID
@@ -360,6 +360,7 @@ class UnsignedClient:
         recipient: str,
         telegram_id: int | None = None,
         expected_price: int | None = None,
+        recheck_price: Callable[[Product], Awaitable[int]] | None = None,
         available: Product | None = None,
         channel_admin: bool = False,
     ) -> Invoice:
@@ -386,6 +387,11 @@ class UnsignedClient:
             self._connection.check()
             if not isinstance(payment, UUID) or not payment.int:
                 raise Unavailable("claimed")
+            if recheck_price is not None:
+                latest = await recheck_price(product)
+                if type(latest) is not int or latest != expected_price:
+                    raise ReviewError("state", "price", "changed")
+                self._connection.check()
             try:
                 claimed = await self._intents.claim(payment, product)
             except Unavailable:

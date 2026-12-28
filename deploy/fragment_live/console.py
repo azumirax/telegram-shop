@@ -73,7 +73,7 @@ async def client(action: str) -> int:
                     ).encode()
                     if action != "review" or len(answer) <= _MAX_ANSWER:
                         break
-                    print("ورودی بیش از حد طولانی است. دوباره وارد کنید.", flush=True)
+                    print("Input too long. Please try again.", flush=True)
                 writer.write(answer + b"\n")
                 await writer.drain()
             elif kind == "qr":
