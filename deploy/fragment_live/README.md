@@ -1,8 +1,10 @@
 # اتصال خصوصی فرگمنت در محیط آزمایشی
 
-مرجع تصمیم [برنامه مالک](../../docs/FRAGMENT_LIVE_CONNECTION.md) و مرجع نتیجه [آزمون‌ها](../../TESTING.md#tonconnect-reply) است. کد این بسته در تصویر ربات نیست. سرویس نه درگاه عمومی دارد و نه فرمان ارسال پول.
+مرجع تصمیم [برنامه مالک](../../docs/FRAGMENT_LIVE_CONNECTION.md) و مرجع نتیجه [آزمون‌ها](../../TESTING.md#telegram-oauth) است. کد این بسته در تصویر ربات نیست. سرویس نه درگاه عمومی دارد و نه فرمان ارسال پول.
 
 ## اقدام مالک
+
+آزمون کنترل‌شده مالک روی `769e79c` با `oauth_result_json` متوقف شد. روی `2731027` ورود دیگری انجام نشده است. تا هماهنگی تازه با مالک، `login` را تکرار نکنید. هر تلاش به دلیل یک‌بارمصرف بودن چالش، تایید تازه کیف و سپس ورود تلگرام را لازم دارد. در طول ورود، `check`، `refresh` و `review` را اجرا نکنید.
 
 اگر وضعیت `auth_required` است و ثبت اولیه قبلاً انجام شده، فقط فرمان `login` را در ترمینال خصوصی سرور اجرا کنید. پرونده حساب و کیف حفظ شده است. برای هر تلاش، همان QR تازه را با کیف خرید اسکن کنید. QR قبلی و اثبات مصرف‌شده قابل استفاده مجدد نیستند. اگر وضعیت `ready` است، به جای ورود دوباره از `check` استفاده کنید.
 
@@ -48,7 +50,22 @@ sudo docker exec -it starino-fragment-monitor-1 python -E -s -B -m deploy.fragme
 | `proof_timestamp` یا `proof_time_window` | قالب زمان نامعتبر است یا زمان امضا خارج از مهلت است. در حالت دوم تنظیم خودکار ساعت گوشی و زمان سرور را بررسی کنید |
 | `proof_domain`، `proof_challenge` یا `proof_signature` | دامنه، چالش یا امضا منطبق نیست. ادامه ندهید و فقط کد ثابت را گزارش کنید |
 | `fragment_proof_pending`، `fragment_proof_rejected` یا `fragment_wallet_cookie` | تایید نزد Fragment معلق ماند، پاسخ تایید معتبر نرسید یا کوکی کیف ایجاد نشد. اثبات را بازپخش نکنید |
-| `telegram_approval` یا `fragment_login` | فقط ورود همان حساب با نتیجه قابل تایید معتبر است. خطای قالب باید با شواهد غیرخصوصی همان مرحله بررسی شود |
+| `oauth_qr` یا `oauth_refresh` | ساختار داده QR اولیه یا تازه معتبر نبود. تصویر را ارسال نکنید |
+| `oauth_status_format`، `oauth_status_unknown` یا `oauth_unauthorized` | پاسخ وضعیت ناقص، وضعیت خارج از قرارداد یا پاسخ ۴۰۱ تلگرام بود |
+| `oauth_declined`، `oauth_cancelled` یا `oauth_expired` | تلگرام رد، انصراف یا پایان مهلت را اعلام کرده است |
+| `oauth_result_missing`، `oauth_result_ambiguous` یا `oauth_result_error` | نتیجه قابل شناسایی نبود، بیش از یک نتیجه وجود داشت یا پاسخ خطا بود |
+| `oauth_result_encoding` یا `oauth_result_format` | کدگذاری یا فیلدهای پاسخ قابل قبول نبودند |
+| `oauth_envelope_string`، `oauth_envelope_type` یا `oauth_envelope_json` | داخل tgAuthResult رشته JSON ناقص، نوع ناشناخته یا شیء JSON نامعتبر بود |
+| `oauth_push_json` | بدنه مستقیم پاسخ push از نوع JSON معتبر نبود |
+| `oauth_message_fields` یا `oauth_message_format` | ترکیب یا قالب فیلدهای پیام auth_result قابل تایید نبود. هیچ متن اسکریپت یا پاسخی ارسال نکنید |
+| `oauth_token_missing` یا `oauth_token_format` | توکن امضاشده موجود نیست یا قالب آن رد شد. نتیجه قدیمی فاقد توکن کافی نیست |
+| `oauth_algorithm`، `oauth_key_id` یا `oauth_keys_format` | الگوریتم یا سرآیند مجاز نیست، شناسه کلید ناقص است یا فهرست کلید معتبر نیست |
+| `oauth_key_unknown`، `oauth_key_ambiguous`، `oauth_key_invalid` یا `oauth_signature` | کلید یافت نشد، یکتا نبود، مناسب نبود یا امضا تایید نشد |
+| `oauth_issuer` یا `oauth_audience` | صادرکننده یا مقصد توکن مطابق ورود Fragment نیست |
+| `oauth_clock`، `oauth_time_format`، `oauth_before_login`، `oauth_future`، `oauth_not_yet_valid` یا `oauth_token_expired` | به‌ترتیب ساعت عقب رفته، زمان نامعتبر، صدور پیش از تلاش جاری، صدور در آینده، نرسیدن زمان اعتبار یا انقضای توکن. وضعیت NTP سرور بررسی شود |
+| `oauth_id_missing`، `oauth_id_format`، `oauth_account` یا `oauth_user_mismatch` | شناسه عددی امضاشده غایب یا نامعتبر است، حساب دیگری تایید شده یا اطلاعات پاسخ با توکن نمی‌خواند. از sub استفاده نکنید |
+| `fragment_login_format`، `fragment_login_pending`، `fragment_login_rejected` یا `fragment_login_cookie` | قالب نامعتبر، پاسخ معلق، رد ورود یا نبود کوکی Fragment. نتیجه را بازپخش نکنید |
+| `fragment_identity` یا `fragment_binding` | هویت صفحه تازه یا پیوند آن با نشست تایید نشد. پیش‌فاکتور نگیرید |
 | `limited` یا `blocked` | در ۴۲۹ تا رفع وقفه صبر کنید. در ۴۰۳ یا چالش ناموفق بررسی مجاز سرویس لازم است. میزبان و هویت را عوض نکنید |
 | `changed`، `response` یا `unknown` | بازبینی متوقف است. ابتدا سابقه همان درخواست را بررسی کنید. شاهد کافی برای پرداخت وجود ندارد |
 
