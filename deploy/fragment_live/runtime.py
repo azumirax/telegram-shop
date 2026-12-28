@@ -196,7 +196,9 @@ class Runtime:
                 raise
             self.last = int(time.time())
 
-    async def reviews(self, console: Console, *, lookup: bool) -> None:
+    async def reviews(
+        self, console: Console, *, lookup: bool, second_round: bool = False
+    ) -> None:
         if not self.monitor:
             raise Unavailable("session")
         session = self.monitor.session
@@ -207,10 +209,20 @@ class Runtime:
             recheck_price=True,
             unsigned_mainnet_estimator=ToncenterEstimate,
         )
-        orders = ReviewOrders(service, self.intents, session.identity)
+        orders = ReviewOrders(
+            service, self.intents, session.identity, second_round=second_round
+        )
         self.stage = "review_config"
         configured = "" if lookup else os.environ.get("REVIEW_FEE_LIMIT_TON", "")
         automatic = _principal(configured) if configured else None
+        if second_round:
+            if not lookup and automatic is None:
+                raise Unavailable("changed")
+            await console.send(
+                "Round 2 · Status only"
+                if lookup
+                else "Round 2 · Unsigned quotes only · No payment"
+            )
         if automatic is not None:
             await console.send(
                 f"Review limits in TON. Network fee up to {_ton(automatic)}. "
@@ -306,8 +318,18 @@ class Runtime:
                     else:
                         await session.connect("restore")
                     self.last = int(time.time())
-            elif action in ("review", "lookup"):
-                await self.reviews(console, lookup=action == "lookup")
+            elif action in ("review", "lookup", "review2", "lookup2"):
+                if (
+                    action == "review2"
+                    and os.environ.get("REVIEW_SECOND_ROUND") != "approved"
+                ):
+                    await console.send("stopped review2 approval_required", "failed")
+                    return
+                await self.reviews(
+                    console,
+                    lookup=action in ("lookup", "lookup2"),
+                    second_round=action in ("review2", "lookup2"),
+                )
             else:
                 raise Unavailable("changed")
             await console.send(self.status(), "ok")

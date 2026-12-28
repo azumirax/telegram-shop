@@ -71,7 +71,10 @@ async def client(action: str) -> int:
                     answer = (
                         await asyncio.to_thread(getpass.getpass, value + " > ")
                     ).encode()
-                    if action != "review" or len(answer) <= _MAX_ANSWER:
+                    if (
+                        action not in ("review", "review2", "lookup", "lookup2")
+                        or len(answer) <= _MAX_ANSWER
+                    ):
                         break
                     print("Input too long. Please try again.", flush=True)
                 writer.write(answer + b"\n")

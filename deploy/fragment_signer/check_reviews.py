@@ -14,7 +14,7 @@ from sqlalchemy import text
 
 from app.config import Settings
 from app.fragment_intents import Intents
-from app.fragment_review import ReviewOrders, ReviewResult
+from app.fragment_review import ReviewOrders, ReviewResult, _payment
 from app.fragment_source import Invoice, Product
 from app.fragment_source.client import Payer
 from app.fragment_source.connection import Connection, Unavailable
@@ -61,7 +61,11 @@ async def exercise(shop: Shop) -> None:
             }
         elif method.startswith("init"):
             refs.append(uuid4().hex)
-            if fields.get("months") == 12:
+            if (
+                fields.get("months") == 12
+                and len(refs) == 4
+                or (fields.get("months") == 6 and len(refs) > 4)
+            ):
                 raise OSError
             payload = {"amount": "0.000001", "req_id": refs[-1]}
         elif method.startswith("get"):
@@ -157,6 +161,63 @@ async def exercise(shop: Shop) -> None:
     print(
         "چهار قصد، سه مرجع، یک پاسخ گم‌شده و صفر سفارش مالی. بازیابی و رد حساب دیگر تایید شد."
     )
+
+    def second(identity: Identity = ACCOUNT) -> ReviewOrders:
+        return replace(start(identity), second_round=True)
+
+    other_wallet = replace(ACCOUNT.payer, address="0:" + "bd" * 32)
+    for identity, product, reason in (
+        (ACCOUNT, items[3], "unknown"),
+        (ACCOUNT, replace(items[0], target="other_demo"), "changed"),
+        (replace(ACCOUNT, telegram_id=OWNER), items[0], "changed"),
+        (replace(ACCOUNT, payer=other_wallet), items[0], "changed"),
+    ):
+        try:
+            await run(second(identity), product)
+        except Unavailable as exc:
+            assert exc.reason == reason
+        else:
+            raise AssertionError
+    assert len(refs) == 4
+    # رسیدن دیرهنگام همان مرجع ساختگی را فقط در این پایگاه موقت بازسازی می‌کنیم.
+    await restored.intents.remember(_payment(items[3]), refs[3])
+    for item in items:
+        assert await second().lookup(item) == "new"
+    pair = await asyncio.gather(run(second(), items[0]), run(second(), items[0]))
+    statuses = [result.status for result in pair]
+    assert statuses.count("reviewed") == 1
+    assert set(statuses) & {"pending", "unidentified"}
+    assert (await run(second(), items[1])).status == "reviewed"
+    try:
+        await run(second(), items[2])
+    except Unavailable as exc:
+        assert exc.reason == "offline"
+    else:
+        raise AssertionError
+    assert (await run(second(), items[3])).status == "reviewed"
+    for index, item in enumerate(items):
+        expected = "unidentified" if index == 2 else "pending"
+        assert await second().lookup(item) == expected
+        assert (await run(second(), item)).status == expected
+        assert await start().lookup(item) == "pending"
+        assert await restored.intents.prior(_payment(item), item) == refs[index]
+        saved = await restored.intents.prior(_payment(item, second_round=True), item)
+        assert saved == (None if index == 2 else refs[index + 4])
+    assert len(refs) == 8
+    async with shop.engine.connect() as db:
+        row = (
+            await db.execute(
+                text("""
+            SELECT count(DISTINCT payment_id), count(*) FILTER (WHERE phase='requested'),
+                   count(DISTINCT reference),
+                   (SELECT count(*) FROM shop.fragment_audit WHERE reason='review_identity'),
+                   (SELECT count(*) FROM shop.orders)
+            FROM shop.fragment_intents
+            """)
+            )
+        ).one()
+        assert tuple(row) == (8, 8, 7, 1, 0)
+    print("دو دور مستقل، هشت قصد، هفت مرجع، یک پاسخ نامعلوم، یک هویت و صفر سفارش مالی.")
 
 
 async def main() -> None:

@@ -5,6 +5,7 @@ import json
 from dataclasses import replace
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
+from uuid import uuid5
 
 import pytest
 from test_fragment_inspection import EXPECTED, TOTAL, estimate
@@ -22,7 +23,7 @@ from test_fragment_source import (
     one,
 )
 
-from app.fragment_policy import Version
+from app.fragment_policy import PURCHASE_WALLET, Version
 from app.fragment_review import ReviewOrders, ReviewResult, _payment, _preview
 from app.fragment_sales import Offer
 from app.fragment_source import Product
@@ -30,6 +31,7 @@ from app.fragment_source.connection import Unavailable
 from app.fragment_source.inspection import inspect_invoice
 from app.fragment_source.service import Service
 from app.fragment_source.session import Identity
+from app.shop import ConflictError
 from app.ton_sales import Stock
 
 
@@ -38,6 +40,7 @@ def _orders() -> tuple[ReviewOrders, Mock]:
     service.resolve_self.return_value = TOKEN
     service.identity = Identity(EXPECTED.telegram_id, replace(PAYER, state_init="YQ=="))
     service.intents = MagicMock(actor=456)
+    service.intents.prior = AsyncMock(return_value=REF)
     return ReviewOrders(service, service.intents, service.identity), service
 
 
@@ -63,11 +66,80 @@ def test_identity_mismatch_or_other_store_is_denied() -> None:
 
 def test_one_stable_reference_per_product() -> None:
     targets = [STARS, *(Product("premium", STARS.target, m) for m in (3, 6, 12))]
-    assert len({_payment(item) for item in targets}) == 4
-    assert _payment(replace(STARS, target="another_user")) == _payment(STARS)
-    for other in (PACKAGE, replace(STARS, amount=51)):
-        with pytest.raises(Unavailable, match="^changed$"):
-            _payment(other)
+    keys = set()
+    for item in targets:
+        assert _payment(item) == uuid5(
+            PURCHASE_WALLET, f"review:v1:{item.kind}:{item.amount}"
+        )
+        for second in (False, True):
+            key = _payment(item, second_round=second)
+            keys.add(key)
+            assert (
+                _payment(replace(item, target="another_user"), second_round=second)
+                == key
+            )
+            for other in (PACKAGE, replace(STARS, amount=51)):
+                with pytest.raises(Unavailable, match="^changed$"):
+                    _payment(other, second_round=second)
+    assert len(keys) == 8
+
+
+@pytest.mark.parametrize("conflict", [False, True])
+def test_second_round_needs_matching_original_reference(conflict: bool) -> None:
+    original, service = _orders()
+    orders = replace(original, second_round=True)
+    service.intents.prior.return_value = None
+    if conflict:
+        service.intents.prior.side_effect = ConflictError
+    expected = "changed" if conflict else "unknown"
+    with patch.object(ReviewOrders, "_exists") as exists:
+        for action in (orders.lookup(STARS), _review(orders)):
+            with pytest.raises(Unavailable, match=f"^{expected}$"):
+                asyncio.run(action)
+            service.intents.prior.assert_awaited_with(_payment(STARS), STARS)
+        exists.assert_not_awaited()
+    service.lookup.assert_not_awaited()
+    service.resolve_self.assert_not_awaited()
+    service.review_once.assert_not_awaited()
+
+
+def test_second_round_never_replaces_missing_identity() -> None:
+    original, service = _orders()
+    orders = replace(original, second_round=True)
+    db = service.intents.engine.begin.return_value.__aenter__.return_value
+    db.scalar = AsyncMock(return_value=False)
+    row = Mock()
+    row.one_or_none.return_value = None
+    db.execute = AsyncMock(return_value=row)
+    with (
+        patch("app.fragment_review.current", return_value=Version()),
+        pytest.raises(Unavailable, match="^changed$"),
+    ):
+        asyncio.run(orders.lookup(STARS))
+    db.execute.assert_awaited_once()
+    service.intents.data.encrypt.assert_not_called()
+    service.lookup.assert_not_awaited()
+
+
+def test_second_round_only_follows_its_own_intent() -> None:
+    first, service = _orders()
+    second = replace(first, second_round=True)
+    service.lookup.return_value = "pending"
+    key = _payment(STARS, second_round=True)
+    with patch.object(
+        ReviewOrders, "_exists", side_effect=[False, True, True, True]
+    ) as exists:
+        assert asyncio.run(second.lookup(STARS)) == "new"
+        exists.assert_awaited_with(key, create=False)
+        service.lookup.assert_not_awaited()
+        assert asyncio.run(second.lookup(STARS)) == "pending"
+        service.lookup.assert_awaited_with(key, STARS)
+        assert asyncio.run(_review(second)).status == "pending"
+        service.lookup.assert_awaited_with(key, STARS)
+        assert asyncio.run(first.lookup(STARS)) == "pending"
+        service.lookup.assert_awaited_with(_payment(STARS), STARS)
+        assert service.intents.prior.await_count == 3
+    service.review_once.assert_not_awaited()
 
 
 @pytest.mark.parametrize("prior", ["unidentified", "pending", "page_done"])
@@ -84,8 +156,10 @@ def test_restart_and_concurrent_claim_only_lookup(prior: str) -> None:
             assert service.resolve_self.await_count == attempt
 
 
-def test_emergency_stops_new_requests_before_network() -> None:
+@pytest.mark.parametrize("second_round", [False, True])
+def test_emergency_stops_new_requests_before_network(second_round: bool) -> None:
     orders, service = _orders()
+    orders = replace(orders, second_round=second_round)
     db = service.intents.engine.begin.return_value.__aenter__.return_value
     db.scalar = AsyncMock(return_value=False)
     with (

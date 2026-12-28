@@ -22,7 +22,16 @@ async def run(action: str) -> int:
         writer.close()
         await writer.wait_closed()
         return 0
-    if action in ("login", "refresh", "review", "lookup", "revoke", "check"):
+    if action in (
+        "login",
+        "refresh",
+        "review",
+        "lookup",
+        "review2",
+        "lookup2",
+        "revoke",
+        "check",
+    ):
         from deploy.fragment_live.console import client
 
         return await client(action)

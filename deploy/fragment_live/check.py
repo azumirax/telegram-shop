@@ -1,5 +1,6 @@
 """آزمون لینوکس در شبکه بسته. حساب، دستگاه، پل و پاسخ‌دهندگان ساختگی‌اند."""
 
+import asyncio
 import base64
 import json
 import secrets
@@ -471,6 +472,110 @@ class LiveTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(call.kwargs["price"], price)
             self.assertEqual(call.kwargs["fee_limit"], 100_000_000)
             self.assertEqual(call.kwargs["total_limit"], price + 100_000_000)
+
+    async def test_round_two_gate_and_routing(self) -> None:
+        from deploy.fragment_live.runtime import Runtime
+
+        instance = Mock(spec=Runtime)
+        instance.lock = asyncio.Lock()
+        instance.monitor = Mock()
+        instance.status.return_value = "ready payments=off"
+        instance.reviews = AsyncMock()
+        for flag in ("", "off", "1", "true", "Approved", "approved "):
+            console = AsyncMock()
+            with patch.dict("os.environ", REVIEW_SECOND_ROUND=flag):
+                await Runtime.execute(instance, console, "review2")
+            console.send.assert_awaited_once_with(
+                "stopped review2 approval_required", "failed"
+            )
+            instance.reviews.assert_not_awaited()
+            console.ask.assert_not_awaited()
+        for action, flag, lookup, second in (
+            ("lookup2", "off", True, True),
+            ("lookup", "approved", True, False),
+            ("review", "approved", False, False),
+            ("review2", "approved", False, True),
+        ):
+            console = AsyncMock()
+            instance.reviews.reset_mock()
+            with patch.dict("os.environ", REVIEW_SECOND_ROUND=flag):
+                await Runtime.execute(instance, console, action)
+            instance.reviews.assert_awaited_once_with(
+                console, lookup=lookup, second_round=second
+            )
+            console.send.assert_awaited_once_with("ready payments=off", "ok")
+        instance.reviews.reset_mock()
+        with self.assertRaises(Unavailable):
+            await Runtime.execute(instance, AsyncMock(), "review3")
+        async with instance.lock:
+            console = AsyncMock()
+            await Runtime.execute(instance, console, "review2")
+            console.send.assert_awaited_once_with("busy", "failed")
+        instance.reviews.assert_not_awaited()
+
+    async def test_round_two_private_review_and_status(self) -> None:
+        from deploy.fragment_live.runtime import Runtime
+
+        for lookup in (True, False):
+            instance = Mock(spec=Runtime)
+            instance.monitor = Mock()
+            instance.intents = Mock()
+            instance.notices = Mock()
+            instance.notices.monitor.return_value = nullcontext()
+            session = instance.monitor.session
+            session.price = AsyncMock(return_value=1_070_900_000)
+            console = AsyncMock()
+            console.ask.side_effect = ["demo_account"]
+            with (
+                patch.dict("os.environ", REVIEW_FEE_LIMIT_TON="0.1"),
+                patch("deploy.fragment_live.runtime.Service") as service,
+                patch("deploy.fragment_live.runtime.ReviewOrders") as factory,
+            ):
+                orders = factory.return_value
+                orders.lookup = AsyncMock(
+                    side_effect=["pending", "unidentified", "new", "new"]
+                )
+                result = Mock(review=None)
+                result.summary.return_value = {"status": "reviewed"}
+                orders.review = AsyncMock(return_value=result)
+                await Runtime.reviews(
+                    instance, console, lookup=lookup, second_round=True
+                )
+                factory.assert_called_once_with(
+                    service.return_value,
+                    instance.intents,
+                    session.identity,
+                    second_round=True,
+                )
+            console.ask.assert_awaited_once()
+            self.assertIn("username", console.ask.await_args.args[0])
+            self.assertIn("Round 2", console.mock_calls[0].args[0])
+            self.assertNotIn("demo_account", str(console.mock_calls))
+            self.assertEqual("TON Center" in str(console.mock_calls), not lookup)
+            self.assertEqual(orders.lookup.await_count, 4)
+            self.assertEqual(session.price.await_count, 0 if lookup else 2)
+            self.assertEqual(orders.review.await_count, 0 if lookup else 2)
+            for call in orders.review.await_args_list:
+                self.assertIn(call.args[0].amount, (6, 12))
+                self.assertEqual(call.kwargs["fee_limit"], 100_000_000)
+                self.assertEqual(call.kwargs["total_limit"], 1_170_900_000)
+
+    @patch.dict("os.environ", REVIEW_FEE_LIMIT_TON="")
+    async def test_round_two_requires_automatic_limits(self) -> None:
+        from deploy.fragment_live.runtime import Runtime
+
+        instance = Mock(spec=Runtime)
+        instance.monitor = Mock()
+        instance.intents = Mock()
+        console = AsyncMock()
+        with (
+            patch("deploy.fragment_live.runtime.Service"),
+            patch("deploy.fragment_live.runtime.ReviewOrders"),
+            self.assertRaises(Unavailable),
+        ):
+            await Runtime.reviews(instance, console, lookup=False, second_round=True)
+        console.ask.assert_not_awaited()
+        instance.monitor.session.price.assert_not_called()
 
     async def test_review_consent_and_username_stay_private(self) -> None:
         from deploy.fragment_live.runtime import _target

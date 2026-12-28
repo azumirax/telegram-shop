@@ -21,8 +21,8 @@ from app.ton_sales import inventory
 from app.wallet import _now
 
 
-def _payment(product: Product) -> UUID:
-    if (product.kind, product.amount) not in {
+def _payment(product: Product, *, second_round: bool = False) -> UUID:
+    if type(second_round) is not bool or (product.kind, product.amount) not in {
         ("stars", 50),
         ("premium", 3),
         ("premium", 6),
@@ -31,7 +31,8 @@ def _payment(product: Product) -> UUID:
         raise Unavailable("changed")
     # در این دور فقط یک قصد برای هر محصول مجاز است. تغییر نام، حساب یا
     # قیمت نباید به‌صورت ضمنی شناسه تازه و امکان ایجاد دوباره بدهد.
-    return uuid5(PURCHASE_WALLET, f"review:v1:{product.kind}:{product.amount}")
+    prefix = "review:v2" if second_round else "review:v1"
+    return uuid5(PURCHASE_WALLET, f"{prefix}:{product.kind}:{product.amount}")
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -95,6 +96,7 @@ class ReviewOrders:
     service: Service
     intents: Intents
     identity: Identity
+    second_round: bool = False
 
     def __post_init__(self) -> None:
         _validate_user_id(self.intents.actor)
@@ -102,8 +104,23 @@ class ReviewOrders:
         if (
             self.service.identity != self.identity
             or self.service.intents is not self.intents
+            or type(self.second_round) is not bool
         ):
             raise PermissionError
+
+    async def _review_key(self, product: Product) -> UUID:
+        original = _payment(product)
+        if not self.second_round:
+            return original
+        # حساب، نام کاربری و محصول باید با قصد رمز‌شده دور اول منطبق باشند.
+        # در نبود مرجع معتبر اجازه عبور از درخواست نامعلوم وجود ندارد.
+        try:
+            previous = await self.intents.prior(original, product)
+        except ConflictError:
+            raise Unavailable("changed") from None
+        if not previous:
+            raise Unavailable("unknown")
+        return _payment(product, second_round=True)
 
     async def _bind(self, db: AsyncConnection, *, first: bool) -> None:
         # زیر قفل مشترک سیاست. ثبت و بررسی هویت پیش از هر تماس با ارائه‌دهنده.
@@ -158,12 +175,12 @@ class ReviewOrders:
                     {"actor": self.intents.actor},
                 ):
                     raise PermissionError
-            if exists or create:
-                await self._bind(db, first=not exists)
+            if exists or create or self.second_round:
+                await self._bind(db, first=not exists and not self.second_round)
             return exists
 
     async def lookup(self, product: Product) -> str:
-        payment = _payment(product)
+        payment = await self._review_key(product)
         if not await self._exists(payment, create=False):
             return "new"
         return await self.service.lookup(payment, product)
@@ -179,7 +196,7 @@ class ReviewOrders:
         estimator: Callable[[Quote], Estimate],
     ) -> ReviewResult:
         """قیمت مستقل و گیرنده خود حساب پیش از ایجاد فاکتور بررسی می‌شوند."""
-        payment = _payment(product)
+        payment = await self._review_key(product)
         if (
             not isinstance(allowed_destinations, tuple)
             or not allowed_destinations
