@@ -116,6 +116,38 @@ def test_official_callback(signed: Signed, shape: str) -> None:
     )
 
 
+@pytest.mark.parametrize("wrapper", ["compact", "string", "quoted_json", "uri_string"])
+def test_signed_value_inside_envelope(signed: Signed, wrapper: str) -> None:
+    token = signed.jwt(profile())
+    raw = token.encode()
+    if wrapper == "quoted_json":
+        raw = dump(dump({"id_token": token}).decode())
+    if wrapper == "string":
+        raw = dump(token)
+    if wrapper == "uri_string":
+        raw = quote(dump(token), safe="").encode()
+    original = url64(raw)
+    with patch("time.time", return_value=NOW):
+        assert (
+            _result(b"#tgAuthResult=" + original.encode(), signed.keys, 100, NOW)
+            == original
+        )
+    stopped(
+        b"#tgAuthResult="
+        + url64(signed.jwt({**profile(), "id": 101}).encode()).encode(),
+        signed.keys,
+        "oauth_account",
+    )
+
+
+def test_js_message_uses_only_literal_event_and_result(signed: Signed) -> None:
+    token = signed.jwt(profile())
+    event = ("{'result':'" + token + "',\"event\":'auth_result',}").encode()
+    with patch("time.time", return_value=NOW):
+        result = _result(b"postMessage(" + event + b",origin)", signed.keys, 100, NOW)
+    assert json.loads(unquote(base64.b64decode(result).decode()))["id_token"] == token
+
+
 def stopped(body: bytes, keys: bytes, code: str, issued: int = NOW - 10) -> None:
     with (
         patch("time.time", return_value=NOW),
@@ -216,11 +248,27 @@ def test_corrupt_result_no_search_for_arbitrary_jwt(signed: Signed) -> None:
     good = push({"id_token": jwt})
     for value, code in [
         (b'"' + jwt.encode() + b'"', "oauth_result_missing"),
+        (b"tgAuthResult=" + url64(b"opaque").encode(), "oauth_envelope_type"),
+        (b"tgAuthResult=" + url64(b'"unterminated').encode(), "oauth_envelope_string"),
+        (
+            b"tgAuthResult=" + url64(dump(dump(jwt).decode())).encode(),
+            "oauth_envelope_type",
+        ),
+        (b'{"id_token":', "oauth_push_json"),
+        (b"postMessage({event:'auth_result',result:variable})", "oauth_message_format"),
+        (
+            b"postMessage({event:'auth_result',result:'abc',other:'x'})",
+            "oauth_message_fields",
+        ),
+        (
+            b"postMessage({event:'auth_result',event:'auth_result'})",
+            "oauth_message_format",
+        ),
         (b"tgAuthResult=bad!!", "oauth_result_encoding"),
         (b"tgAuthResult=e30===", "oauth_result_encoding"),
         (
             b"tgAuthResult=" + url64(b'{"id_token":1,"id_token":2}').encode(),
-            "oauth_result_json",
+            "oauth_envelope_json",
         ),
         (good + b"&" + good, "oauth_result_ambiguous"),
         (good + b"&" + push({"id_token": "other"}), "oauth_result_ambiguous"),

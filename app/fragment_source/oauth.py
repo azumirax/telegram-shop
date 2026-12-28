@@ -47,7 +47,12 @@ type OAuthCode = Literal[
     "oauth_result_missing",
     "oauth_result_ambiguous",
     "oauth_result_encoding",
-    "oauth_result_json",
+    "oauth_envelope_string",
+    "oauth_envelope_type",
+    "oauth_envelope_json",
+    "oauth_push_json",
+    "oauth_message_fields",
+    "oauth_message_format",
     "oauth_result_error",
     "oauth_result_format",
     "oauth_token_missing",
@@ -114,16 +119,53 @@ def _envelope(encoded: str) -> dict[str, object]:
             canonical.rstrip("="),
         ):
             raise ValueError
-        if raw[:3].lower() == b"%7b":
+        if raw[:3].lower() in (b"%7b", b"%22"):
             if re.search(rb"%(?![0-9a-fA-F]{2})", raw):
                 raise ValueError
             raw = unquote_to_bytes(raw)
     except ValueError:
         raise OAuthError("oauth_result_encoding") from None
+    return _payload(raw)
+
+
+def _payload(raw: bytes) -> dict[str, object]:
+    """فقط یک نتیجه کامل. JWT مستقل نیز باید از تمام کنترل‌های امضا بگذرد."""
+    raw = raw.strip()
+    if raw.startswith(b'"'):
+        try:
+            # فقط یک رشته JSON، نه تفسیر چندباره یا جست‌وجوی توکن در متن.
+            raw = json.loads(raw.decode("utf-8")).encode("utf-8")
+        except (ValueError, RecursionError):
+            raise OAuthError("oauth_envelope_string") from None
+    if re.fullmatch(rb"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", raw):
+        return {"id_token": raw.decode("ascii")}
+    if not raw.startswith(b"{"):
+        raise OAuthError("oauth_envelope_type")
     try:
         return decode_response(raw)
     except ValueError:
-        raise OAuthError("oauth_result_json") from None
+        raise OAuthError("oauth_envelope_json") from None
+
+
+def _message(obj: bytes) -> dict[str, object]:
+    """شیء ساده جاوااسکریپت با دو فیلد ثابت، بدون اجرای کد یا ارزیابی متغیر."""
+    try:
+        return decode_response(obj)
+    except ValueError:
+        pass
+    fields = obj[1:-1].strip().removesuffix(b",").split(b",")
+    if len(fields) != 2:
+        raise OAuthError("oauth_message_fields")
+    message: dict[str, object] = {}
+    for field in fields:
+        match = re.fullmatch(
+            rb"""\s*(['"]?)(event|result)\1\s*:\s*(['"])([A-Za-z0-9_.-]+)\3\s*""",
+            field,
+        )
+        if not match or match[2].decode() in message:
+            raise OAuthError("oauth_message_format")
+        message[match[2].decode()] = match[4].decode()
+    return message
 
 
 def _extract(body: bytes) -> tuple[str | None, dict[str, object]]:
@@ -150,22 +192,14 @@ def _extract(body: bytes) -> tuple[str | None, dict[str, object]]:
         try:
             return None, decode_response(body)
         except ValueError:
-            raise OAuthError("oauth_result_json") from None
+            if b"auth_result" not in body or not body.strip().endswith(b"}"):
+                raise OAuthError("oauth_push_json") from None
+            return None, _message(body.strip())
     messages = []
     for obj in re.findall(rb"\{[^{}]{1,16384}\}", body.replace(rb"\"", b'"')):
         if b"auth_result" not in obj:
             continue
-        try:
-            message = decode_response(obj)
-        except ValueError:
-            # شکل شیء جاوااسکریپت با دو فیلد ثابت، بدون ارزیابی کد.
-            match = re.fullmatch(
-                rb"""\{\s*event\s*:\s*['"]auth_result['"]\s*,\s*result\s*:\s*['"]([A-Za-z0-9_.-]+)['"]\s*\}""",
-                obj,
-            )
-            if not match:
-                raise OAuthError("oauth_result_json") from None
-            message = {"event": "auth_result", "result": match[1].decode()}
+        message = _message(obj)
         if message.get("event") == "auth_result":
             messages.append(message)
     if not messages:
