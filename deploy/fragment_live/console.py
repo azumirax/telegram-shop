@@ -12,6 +12,7 @@ import qrcode
 from app.fragment_source.connection import Unavailable
 
 SOCKET = Path("/state/control.sock")
+_MAX_ANSWER = 179
 
 
 class Console:
@@ -27,7 +28,7 @@ class Console:
         await self.send(label, "ask")
         async with asyncio.timeout(120):
             data = await self.reader.readline()
-        if not data.endswith(b"\n") or len(data) > 180:
+        if not data.endswith(b"\n") or len(data) > _MAX_ANSWER + 1:
             raise Unavailable("session")
         return data.decode().strip()
 
@@ -66,8 +67,14 @@ async def client(action: str) -> int:
         while line := await reader.readline():
             kind, value = json.loads(line)
             if kind == "ask":
-                answer = await asyncio.to_thread(getpass.getpass, value + " > ")
-                writer.write(answer.encode() + b"\n")
+                while True:
+                    answer = (
+                        await asyncio.to_thread(getpass.getpass, value + " > ")
+                    ).encode()
+                    if action != "review" or len(answer) <= _MAX_ANSWER:
+                        break
+                    print("ورودی بیش از حد طولانی است. دوباره وارد کنید.", flush=True)
+                writer.write(answer + b"\n")
                 await writer.drain()
             elif kind == "qr":
                 try:

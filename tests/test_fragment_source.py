@@ -7,6 +7,7 @@ import json
 from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import replace
+from unittest.mock import AsyncMock, patch
 from uuid import UUID, uuid4
 
 import pytest
@@ -19,7 +20,13 @@ from app.fragment_source import (
     combine_prepared,
     prepare_transaction,
 )
-from app.fragment_source.client import Payer, Unavailable, UnsignedClient
+from app.fragment_source.client import (
+    Payer,
+    ReviewError,
+    Unavailable,
+    UnsignedClient,
+    _principal,
+)
 from app.fragment_source.connection import Connection, Readiness
 
 NOW = 2_000_000_000
@@ -370,6 +377,78 @@ def test_no_payment_or_launch(product: Product, expected: dict[str, int]) -> Non
             await client.lookup(key, product)
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("body", "code", "reason"),
+    [
+        (b'{"ok":true,"ok":false}', "search_format", "response"),
+        (b'{"error":"private demo"}', "search_rejected", "response"),
+        (
+            b'{"error":"Already subscribed private demo"}',
+            "search_subscribed",
+            "response",
+        ),
+        (b'{"error":"Select one of the Star packages"}', "search_package", "response"),
+        (b'{"error":"You can buy up to 100"}', "search_limit", "response"),
+        (b'{"ok":false}', "search_ack", "response"),
+        (b'{"payment_method":"usdt_ton"}', "search_currency", "response"),
+        (b'{"ok":true}', "search_missing", "response"),
+        (b'{"found":false}', "search_missing", "recipient"),
+        (b'{"found":"private demo"}', "search_found", "response"),
+        (b'{"found":{"myself":1}}', "search_self", "recipient"),
+        (b'{"found":{"myself":true,"username":"other"}}', "search_username", "changed"),
+        (b'{"found":{"myself":true,"recipient":"a b"}}', "search_token", "response"),
+    ],
+)
+def test_search_diagnostics_preserve_stop_policy(
+    body: bytes, code: str, reason: str
+) -> None:
+    api = Simulation()
+    connection = api.connection()
+    connection.authorize(expires_at=NOW + 60)
+    call = AsyncMock(
+        side_effect=[(200, b'{"ok":true,"mode":"new","need_update":true}'), (200, body)]
+    )
+    with patch.object(api, "call", call), pytest.raises(ReviewError) as error:
+        asyncio.run(api.client(connection).resolve_self(STARS, 123))
+    assert error.value.code == code and error.value.reason == reason
+    assert str(error.value) == reason
+    assert call.await_count == 2 and not api.claimed
+    assert connection.state == (
+        Readiness.READY if reason == "recipient" else Readiness.UNKNOWN
+    )
+
+
+@pytest.mark.parametrize(
+    ("mode", "code", "claimed"),
+    [
+        ("private", "state_transport", False),
+        ("duplicate", "state_format", False),
+        ("precision", "init_amount", True),
+        ("storage", "intent_remember", True),
+    ],
+)
+def test_review_error_stage_and_no_duplicate(
+    mode: str, code: str, claimed: bool
+) -> None:
+    api = Simulation()
+    api.mode = mode
+    payment = uuid4()
+    with pytest.raises(ReviewError) as error:
+        asyncio.run(api.client().prepare_once(payment, STARS, recipient=TOKEN))
+    assert error.value.code == code
+    assert error.value.reason == "response"
+    assert (payment in api.claimed) is claimed
+    assert sum(method.startswith("init") for method, _ in api.calls) == int(claimed)
+
+
+def test_external_ton_amounts_stay_strict() -> None:
+    assert _principal("0.1") == 100_000_000
+    assert _principal("2.46") == 2_460_000_000
+    for value in ("۰٫۱", "2,46", " 0.1", 0.1, "1e-1", "2.4600000001", True):
+        with pytest.raises(Unavailable, match="^response$"):
+            _principal(value)
 
 
 def test_no_init_without_verified_option_admin_or_recipient() -> None:

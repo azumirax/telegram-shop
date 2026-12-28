@@ -20,7 +20,14 @@ from app.fragment_source import (
 )
 from app.fragment_source.connection import Connection, Unavailable
 
-__all__ = ["IntentStore", "Payer", "Transport", "Unavailable", "UnsignedClient"]
+__all__ = [
+    "IntentStore",
+    "Payer",
+    "ReviewError",
+    "Transport",
+    "Unavailable",
+    "UnsignedClient",
+]
 
 # مسیرها و نام متدهای چهار خرید از نسخه ثابت. نام متد از پاسخ گرفته نمی‌شود.
 _FLOWS = {
@@ -53,6 +60,78 @@ _FLOWS = {
         "getGiveawayPremiumLink",
     ),
 }
+
+
+type ReviewStep = Literal[
+    "state", "search", "init", "link", "lookup", "prices", "intent"
+]
+type ReviewIssue = Literal[
+    "transport",
+    "format",
+    "rejected",
+    "currency",
+    "ack",
+    "mode",
+    "missing",
+    "found",
+    "self",
+    "token",
+    "username",
+    "reference",
+    "amount",
+    "price",
+    "invoice",
+    "claim",
+    "remember",
+    "subscribed",
+    "package",
+    "limit",
+]
+
+
+class ReviewError(Unavailable):
+    """فقط مرحله و علت ثابت کنسول، بدون تغییر سیاست توقف اتصال."""
+
+    def __init__(
+        self,
+        step: ReviewStep,
+        issue: ReviewIssue,
+        reason: Literal["response", "recipient", "changed"] = "response",
+    ) -> None:
+        super().__init__(reason)
+        self.code = f"{step}_{issue}"
+
+
+def _step(method: str, fields: Mapping[str, str | int]) -> ReviewStep:
+    if method.startswith("search"):
+        return "search"
+    if method.startswith("init"):
+        return "init"
+    if method.startswith("get"):
+        return "link"
+    if method.endswith("Prices"):
+        return "prices"
+    return "lookup" if "id" in fields else "state"
+
+
+def _rejection(error: object) -> ReviewIssue:
+    """رده‌های شناخته‌شده نسخه ثابت. هیچ بخشی از متن سرویس برنمی‌گردد."""
+    if isinstance(error, str):
+        message = error.casefold()
+        if "already subscribed" in message:
+            return "subscribed"
+        if "select one of the star packages" in message:
+            return "package"
+        if any(
+            fragment in message
+            for fragment in (
+                "you can buy a minimum of",
+                "you can buy up to",
+                "you can choose up to",
+            )
+        ):
+            return "limit"
+    return "rejected"
 
 
 def check_http_status(status: int) -> None:
@@ -191,23 +270,27 @@ class UnsignedClient:
         self, page: str, method: str, retry: bool = False, /, **fields: str | int
     ) -> dict[str, object]:
         await self._connection.before_request(retry=retry)
+        step = _step(method, fields)
         try:
             async with asyncio.timeout(self._connection.timeout):
                 status, body = await self._transport.call(
                     "https://fragment.com" + page, method, fields
                 )
+            check_http_status(status)
         except OSError:
             raise Unavailable("offline") from None
-        except Unavailable:
+        except Unavailable as exc:
+            if exc.reason == "response":
+                raise ReviewError(step, "transport") from None
             raise
+        except ValueError:
+            raise ReviewError(step, "format") from None
         except Exception:  # noqa: BLE001 - خطای خام حمل‌ونقل محرمانه است
-            # جزئیات استثنای کلاینت شبکه می‌تواند نشانی یا اطلاعات نشست داشته باشد.
-            raise Unavailable("response") from None
-        check_http_status(status)
+            raise ReviewError(step, "transport") from None
         try:
             data = decode_response(body)
         except ValueError:
-            raise Unavailable("response") from None
+            raise ReviewError(step, "format") from None
         if data.get("challenge"):
             raise Unavailable("blocked")
         if any(
@@ -215,13 +298,12 @@ class UnsignedClient:
             for key in ("need_login", "need_ton", "need_verify", "unauthorized")
         ):
             raise Unavailable("session")
-        if (
-            data.get("error")
-            or data.get("evm")
-            or data.get("ok", True) is not True
-            or data.get("payment_method", "ton") != "ton"
-        ):
-            raise Unavailable("response")
+        if data.get("error"):
+            raise ReviewError(step, _rejection(data["error"]))
+        if data.get("evm") or data.get("payment_method", "ton") != "ton":
+            raise ReviewError(step, "currency")
+        if data.get("ok", True) is not True:
+            raise ReviewError(step, "ack")
         return data
 
     async def _resolve(
@@ -232,7 +314,7 @@ class UnsignedClient:
             page, state, mode="new", lv="false", dh=str(time.time_ns())
         )
         if status.get("ok") is not True and status.get("mode") != "new":
-            raise Unavailable("response")
+            raise ReviewError("state", "mode")
         extra: dict[str, int | str] = {}
         if product.kind == "stars":
             extra["quantity"] = ""
@@ -240,20 +322,20 @@ class UnsignedClient:
             extra.update(_terms(product))
         response = await self._call(page, search, query=product.target, **extra)
         if "found" not in response:
-            raise Unavailable("response")
+            raise ReviewError("search", "missing")
         found = response["found"]
         if found is False or found is None:
-            raise Unavailable("recipient")
+            raise ReviewError("search", "missing", "recipient")
         if not isinstance(found, dict):
-            raise Unavailable("response")
+            raise ReviewError("search", "found")
         _check_recipient(found, telegram_id)
         if myself and found.get("myself") is not True:
-            raise Unavailable("recipient")
+            raise ReviewError("search", "self", "recipient")
         if found.get("username", product.target) != product.target:
-            raise Unavailable("changed")
+            raise ReviewError("search", "username", "changed")
         token = found.get("recipient")
         if not isinstance(token, str) or not re.fullmatch("[!-~]{1,512}", token):
-            raise Unavailable("response")
+            raise ReviewError("search", "token")
         return token
 
     async def resolve_self(self, product: Product, telegram_id: int) -> str:
@@ -302,11 +384,15 @@ class UnsignedClient:
                     raise Unavailable("response")
                 _check_echo(price, product, recipient)
             self._connection.check()
-            if (
-                not isinstance(payment, UUID)
-                or not payment.int
-                or await self._intents.claim(payment, product) is not True
-            ):
+            if not isinstance(payment, UUID) or not payment.int:
+                raise Unavailable("claimed")
+            try:
+                claimed = await self._intents.claim(payment, product)
+            except Unavailable:
+                raise
+            except Exception:  # noqa: BLE001 - اطلاعات خصوصی پایگاه منتشر نشود
+                raise ReviewError("intent", "claim") from None
+            if claimed is not True:
                 raise Unavailable("claimed")
             initialized = await self._call(
                 page, init, recipient=recipient, payment_method="ton", **terms
@@ -314,13 +400,21 @@ class UnsignedClient:
             try:
                 req_id = request_id(initialized.get("req_id"))
             except ValueError:
-                raise Unavailable("response") from None
-            await self._intents.remember(payment, req_id)
+                raise ReviewError("init", "reference") from None
+            try:
+                await self._intents.remember(payment, req_id)
+            except Unavailable:
+                raise
+            except Exception:  # noqa: BLE001 - در نتیجه نامعلوم ایجاد تکرار نشود
+                raise ReviewError("intent", "remember") from None
             _check_echo(initialized, product, recipient)
             _check_recipient(initialized, telegram_id)
-            principal = _principal(initialized.get("amount"))
+            try:
+                principal = _principal(initialized.get("amount"))
+            except Unavailable:
+                raise ReviewError("init", "amount") from None
             if expected_price is not None and principal != expected_price:
-                raise Unavailable("changed")
+                raise ReviewError("init", "price", "changed")
             raw = await self._call(
                 page,
                 link,
@@ -340,7 +434,7 @@ class UnsignedClient:
                     now=int(self._clock()),
                 )
             except ValueError:
-                raise Unavailable("changed") from None
+                raise ReviewError("link", "invoice", "changed") from None
 
     async def lookup(
         self, payment: UUID, product: Product, *, retry_read: bool = False

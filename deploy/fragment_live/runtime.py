@@ -15,7 +15,7 @@ from app.fragment_connection_notice import ConnectionNotices
 from app.fragment_intents import Intents
 from app.fragment_review import ReviewOrders
 from app.fragment_source import Product
-from app.fragment_source.client import _principal
+from app.fragment_source.client import ReviewError, _principal
 from app.fragment_source.connection import Connection, Readiness, Unavailable
 from app.fragment_source.live import LiveIdentity
 from app.fragment_source.monitor import Monitor
@@ -31,6 +31,40 @@ from deploy.fragment_live import bridge
 from deploy.fragment_live.console import SOCKET, Console
 from deploy.fragment_live.profile import STATE, Profile, Profiles, credential
 from deploy.fragment_review import ToncenterEstimate, destinations, resolve_payer
+
+_TON_DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩٫", "01234567890123456789.")
+_MAX_NANO = 2**63 - 1
+
+
+def _ton(nano: int) -> str:
+    return f"{nano // 10**9}.{nano % 10**9:09d}".rstrip("0").rstrip(".")
+
+
+async def _amount(
+    console: Console, label: str, *, minimum: int = 1, maximum: int = _MAX_NANO
+) -> int:
+    """فقط خطای ورودی عددی قابل اصلاح است. هیچ درخواست شبکه‌ای تکرار نمی‌شود."""
+    if not 0 < minimum <= maximum <= _MAX_NANO:
+        raise Unavailable("changed")
+    while True:
+        value = await console.ask(label)
+        try:
+            nano = _principal(value.translate(_TON_DIGITS))
+        except Unavailable as exc:
+            if exc.reason != "response":
+                raise
+            await console.send(
+                "مبلغ مثبت به TON با حداکثر ۹ رقم اعشار وارد کنید، مانند 0.1"
+            )
+            continue
+        if nano < minimum:
+            await console.send(f"حداقل سقف کل برای این گزینه {_ton(minimum)} TON است.")
+        elif nano > maximum:
+            await console.send(
+                "جمع هزینه و قیمت از محدوده مجاز بیشتر است. سقف هزینه را کمتر کنید."
+            )
+        else:
+            return nano
 
 
 class Runtime:
@@ -168,12 +202,23 @@ class Runtime:
                 if lookup or status != "new":
                     await console.send(f"{self.stage} {status}")
                     continue
+                item = self.stage
+                self.stage = f"{item}_price"
                 price = await session.price(product)
-                await console.send(
-                    f"{self.stage}  {price // 10**9}.{price % 10**9:09d} TON"
+                await console.send(f"{item}  {_ton(price)} TON")
+                self.stage = f"{item}_fee"
+                fee = await _amount(
+                    console,
+                    "سقف هزینه شبکه برای بررسی به TON، مانند 0.1",
+                    maximum=_MAX_NANO - price,
                 )
-                fee = _principal(await console.ask("سقف هزینه شبکه برای بررسی به TON"))
-                total = _principal(await console.ask("سقف کل بررسی به TON"))
+                self.stage = f"{item}_total"
+                total = await _amount(
+                    console,
+                    f"سقف کل بررسی به TON، حداقل {_ton(price + fee)}",
+                    minimum=price + fee,
+                )
+                self.stage = f"{item}_review"
                 result = await orders.review(
                     product,
                     price=price,
@@ -243,7 +288,7 @@ class Runtime:
                 await self.execute(console, action)
         except Exception as exc:  # noqa: BLE001 - فقط مرحله و دلیل ثابت مجازند
             reason: str = exc.reason if isinstance(exc, Unavailable) else "unavailable"
-            if isinstance(exc, (WalletError, OAuthError)):
+            if isinstance(exc, (WalletError, OAuthError, ReviewError)):
                 reason = exc.code
             with suppress(ConnectionError):
                 await console.send(f"stopped {self.stage} {reason}", "failed")

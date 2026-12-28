@@ -6,9 +6,10 @@ import secrets
 import time
 import unittest
 from collections.abc import Mapping
+from contextlib import nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -22,7 +23,7 @@ from ton_core import (
 )
 from ton_core import PublicKey as TonKey
 
-from app.fragment_source.client import Payer
+from app.fragment_source.client import Payer, ReviewError
 from app.fragment_source.connection import Connection, Readiness, Unavailable
 from app.fragment_source.live import LiveIdentity
 from app.fragment_source.oauth import OAuthError
@@ -323,11 +324,120 @@ class LiveTests(unittest.IsolatedAsyncioTestCase):
                 _answer(data, key, self.payer)
             self.assertEqual(err.exception.code, code)
 
+    async def test_amount_reprompts_without_rounding_or_echo(self) -> None:
+        from deploy.fragment_live.runtime import _MAX_NANO, _amount, _ton
+
+        console = AsyncMock()
+        invalid = [
+            "",
+            "0",
+            "۰٫۰",
+            "-1",
+            "+1",
+            "1,2",
+            "1e2",
+            "NaN",
+            "1.0000000001",
+            "9223372036.854775808",
+            "private-test-value",
+        ]
+        console.ask.side_effect = [*invalid, "٠٫٠٠٠٠٠٠٠٠١"]
+        self.assertEqual(await _amount(console, "fee"), 1)
+        self.assertEqual(console.send.await_count, len(invalid))
+        self.assertNotIn("private-test-value", str(console.send.await_args_list))
+        self.assertEqual(_ton(10**9), "1")
+        self.assertEqual(_ton(1), "0.000000001")
+        self.assertEqual(_ton(_MAX_NANO), "9223372036.854775807")
+        console.ask.side_effect = [_ton(_MAX_NANO), _ton(_MAX_NANO - 1)]
+        self.assertEqual(
+            await _amount(console, "fee", maximum=_MAX_NANO - 1), _MAX_NANO - 1
+        )
+        console.ask.side_effect = [_ton(_MAX_NANO)]
+        self.assertEqual(await _amount(console, "total", minimum=_MAX_NANO), _MAX_NANO)
+
+    async def test_amount_stops_on_console_failure(self) -> None:
+        from deploy.fragment_live.runtime import _amount
+
+        for error in [Unavailable("response"), Unavailable("session"), TimeoutError()]:
+            console = AsyncMock()
+            console.ask.side_effect = error
+            with self.assertRaises(type(error)):
+                await _amount(console, "fee")
+            console.ask.assert_awaited_once()
+            console.send.assert_not_awaited()
+
+    async def test_long_review_input_stays_local(self) -> None:
+        from deploy.fragment_live.console import client
+
+        reader = AsyncMock()
+        reader.readline.side_effect = [b'["ask","fee"]\n', b'["ok","ready"]\n']
+        writer = Mock(drain=AsyncMock(), wait_closed=AsyncMock())
+        with (
+            patch("os.isatty", return_value=True),
+            patch("os.tcgetpgrp", return_value=1),
+            patch("os.getpgrp", return_value=1),
+            patch("asyncio.open_unix_connection", return_value=(reader, writer)),
+            patch("getpass.getpass", side_effect=["۹" * 90, "0.1"]),
+            patch("builtins.print") as display,
+        ):
+            self.assertEqual(await client("review"), 0)
+        self.assertNotIn("۹" * 90, str(display.call_args_list))
+        self.assertEqual(
+            [call.args[0] for call in writer.write.call_args_list],
+            [b"review\n", b"0.1\n"],
+        )
+
+    async def test_review_retries_only_invalid_field(self) -> None:
+        from deploy.fragment_live.runtime import Runtime
+
+        instance = Mock(spec=Runtime)
+        instance.monitor = Mock()
+        instance.intents = Mock()
+        instance.notices = Mock()
+        instance.notices.monitor.return_value = nullcontext()
+        session = instance.monitor.session
+        session.price = AsyncMock(return_value=1_250_000_001)
+        console = AsyncMock()
+        console.ask.side_effect = [
+            "demo_account",
+            "YES",
+            "bad-fee",
+            "۰٫۱",
+            "bad-total",
+            "1.35",
+            "1.350000001",
+        ]
+        with (
+            patch("deploy.fragment_live.runtime.Service"),
+            patch("deploy.fragment_live.runtime.ReviewOrders") as factory,
+        ):
+            orders = factory.return_value
+            orders.lookup = AsyncMock(
+                side_effect=["new", "pending", "pending", "pending"]
+            )
+            result = Mock(review=None)
+            result.summary.return_value = {"status": "reviewed"}
+            orders.review = AsyncMock(return_value=result)
+            await Runtime.reviews(instance, console, lookup=False)
+        labels = [call.args[0] for call in console.ask.await_args_list]
+        self.assertEqual(labels[2:4], [labels[2]] * 2)
+        self.assertEqual(labels[4:], [labels[4]] * 3)
+        self.assertIn("1.350000001", labels[4])
+        self.assertIn("1.350000001", str(console.send.await_args_list))
+        session.price.assert_awaited_once()
+        self.assertEqual(orders.lookup.await_count, 4)
+        orders.review.assert_awaited_once()
+        fields = orders.review.await_args.kwargs
+        self.assertEqual(fields["price"], 1_250_000_001)
+        self.assertEqual(fields["fee_limit"], 100_000_000)
+        self.assertEqual(fields["total_limit"], 1_350_000_001)
+
     async def test_console_does_not_forward_private_errors(self) -> None:
         from deploy.fragment_live.runtime import Runtime
 
         instance = Mock(spec=Runtime)
         for stage, error, code in [
+            ("stars_50_review", ReviewError("search", "format"), "search_format"),
             ("wallet_approval", WalletError("account_network"), "account_network"),
             ("telegram_approval", OAuthError("oauth_signature"), "oauth_signature"),
             (
