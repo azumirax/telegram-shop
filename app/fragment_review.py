@@ -11,7 +11,7 @@ from app.access import _validate_user_id
 from app.fragment_intents import Intents
 from app.fragment_policy import PURCHASE_WALLET, current
 from app.fragment_sales import Offer, _risk
-from app.fragment_source import Product, account_id
+from app.fragment_source import Kind, Product, account_id
 from app.fragment_source.connection import Unavailable
 from app.fragment_source.inspection import InvoiceReview
 from app.fragment_source.service import Estimate, Quote, Service
@@ -20,19 +20,29 @@ from app.shop import ConflictError
 from app.ton_sales import inventory
 from app.wallet import _now
 
+_OPTIONS: tuple[tuple[Kind, int], ...] = (
+    ("stars", 50),
+    ("premium", 3),
+    ("premium", 6),
+    ("premium", 12),
+)
 
-def _payment(product: Product, *, second_round: bool = False) -> UUID:
-    if type(second_round) is not bool or (product.kind, product.amount) not in {
-        ("stars", 50),
-        ("premium", 3),
-        ("premium", 6),
-        ("premium", 12),
-    }:
+
+def review_products(username: str) -> tuple[Product, ...]:
+    return tuple(Product(kind, username, amount) for kind, amount in _OPTIONS)
+
+
+def _review_id(kind: Kind, amount: int, *, second_round: bool) -> UUID:
+    if type(second_round) is not bool or (kind, amount) not in _OPTIONS:
         raise Unavailable("changed")
     # در این دور فقط یک قصد برای هر محصول مجاز است. تغییر نام، حساب یا
     # قیمت نباید به‌صورت ضمنی شناسه تازه و امکان ایجاد دوباره بدهد.
     prefix = "review:v2" if second_round else "review:v1"
-    return uuid5(PURCHASE_WALLET, f"{prefix}:{product.kind}:{product.amount}")
+    return uuid5(PURCHASE_WALLET, f"{prefix}:{kind}:{amount}")
+
+
+def _payment(product: Product, *, second_round: bool = False) -> UUID:
+    return _review_id(product.kind, product.amount, second_round=second_round)
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -178,6 +188,28 @@ class ReviewOrders:
             if exists or create or self.second_round:
                 await self._bind(db, first=not exists and not self.second_round)
             return exists
+
+    async def saved_products(self) -> tuple[Product, ...]:
+        """فقط پیگیری در پایش آزمایشی. پیش از تماس بیرونی تمام سوابق تطبیق داده می‌شوند."""
+        keys = tuple(
+            _review_id(kind, amount, second_round=self.second_round)
+            for kind, amount in _OPTIONS
+        )
+        try:
+            async with self.intents.engine.begin() as db:
+                await current(db, lock=True)
+                await self._bind(db, first=False)
+                products = await self.intents.requested(db, keys)
+                if not products or products != review_products(products[0].target):
+                    raise Unavailable("changed")
+            if self.second_round:
+                for product in products:
+                    await self._review_key(product)
+        except Unavailable:
+            raise
+        except (ConflictError, TypeError, ValueError):
+            raise Unavailable("changed") from None
+        return products
 
     async def lookup(self, product: Product) -> str:
         payment = await self._review_key(product)

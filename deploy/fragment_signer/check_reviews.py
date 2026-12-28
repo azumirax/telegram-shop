@@ -118,6 +118,12 @@ async def exercise(shop: Shop) -> None:
     items = [Product("stars", "demo_self", 50)]
     items.extend(Product("premium", "demo_self", months) for months in (3, 6, 12))
     orders = start()
+    try:
+        await orders.saved_products()
+    except Unavailable as missing:
+        assert missing.reason == "changed"
+    else:
+        raise AssertionError
     assert await orders.lookup(items[0]) == "new"
     pair = await asyncio.gather(run(orders, items[0]), run(orders, items[0]))
     statuses = [result.status for result in pair]
@@ -136,6 +142,7 @@ async def exercise(shop: Shop) -> None:
         raise AssertionError
 
     restored = start()
+    assert await restored.saved_products() == tuple(items)
     for item in items:
         expected = "unidentified" if item == items[3] else "pending"
         assert (await run(restored, item)).status == expected
@@ -166,6 +173,17 @@ async def exercise(shop: Shop) -> None:
         return replace(start(identity), second_round=True)
 
     other_wallet = replace(ACCOUNT.payer, address="0:" + "bd" * 32)
+    for candidate in (
+        second(),
+        start(replace(ACCOUNT, telegram_id=OWNER)),
+        start(replace(ACCOUNT, payer=other_wallet)),
+    ):
+        try:
+            await candidate.saved_products()
+        except Unavailable as blocked:
+            assert blocked.reason == "changed"
+        else:
+            raise AssertionError
     for identity, product, reason in (
         (ACCOUNT, items[3], "unknown"),
         (ACCOUNT, replace(items[0], target="other_demo"), "changed"),
@@ -195,6 +213,11 @@ async def exercise(shop: Shop) -> None:
     else:
         raise AssertionError
     assert (await run(second(), items[3])).status == "reviewed"
+    assert (
+        await second().saved_products()
+        == await start().saved_products()
+        == tuple(items)
+    )
     for index, item in enumerate(items):
         expected = "unidentified" if index == 2 else "pending"
         assert await second().lookup(item) == expected

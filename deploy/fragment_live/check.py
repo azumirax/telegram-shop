@@ -513,6 +513,76 @@ class LiveTests(unittest.IsolatedAsyncioTestCase):
             console.send.assert_awaited_once_with("busy", "failed")
         instance.reviews.assert_not_awaited()
 
+    @patch.dict("os.environ", REVIEW_TARGET_SOURCE="history", REVIEW_FEE_LIMIT_TON="")
+    async def test_saved_target_never_asks_or_estimates(self) -> None:
+        from app.fragment_review import review_products
+        from deploy.fragment_live.runtime import Runtime
+
+        for second_round in (False, True):
+            for lookup in (False, True):
+                instance = Mock(spec=Runtime)
+                instance.monitor = Mock()
+                instance.intents = Mock()
+                instance.notices = Mock()
+                instance.notices.monitor.return_value = nullcontext()
+                console = AsyncMock()
+                products = review_products("demo_account")
+                with (
+                    patch("deploy.fragment_live.runtime.Service"),
+                    patch("deploy.fragment_live.runtime.ReviewOrders") as factory,
+                    patch("deploy.fragment_live.runtime.ToncenterEstimate") as fee,
+                ):
+                    orders = factory.return_value
+                    orders.saved_products = AsyncMock(return_value=products)
+                    orders.lookup = AsyncMock(
+                        side_effect=["pending", "unidentified", "new", "page_done"]
+                    )
+                    orders.review = AsyncMock()
+                    await Runtime.reviews(
+                        instance, console, lookup=lookup, second_round=second_round
+                    )
+                    self.assertIs(
+                        factory.call_args.kwargs["second_round"], second_round
+                    )
+                    orders.saved_products.assert_awaited_once_with()
+                    self.assertEqual(
+                        tuple(c.args[0] for c in orders.lookup.await_args_list),
+                        products,
+                    )
+                    console.ask.assert_not_awaited()
+                    orders.review.assert_not_awaited()
+                    instance.monitor.session.price.assert_not_called()
+                    fee.assert_not_called()
+                    visible = str(console.mock_calls)
+                    self.assertIn("Status only", visible)
+                    self.assertNotIn("demo_account", visible)
+                    self.assertNotIn("TON Center", visible)
+
+    async def test_saved_target_never_falls_back_to_prompt(self) -> None:
+        from deploy.fragment_live.runtime import Runtime
+
+        for source in ("history", "", "invalid"):
+            instance = Mock(spec=Runtime)
+            instance.monitor = Mock()
+            instance.intents = Mock()
+            console = AsyncMock()
+            with (
+                patch.dict("os.environ", REVIEW_TARGET_SOURCE=source),
+                patch("deploy.fragment_live.runtime.Service"),
+                patch("deploy.fragment_live.runtime.ReviewOrders") as factory,
+                self.assertRaises(Unavailable),
+            ):
+                orders = factory.return_value
+                orders.saved_products = AsyncMock(side_effect=Unavailable("changed"))
+                await Runtime.reviews(instance, console, lookup=False)
+            self.assertEqual(
+                instance.stage,
+                "review_history" if source == "history" else "review_config",
+            )
+            console.ask.assert_not_awaited()
+            orders.lookup.assert_not_called()
+            orders.review.assert_not_called()
+
     async def test_round_two_private_review_and_status(self) -> None:
         from deploy.fragment_live.runtime import Runtime
 

@@ -13,7 +13,7 @@ from sqlalchemy import text
 from app.access import _validate_user_id
 from app.fragment_connection_notice import ConnectionNotices
 from app.fragment_intents import Intents
-from app.fragment_review import ReviewOrders
+from app.fragment_review import ReviewOrders, review_products
 from app.fragment_source import Product
 from app.fragment_source.client import ReviewError, _principal
 from app.fragment_source.connection import Connection, Readiness, Unavailable
@@ -213,6 +213,12 @@ class Runtime:
             service, self.intents, session.identity, second_round=second_round
         )
         self.stage = "review_config"
+        source = os.environ.get("REVIEW_TARGET_SOURCE", "prompt")
+        if source not in ("prompt", "history"):
+            raise Unavailable("changed")
+        if source == "history":
+            # سابقه رضایت تازه برای ارسال اطلاعات به برآوردگر نیست.
+            lookup = True
         configured = "" if lookup else os.environ.get("REVIEW_FEE_LIMIT_TON", "")
         automatic = _principal(configured) if configured else None
         if second_round:
@@ -228,12 +234,13 @@ class Runtime:
                 f"Review limits in TON. Network fee up to {_ton(automatic)}. "
                 "Total up to the displayed price plus this fee limit."
             )
-        self.stage = "username"
-        username = await _target(console, lookup=lookup)
-        products = [
-            Product("stars", username, 50),
-            *(Product("premium", username, n) for n in (3, 6, 12)),
-        ]
+        if source == "history":
+            self.stage = "review_history"
+            products = await orders.saved_products()
+            await console.send("Saved account · Status only · No payment")
+        else:
+            self.stage = "username"
+            products = review_products(await _target(console, lookup=lookup))
         async with self.notices.monitor(session.connection):
             for product in products:
                 self.stage = f"{product.kind}_{product.amount}"

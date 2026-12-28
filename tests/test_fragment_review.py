@@ -24,7 +24,13 @@ from test_fragment_source import (
 )
 
 from app.fragment_policy import PURCHASE_WALLET, Version
-from app.fragment_review import ReviewOrders, ReviewResult, _payment, _preview
+from app.fragment_review import (
+    ReviewOrders,
+    ReviewResult,
+    _payment,
+    _preview,
+    review_products,
+)
 from app.fragment_sales import Offer
 from app.fragment_source import Product
 from app.fragment_source.connection import Unavailable
@@ -119,6 +125,59 @@ def test_second_round_never_replaces_missing_identity() -> None:
     db.execute.assert_awaited_once()
     service.intents.data.encrypt.assert_not_called()
     service.lookup.assert_not_awaited()
+
+
+@pytest.mark.parametrize("second", [False, True])
+def test_saved_products_are_bound_to_the_selected_round(second: bool) -> None:
+    first, service = _orders()
+    orders = replace(first, second_round=second)
+    products = review_products(STARS.target)
+    service.intents.requested = AsyncMock(return_value=products)
+    db = service.intents.engine.begin.return_value.__aenter__.return_value
+    with (
+        patch("app.fragment_review.current", return_value=Version()),
+        patch.object(ReviewOrders, "_bind") as bind,
+    ):
+        assert asyncio.run(orders.saved_products()) == products
+        bind.assert_awaited_once_with(db, first=False)
+    service.intents.requested.assert_awaited_once_with(
+        db, tuple(_payment(item, second_round=second) for item in products)
+    )
+    assert service.intents.prior.await_count == (4 if second else 0)
+    service.lookup.assert_not_awaited()
+    service.review_once.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "failure", ["missing", "order", "target", "ciphertext", "unidentified"]
+)
+def test_saved_target_mismatch_stops_before_provider(failure: str) -> None:
+    first, service = _orders()
+    orders = replace(first, second_round=True)
+    products = review_products(STARS.target)
+    read = AsyncMock(return_value=products)
+    service.intents.requested = read
+    if failure == "missing":
+        read.side_effect = ConflictError
+    elif failure == "order":
+        read.return_value = products[::-1]
+    elif failure == "target":
+        read.return_value = (*products[:-1], replace(products[-1], target="wrong_user"))
+    elif failure == "ciphertext":
+        read.side_effect = ValueError("private")
+    else:
+        service.intents.prior.side_effect = [REF, REF, REF, None]
+    with (
+        patch("app.fragment_review.current", return_value=Version()),
+        patch.object(ReviewOrders, "_bind"),
+        pytest.raises(
+            Unavailable, match="^unknown$" if failure == "unidentified" else "^changed$"
+        ),
+    ):
+        asyncio.run(orders.saved_products())
+    service.lookup.assert_not_awaited()
+    service.resolve_self.assert_not_awaited()
+    service.review_once.assert_not_awaited()
 
 
 def test_second_round_only_follows_its_own_intent() -> None:

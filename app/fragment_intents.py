@@ -6,7 +6,7 @@ from hashlib import sha256
 from uuid import UUID
 
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.fragment_source import Product, request_id
 from app.private_data import PrivateData
@@ -23,10 +23,13 @@ class Intents:
     data: PrivateData
     actor: int
 
-    @property
-    def engine(self) -> AsyncEngine:
+    def _authorize(self) -> None:
         if not self.actor or self.actor != self.shop.trial_owner_id:
             raise PermissionError
+
+    @property
+    def engine(self) -> AsyncEngine:
+        self._authorize()
         return self.shop.engine
 
     async def claim(self, payment: UUID, product: Product) -> bool:
@@ -73,6 +76,39 @@ class Intents:
             if not saved:
                 raise ConflictError
 
+    def _product(self, payment: UUID, data: bytes) -> Product:
+        raw = json.loads(
+            self.data.decrypt(
+                data, purpose=f"fragment-request:{payment}", user_id=self.actor
+            )
+        )
+        if not isinstance(raw, dict) or raw.keys() != {
+            "kind",
+            "target",
+            "amount",
+            "winners",
+        }:
+            raise ConflictError
+        return Product(**raw)
+
+    async def requested(
+        self, db: AsyncConnection, payments: tuple[UUID, ...]
+    ) -> tuple[Product, ...]:
+        """بازیابی فقط از قصدهای قبلی همین مالک، به ترتیب کلیدهای مورد انتظار."""
+        self._authorize()
+        rows = await db.execute(
+            text("""
+                SELECT payment_id,data FROM shop.fragment_intents
+                WHERE customer=:actor AND phase='requested'
+                  AND payment_id=ANY(CAST(:payments AS uuid[]))
+            """),
+            {"actor": self.actor, "payments": list(payments)},
+        )
+        saved = {row.payment_id: row.data for row in rows}
+        if saved.keys() != set(payments):
+            raise ConflictError
+        return tuple(self._product(key, saved[key]) for key in payments)
+
     async def prior(self, payment: UUID, product: Product) -> str | None:
         """نبود شناسه بعد از درخواست اجازه ساخت دوباره فاکتور نمی‌دهد."""
         async with self.engine.connect() as db:
@@ -87,13 +123,7 @@ class Intents:
                     {"p": payment, "actor": self.actor},
                 )
             ).one_or_none()
-            if not row or json.loads(
-                self.data.decrypt(
-                    row.product,
-                    purpose=f"fragment-request:{payment}",
-                    user_id=self.actor,
-                )
-            ) != asdict(product):
+            if not row or self._product(payment, row.product) != product:
                 raise ConflictError
             if row.request_id is None:
                 return None

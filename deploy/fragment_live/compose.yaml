@@ -58,6 +58,7 @@ services:
       FEE_TTL: "30"
       REVIEW_FEE_LIMIT_TON: "${REVIEW_FEE_LIMIT_TON-0.1}"
       REVIEW_SECOND_ROUND: "${REVIEW_SECOND_ROUND-off}"
+      REVIEW_TARGET_SOURCE: "${REVIEW_TARGET_SOURCE-prompt}"
     volumes:
       - /run/starino-fragment/monitor:/run/secrets:ro
       - /var/lib/starino-fragment/session:/state
