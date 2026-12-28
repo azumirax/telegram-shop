@@ -1,6 +1,6 @@
 # اتصال خصوصی فرگمنت در محیط آزمایشی
 
-مرجع تصمیم [برنامه مالک](../../docs/FRAGMENT_LIVE_CONNECTION.md) و مرجع نتیجه [آزمون‌ها](../../TESTING.md#review-history) است. کد این بسته در تصویر ربات نیست. سرویس نه درگاه عمومی دارد و نه فرمان ارسال پول.
+مرجع تصمیم [برنامه مالک](../../docs/FRAGMENT_LIVE_CONNECTION.md) و مرجع نتیجه [آزمون‌ها](../../TESTING.md#staging-resources) است. کد این بسته در تصویر ربات نیست. سرویس نه درگاه عمومی دارد و نه فرمان ارسال پول.
 
 ## اقدام مالک
 
@@ -32,7 +32,7 @@ sudo docker exec -it starino-fragment-monitor-1 python -E -s -B -m deploy.fragme
 
 **وضعیت فعلی آزمایش** — هر دو دور برای هر چهار گزینه مرجع دارند. در دور دوم برای ۵۰ استارز و پرمیوم ۶ و ۱۲ ماهه `reviewed` گزارش شد. برآورد سه‌ماهه تایید نشد. ایجاد تازه یا تلاش دوباره لازم نیست. نتیجه جدید پیگیری ممکن است `pending` باشد. این نتیجه جای گزارش قبلی را نمی‌گیرد.
 
-**پیگیری بدون پرسش** — فقط پس از تایید استقرار `ac32c85` یا نسخه سازگار طبق [وضعیت تحویل](../../HANDOFF.md#phase5) از این روش استفاده کنید. در محیط خصوصی پایش آزمایشی با تنظیم `REVIEW_TARGET_SOURCE=history`، فرمان‌های `lookup` و `review` فقط سوابق دور اول و `lookup2` و `review2` فقط سوابق دور دوم را پیگیری می‌کنند. در صورت نیاز به پیگیری دور دوم، در ترمینال خصوصی همان سرور با وضعیت `ready` و `payments=off` از فرمان زیر استفاده کنید.
+**پیگیری بدون پرسش** — وضعیت استقرار را در [تحویل](../../HANDOFF.md#phase5) ببینید. در محیط خصوصی پایش آزمایشی با تنظیم `REVIEW_TARGET_SOURCE=history`، فرمان‌های `lookup` و `review` فقط سوابق دور اول و `lookup2` و `review2` فقط سوابق دور دوم را پیگیری می‌کنند. در صورت نیاز به پیگیری دور دوم، در ترمینال خصوصی همان سرور با وضعیت `ready` و `payments=off` از فرمان زیر استفاده کنید.
 
 ```sh
 sudo docker exec -it starino-fragment-monitor-1 python -E -s -B -m deploy.fragment_live lookup2
@@ -118,10 +118,41 @@ sudo docker exec -it starino-fragment-monitor-1 python -E -s -B -m deploy.fragme
 
 ## استقرار و برگشت
 
-از خروجی پاک `git archive` نسخه تاییدشده در پوشه جدید استفاده کنید. برای Docker قدیمی یک کپی از `deploy/fragment_live/Dockerfile.dockerignore` را فقط در ریشه خروجی موقت ساخت به نام `.dockerignore` قرار دهید. تصویر اجرا با `docker build -f deploy/fragment_live/Dockerfile -t starino-fragment:REVISION .` ساخته می‌شود. برای آزمون آفلاین خزانه هدف `--target verify` را در تصویر جدا بگیرید. کد امضاکننده به لایه نهایی سرویس کپی نمی‌شود. بسته QR محلی [qrcode 8.2](https://pypi.org/project/qrcode/8.2/) با مجوز BSD فقط برای ترمینال همین تصویر قفل شده است.
+از خروجی پاک `git archive` نسخه تاییدشده در پوشه جدید استفاده کنید. در میزبان کوچک فعلی، از ریشه همان خروجی و با همان کاربر استقرار، `REVISION` را برابر شناسه هگزادسیمال کامیت تاییدشده بگذارید و [سازنده محدود](staging-build.sh) را به کار ببرید.
+
+```sh
+cp deploy/fragment_live/Dockerfile.dockerignore .dockerignore
+sh deploy/fragment_live/staging-build.sh "$REVISION"
+```
+
+این فرمان برای سازنده کلاسیک موجود است. برای هر مرحله [RUN در ساخت Docker](https://docs.docker.com/reference/cli/docker/image/build/) سقف ۳۲۰ MiB حافظه، ۴۴۸ MiB مجموع حافظه و Swap و ۶۵ درصد از یک هسته در نظر گرفته شده است. خود سرویس Docker و کپی فایل‌ها مشمول این سقف مرحله نیستند. [هم‌روندی uv](https://docs.astral.sh/uv/reference/environment/) فقط در لایه نصب به یک ساخت، یک نصب و دو بارگیری محدود است. در صورت وجود buildx، اسکریپت متوقف می‌شود تا اعمال واقعی محدودیت‌های سازنده جدید بررسی شود.
+
+ساخت یا آزمون سنگین دیگر را هم‌زمان اجرا نکنید. هر کار موقت از همان قفل `$HOME/.starino-fragment-work.lock` با `flock -n` در حساب استقرار استفاده کند. پیش از ساخت دست‌کم ۳۸۴ MiB حافظه در دسترس، ۱۴۵۰ MiB فضای آزاد Swap و میانگین ده‌ثانیه‌ای فشار کامل حافظه کمتر از ۱٪ نیاز است. این آستانه‌های احتیاطی مختص همین میزبان هستند. در حالت فشار ابتدا پایان کار قبلی و وضعیت حافظه بررسی شود.
+
+[Compose](compose.yaml) سقف حافظه و مجموع آن با Swap را به ترتیب برای پایش ۳۸۴ و ۵۱۲، فرستنده ۳۲۰ و ۴۱۶، PostgreSQL اختصاصی ۲۵۶ و ۳۲۰ و مهاجرت ۳۲۰ و ۳۸۴ MiB تنظیم می‌کند. `shared_buffers` پایگاه اختصاصی ۳۲ MiB است. این سقف‌ها رزرو دائمی نیستند. [تعریف Docker برای Swap](https://docs.docker.com/engine/containers/resource_constraints/#--memory-swap-details) ملاک است.
+
+برای آزمون آفلاین خزانه هدف `--target verify` را در تصویر جدا بگیرید. کد امضاکننده به لایه نهایی سرویس کپی نمی‌شود. بسته QR محلی [qrcode 8.2](https://pypi.org/project/qrcode/8.2/) با مجوز BSD فقط برای ترمینال همین تصویر قفل شده است.
 
 نصب نخست فقط روی سرور احرازشده انجام می‌شود. دو کاربر سیستمی بدون ورود `starino-fragment` و `starino-fragment-notify` با گروه هم‌نام و شناسه گروه برابر شناسه کاربر، پوشه ۰۷۰۰ ریشه در `/opt/starino-fragment` و فایل‌های `manage.py`، `compose.yaml` و `.env` با مجوز ۰۶۰۰ لازم‌اند. در فایل محیط `CONNECT_UID`، `NOTICE_UID` و `REVISION` برای تصویر ثبت می‌شوند. سقف اختیاری بازبینی در بالا توضیح داده شد. واحد هم‌نام از همین پوشه مخزن در مسیر واحدهای systemd نصب می‌شود. فقط بار اول، فرمان `python3 -I -B manage.py provision` در پوشه نصب با دسترسی ریشه، هماهنگی مالک و حالت آزمایش bot و API تاییدشده را کنترل و اعتبارنامه رمزگذاری‌شده مختص میزبان می‌سازد. این فرمان را تکرار نکنید. بعد از `systemctl daemon-reload` و `systemctl enable --now starino-fragment` سلامت سه کانتینر و وضعیت داخلی را بررسی کنید.
 
 برای ارتقا، تصویر را با شناسه تازه بسازید، نسخه قبلی تنظیمات غیرمحرمانه را نگه دارید و فایل‌های نصب را تطبیق دهید. پیش از جایگزینی، عملیات تعاملی را در سرور با `sudo docker top starino-fragment-monitor-1 -eo pid,args` بررسی کنید. ستون PID برای Docker لازم است. در خطای بررسی یا هنگام ورود، تمدید، کنترل هویت، ابطال یا بررسی فاکتور ارتقا ندهید.
 
 برای اصلاح محدود به پایش، در پوشه نصب با دسترسی ریشه `REVISION` را به‌روز کنید و `docker compose up --no-deps -d --wait --wait-timeout 135 monitor` را اجرا کنید. سلامت کانتینر و وضعیت داخلی را بررسی کنید. برای برگشت، شناسه قبلی و تنظیمات همان نسخه را برگردانید و همان فرمان را اجرا کنید. برای تغییر کل پشته، واحد را دوباره راه بیندازید. برای خارج کردن از مدار از `sudo systemctl disable --now starino-fragment` استفاده کنید. پایگاه، اعتبارنامه، پوشه خصوصی و توقف‌های پایدار را نگه دارید. نشستی از پشتیبان قدیمی جایگزین نشود. کنترل وضعیت این سرویس در کنسول است و پنل فعال شبیه‌ساز منبع وضعیت زنده نیست.
+
+<a id="boot-memory"></a>
+### راه‌اندازی پس از بوت و حافظه میزبان کوچک
+
+در نسخه `0a682c9` ساخت خودکار پوشه‌های اتصال میزبان به دست Compose غیرفعال است. اگر زیرپوشه موقت اعتبارنامه از قبل وجود داشته باشد، فقط پوشه واقعی خالی با مالک و گروه فرایند ریشه و مجوز `0700`، `0750` یا `0755` پذیرفته می‌شود. پیش از نوشتن انحصاری فایل‌ها مجوز به `0700` تغییر می‌کند. در خطای مربوط به فایل، پیوند، مالک یا مجوز، محتوا را حذف یا چاپ نکنید. علت را در همان میزبان بررسی کنید. برای بازگشت این استقرار، پس از کنترل بیکار بودن پایش، فقط واحد `starino-fragment` را متوقف کنید. سه فایل `manage.py`، `compose.yaml` و `.env` را با حفظ مجوز از نسخه خصوصی `rollback-efa6f1a` در پوشه نصب برگردانید و فقط همان واحد را روشن کنید. حالت پیگیری خودکار سابقه در نسخه قبلی وجود ندارد. فرمان بازبینی را در آن نسخه تکرار نکنید.
+
+Swap این سرور روی فایل اختصاصی ۲ GiB با مجوز `0600` در پوشه خصوصی قرار دارد. [crypttab](https://man7.org/linux/man-pages/man5/crypttab.5.html) نگاشت `starinoswap` را با کلید تصادفی تازه از `/dev/urandom` و گزینه‌های `plain,swap,cipher=aes-xts-plain64,size=512,nofail` می‌سازد. در `fstab` فقط نگاشت `/dev/mapper/starinoswap` برای Swap به کار می‌رود. فایل خام را فعال نکنید. پس از بوت بعدی وضعیت هر دو واحد، حافظه، سه کانتینر، وضعیت نشست و تعداد مراجع را دوباره کنترل کنید.
+
+```sh
+sudo systemctl is-active systemd-cryptsetup@starinoswap.service dev-mapper-starinoswap.swap starino-fragment
+sudo swapon --show=NAME,SIZE,USED
+free -m
+cat /proc/pressure/memory
+sudo docker exec starino-fragment-monitor-1 python -E -s -B -m deploy.fragment_live status
+sudo docker exec -u postgres starino-fragment-postgres-1 psql -XqAt -d shop -c 'SELECT count(*), count(DISTINCT payment_id), count(DISTINCT reference) FROM shop.fragment_intents'
+```
+
+برای بازگشت تنظیم Swap فقط در پنجره نگهداری با حافظه آزاد کافی و بدون کار سنگین، ابتدا `dev-mapper-starinoswap.swap` را با `systemctl stop` متوقف کنید. تا زمانی که خروج آن از فهرست Swap فعال تایید نشده، نگاشت را نبندید. سپس `systemd-cryptsetup@starinoswap.service` را متوقف کنید. با مقایسه نسخه‌های خصوصی پیش از تغییر، فقط دو مدخل بالا را بردارید، `systemctl daemon-reload` و `findmnt --verify --tab-file /etc/fstab` را اجرا و وضعیت را دوباره بررسی کنید. فایل‌های پیکربندی دیگر را جایگزین نکنید.
