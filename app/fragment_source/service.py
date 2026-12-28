@@ -71,7 +71,11 @@ class Service:
         ):
             raise Unavailable("changed")
         invoice = await self._client.prepare_once(
-            item.payment, item.product, recipient=item.recipient
+            item.payment,
+            item.product,
+            recipient=item.recipient,
+            telegram_id=item.telegram_id,
+            expected_price=item.price,
         )
         saved = await self._intents.prior(item.payment, item.product)
         if not saved:

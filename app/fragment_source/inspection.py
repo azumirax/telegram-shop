@@ -7,7 +7,7 @@ from hashlib import sha256
 from uuid import UUID
 
 from app.fragment_source import Invoice, Product, account_id
-from app.fragment_source.client import _check_echo
+from app.fragment_source.client import _check_echo, _check_recipient
 from app.fragment_source.connection import Unavailable
 
 
@@ -125,11 +125,7 @@ def _validate(invoice: Invoice, expected: InvoiceExpectation) -> None:
         raise Unavailable("changed")
     for obj in (raw, confirmation):
         _check_echo(obj, product, expected.recipient)
-        for field in ("telegram_id", "recipient_id"):
-            if field in obj and (
-                type(obj[field]) is not int or obj[field] != expected.telegram_id
-            ):
-                raise Unavailable("changed")
+        _check_recipient(obj, expected.telegram_id)
 
 
 def invoice_digest(invoice: Invoice, expected: InvoiceExpectation) -> bytes:

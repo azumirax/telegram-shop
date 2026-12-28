@@ -182,6 +182,10 @@ class Provider:
         if self.error == "expired":
             return httpx.Response(200, json={"need_ton": True})
         if method.startswith("search"):
+            if self.error == "wrong-recipient":
+                return httpx.Response(
+                    200, json={"found": {"recipient": TOKEN, "telegram_id": 999}}
+                )
             return httpx.Response(200, json={"found": {"recipient": TOKEN}})
         if method.startswith("init"):
             if self.error == "lost":

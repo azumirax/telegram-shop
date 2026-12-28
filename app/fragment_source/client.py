@@ -140,6 +140,15 @@ def _terms(product: Product) -> dict[str, int]:
     }
 
 
+def _check_recipient(response: dict[str, object], telegram_id: int | None) -> None:
+    if telegram_id is not None:
+        for field in ("telegram_id", "recipient_id"):
+            if field in response and (
+                type(response[field]) is not int or response[field] != telegram_id
+            ):
+                raise Unavailable("changed")
+
+
 def _check_echo(response: dict[str, object], product: Product, recipient: str) -> None:
     fields: dict[str, str | int] = {
         "recipient": recipient,
@@ -209,7 +218,7 @@ class UnsignedClient:
             raise Unavailable("response")
         return data
 
-    async def _resolve(self, product: Product) -> str:
+    async def _resolve(self, product: Product, telegram_id: int | None = None) -> str:
         page, search, state, _, _ = _FLOWS[product.kind]
         status = await self._call(
             page, state, mode="new", lv="false", dh=str(time.time_ns())
@@ -229,6 +238,7 @@ class UnsignedClient:
             raise Unavailable("recipient")
         if not isinstance(found, dict):
             raise Unavailable("response")
+        _check_recipient(found, telegram_id)
         if found.get("username", product.target) != product.target:
             raise Unavailable("changed")
         token = found.get("recipient")
@@ -246,6 +256,8 @@ class UnsignedClient:
         product: Product,
         *,
         recipient: str,
+        telegram_id: int | None = None,
+        expected_price: int | None = None,
         available: Product | None = None,
         channel_admin: bool = False,
     ) -> Invoice:
@@ -256,7 +268,7 @@ class UnsignedClient:
         ):
             raise Unavailable("changed")
         async with self._connection.operation():
-            if await self._resolve(product) != recipient:
+            if await self._resolve(product, telegram_id) != recipient:
                 raise Unavailable("recipient")
             terms = _terms(product)
             if product.winners is not None:
@@ -285,7 +297,10 @@ class UnsignedClient:
                 raise Unavailable("response") from None
             await self._intents.remember(payment, req_id)
             _check_echo(initialized, product, recipient)
+            _check_recipient(initialized, telegram_id)
             principal = _principal(initialized.get("amount"))
+            if expected_price is not None and principal != expected_price:
+                raise Unavailable("changed")
             raw = await self._call(
                 page,
                 link,
