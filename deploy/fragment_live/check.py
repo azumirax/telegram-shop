@@ -24,6 +24,7 @@ from ton_core import PublicKey as TonKey
 
 from app.fragment_source.client import Payer
 from app.fragment_source.connection import Connection, Unavailable
+from app.fragment_source.oauth import OAuthError
 from app.fragment_source.ownership import WalletError, proof_digest
 from app.fragment_source.session import Challenge, Identity, _wallet_proof
 from app.fragment_source.transport import Wire
@@ -243,11 +244,17 @@ class LiveTests(unittest.IsolatedAsyncioTestCase):
         from deploy.fragment_live.runtime import Runtime
 
         instance = Mock(spec=Runtime)
-        instance.stage = "wallet_approval"
-        for error, code in [
-            (WalletError("account_network"), "account_network"),
-            (ValueError("sensitive-test-message"), "unavailable"),
+        for stage, error, code in [
+            ("wallet_approval", WalletError("account_network"), "account_network"),
+            ("telegram_approval", OAuthError("oauth_signature"), "oauth_signature"),
+            (
+                "fragment_login",
+                OAuthError("fragment_login_cookie"),
+                "fragment_login_cookie",
+            ),
+            ("telegram_approval", ValueError("sensitive-test-message"), "unavailable"),
         ]:
+            instance.stage = stage
             instance.execute = AsyncMock(side_effect=error)
             reader = AsyncMock()
             reader.readline.return_value = b"login\n"
@@ -256,7 +263,7 @@ class LiveTests(unittest.IsolatedAsyncioTestCase):
             writer.write.assert_called_once()
             self.assertEqual(
                 json.loads(writer.write.call_args.args[0]),
-                ["failed", f"stopped wallet_approval {code}"],
+                ["failed", f"stopped {stage} {code}"],
             )
 
 

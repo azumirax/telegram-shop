@@ -5,7 +5,7 @@ import re
 from hashlib import sha256
 
 from app.fragment_source import account_id, decode_response
-from app.fragment_source.connection import Unavailable
+from app.fragment_source.oauth import OAuthError
 from app.fragment_source.session import Identity
 from app.fragment_source.transport import Wire
 
@@ -57,10 +57,12 @@ class LiveIdentity:
             # در صفحه بدون شناسه، فقط همان توکن تاییدشده با حساب عددی قابل قبول است.
             if self.binding:
                 if current != self.binding:
-                    raise ValueError
+                    raise OAuthError("fragment_binding")
             elif not (ids or self.oauth_verified):
-                raise ValueError
+                raise OAuthError("fragment_binding")
             self.binding = current
             return self.identity.telegram_id, self.identity.payer.address
+        except OAuthError:
+            raise
         except (ValueError, KeyError, RecursionError, TypeError):
-            raise Unavailable("session") from None
+            raise OAuthError("fragment_identity") from None

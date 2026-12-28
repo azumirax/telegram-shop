@@ -12,6 +12,7 @@ from typing import Literal
 from app.fragment_source import Product, decode_response
 from app.fragment_source.client import _FLOWS, Payer
 from app.fragment_source.connection import Connection, Readiness, Unavailable
+from app.fragment_source.oauth import OAuthError
 from app.fragment_source.ownership import WalletError, proof_timestamp, verify_v2
 from app.fragment_source.prices import display_price
 from app.fragment_source.transport import ROOT, Storage, Wire, wallet_challenge
@@ -202,7 +203,14 @@ class ServerSession:
         body = await self._wire.request(
             ROOT, login=True, method=method, fields=fields, html=html
         )
-        data = _check_json(body)
+        try:
+            data = _check_json(body)
+        except Unavailable:
+            raise
+        except ValueError:
+            if method == "logIn":
+                raise OAuthError("fragment_login_format") from None
+            raise
         if (
             data.get("error")
             or data.get("pending")
@@ -216,7 +224,11 @@ class ServerSession:
                     if data.get("pending")
                     else "fragment_proof_rejected"
                 )
-            raise Unavailable("session")
+            raise OAuthError(
+                "fragment_login_pending"
+                if data.get("pending")
+                else "fragment_login_rejected"
+            )
 
     async def _wallet(self, approve: ProofApproval, *, refresh: bool = False) -> None:
         wire = self._wire
@@ -262,8 +274,17 @@ class ServerSession:
             if not isinstance(token, str) or not re.fullmatch(
                 r"[A-Za-z0-9_+/\-]{1,16384}={0,2}", token
             ):
-                raise Unavailable("session")
-            await self._login_post("logIn", html, auth=token)
+                raise OAuthError("fragment_login_format")
+            try:
+                await self._login_post("logIn", html, auth=token)
+            except OAuthError:
+                raise
+            except Unavailable as exc:
+                if exc.reason == "session":
+                    raise OAuthError("fragment_login_rejected") from None
+                raise
+            if not self._wire.cookies.get("stel_token"):
+                raise OAuthError("fragment_login_cookie")
 
     def _identity(self, html: bytes) -> None:
         expected = self._expected
@@ -275,7 +296,7 @@ class ServerSession:
             or type(subject[0]) is not int
             or subject != (expected.telegram_id, expected.payer.address)
         ):
-            raise Unavailable("session")
+            raise OAuthError("fragment_identity")
 
     async def connect(
         self,

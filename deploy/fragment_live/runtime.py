@@ -19,7 +19,7 @@ from app.fragment_source.client import _principal
 from app.fragment_source.connection import Connection, Readiness, Unavailable
 from app.fragment_source.live import LiveIdentity
 from app.fragment_source.monitor import Monitor
-from app.fragment_source.oauth import telegram
+from app.fragment_source.oauth import OAuthError, telegram
 from app.fragment_source.ownership import WalletError
 from app.fragment_source.service import Service
 from app.fragment_source.session import Answer, Challenge, Identity, ServerSession
@@ -131,7 +131,7 @@ class Runtime:
                 await session.connect("login", wallet=approve, telegram=oauth)
             if not device or not subject.binding:
                 await session.revoke()
-                raise Unavailable("session")
+                raise OAuthError("fragment_binding")
             profile.binding = subject.binding
             profile.device = dict(device)
             try:
@@ -243,7 +243,7 @@ class Runtime:
                 await self.execute(console, action)
         except Exception as exc:  # noqa: BLE001 - فقط مرحله و دلیل ثابت مجازند
             reason: str = exc.reason if isinstance(exc, Unavailable) else "unavailable"
-            if isinstance(exc, WalletError):
+            if isinstance(exc, (WalletError, OAuthError)):
                 reason = exc.code
             with suppress(ConnectionError):
                 await console.send(f"stopped {self.stage} {reason}", "failed")
