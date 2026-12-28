@@ -20,6 +20,7 @@ from ton_core import (
 )
 
 from app.fragment_source import Invoice, Product, prepare_transaction
+from app.fragment_source.client import ReviewError
 from app.fragment_source.connection import Unavailable
 from app.fragment_source.inspection import InvoiceExpectation, invoice_digest
 from app.fragment_source.service import Quote
@@ -232,6 +233,27 @@ class EstimateTest(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(Unavailable):
                 await estimate(invoice, self.digest(invoice))
             rpc.assert_awaited_once_with("getAddressInformation", self.address, 4)
+
+    async def test_estimate_diagnostics(self) -> None:
+        unsupported = self.invoice({**self.row, "payload": _encode(Cell.empty())})
+        item = self.invoice()
+        estimate = self.estimate()
+        cases: list[tuple[Invoice, list[object], str]] = [
+            (unsupported, [], "estimate_message"),
+            (item, [{}], "estimate_wallet"),
+            (item, [self.info, Unavailable("offline")], "estimate_rpc"),
+            (item, [self.info, {}], "estimate_fee"),
+        ]
+        for invoice, replies, code in cases:
+            with (
+                self.subTest(code=code),
+                patch("deploy.fragment_review._post", side_effect=replies) as rpc,
+                self.assertRaises(ReviewError) as error,
+            ):
+                await estimate(invoice, self.digest(invoice))
+            self.assertEqual(error.exception.code, code)
+            self.assertEqual(error.exception.reason, "unknown")
+            self.assertEqual(rpc.await_count, len(replies))
 
     async def test_http_contract(self) -> None:
         calls: list[httpx.Request] = []

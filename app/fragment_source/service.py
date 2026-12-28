@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from uuid import UUID
 
 from app.fragment_source import Invoice, Product
-from app.fragment_source.client import IntentStore, UnsignedClient
+from app.fragment_source.client import IntentStore, ReviewError, UnsignedClient
 from app.fragment_source.connection import Unavailable
 from app.fragment_source.inspection import (
     FeeEstimate,
@@ -113,6 +113,21 @@ class Service:
         try:
             async with asyncio.timeout(self._session.connection.timeout):
                 fees = await estimate(invoice, digest)
+        except TimeoutError:
+            raise ReviewError("estimate", "timeout", "unknown") from None
+        except ReviewError as exc:
+            if exc.reason == "unknown" and exc.code in {
+                "estimate_message",
+                "estimate_wallet",
+                "estimate_rpc",
+                "estimate_fee",
+            }:
+                raise
+            raise Unavailable("unknown") from None
+        except Unavailable as exc:
+            if exc.reason == "expired":
+                raise ReviewError("estimate", "clock", "unknown") from None
+            raise Unavailable("unknown") from None
         except Exception:  # noqa: BLE001 - هیچ داده خامی از شبیه‌ساز خارج نشود
             raise Unavailable("unknown") from None
         self._session.connection.check()

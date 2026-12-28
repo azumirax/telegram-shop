@@ -63,7 +63,15 @@ _FLOWS = {
 
 
 type ReviewStep = Literal[
-    "state", "search", "init", "link", "lookup", "prices", "intent"
+    "state",
+    "search",
+    "init",
+    "link",
+    "lookup",
+    "prices",
+    "intent",
+    "invoice",
+    "estimate",
 ]
 type ReviewIssue = Literal[
     "transport",
@@ -86,6 +94,24 @@ type ReviewIssue = Literal[
     "subscribed",
     "package",
     "limit",
+    "expectation",
+    "destination",
+    "sender",
+    "network",
+    "network_sender",
+    "fields",
+    "recipient",
+    "echo",
+    "integrity",
+    "digest",
+    "fee",
+    "total",
+    "previous",
+    "message",
+    "wallet",
+    "clock",
+    "timeout",
+    "rpc",
 ]
 
 
@@ -96,7 +122,7 @@ class ReviewError(Unavailable):
         self,
         step: ReviewStep,
         issue: ReviewIssue,
-        reason: Literal["response", "recipient", "changed"] = "response",
+        reason: Literal["response", "recipient", "changed", "unknown"] = "response",
     ) -> None:
         super().__init__(reason)
         self.code = f"{step}_{issue}"
@@ -220,7 +246,12 @@ def _terms(product: Product) -> dict[str, int]:
     }
 
 
-def _check_recipient(response: dict[str, object], telegram_id: int | None) -> None:
+def _check_recipient(
+    response: dict[str, object],
+    telegram_id: int | None,
+    *,
+    step: ReviewStep = "invoice",
+) -> None:
     if telegram_id is None:
         return
     for field in ("telegram_id", "recipient_id"):
@@ -229,12 +260,18 @@ def _check_recipient(response: dict[str, object], telegram_id: int | None) -> No
         try:
             received = telegram_user_id(response[field])
         except ValueError:
-            raise Unavailable("changed") from None
+            raise ReviewError(step, "recipient", "changed") from None
         if type(telegram_id) is not int or received != telegram_id:
-            raise Unavailable("changed")
+            raise ReviewError(step, "recipient", "changed")
 
 
-def _check_echo(response: dict[str, object], product: Product, recipient: str) -> None:
+def _check_echo(
+    response: dict[str, object],
+    product: Product,
+    recipient: str,
+    *,
+    step: ReviewStep = "invoice",
+) -> None:
     fields: dict[str, str | int] = {
         "recipient": recipient,
         "username": product.target,
@@ -247,7 +284,7 @@ def _check_echo(response: dict[str, object], product: Product, recipient: str) -
         if key in response and (
             type(response[key]) is not type(trusted) or response[key] != trusted
         ):
-            raise Unavailable("changed")
+            raise ReviewError(step, "echo", "changed")
 
 
 class UnsignedClient:
@@ -328,7 +365,7 @@ class UnsignedClient:
             raise ReviewError("search", "missing", "recipient")
         if not isinstance(found, dict):
             raise ReviewError("search", "found")
-        _check_recipient(found, telegram_id)
+        _check_recipient(found, telegram_id, step="search")
         if myself and found.get("myself") is not True:
             raise ReviewError("search", "self", "recipient")
         if found.get("username", product.target) != product.target:
@@ -383,7 +420,7 @@ class UnsignedClient:
                     )
                 if price.get("ok") is not True:
                     raise Unavailable("response")
-                _check_echo(price, product, recipient)
+                _check_echo(price, product, recipient, step="prices")
             self._connection.check()
             if not isinstance(payment, UUID) or not payment.int:
                 raise Unavailable("claimed")
@@ -413,8 +450,8 @@ class UnsignedClient:
                 raise
             except Exception:  # noqa: BLE001 - در نتیجه نامعلوم ایجاد تکرار نشود
                 raise ReviewError("intent", "remember") from None
-            _check_echo(initialized, product, recipient)
-            _check_recipient(initialized, telegram_id)
+            _check_echo(initialized, product, recipient, step="init")
+            _check_recipient(initialized, telegram_id, step="init")
             try:
                 principal = _principal(initialized.get("amount"))
             except Unavailable:
@@ -429,7 +466,7 @@ class UnsignedClient:
                 id=req_id,
                 show_sender=1,
             )
-            _check_echo(raw, product, recipient)
+            _check_echo(raw, product, recipient, step="link")
             try:
                 return prepare_transaction(
                     raw,

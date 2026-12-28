@@ -26,7 +26,7 @@ from ton_core import (
 )
 
 from app.fragment_source import Invoice, account_id, decode_response
-from app.fragment_source.client import Payer, check_http_status
+from app.fragment_source.client import Payer, ReviewError, check_http_status
 from app.fragment_source.connection import Unavailable
 from app.fragment_source.inspection import (
     FeeEstimate,
@@ -300,14 +300,20 @@ class ToncenterEstimate:
         )
         if type(digest) is not bytes or digest != invoice_digest(invoice, expected):
             raise Unavailable("changed")
-        message = _message(invoice)
+        try:
+            message = _message(invoice)
+        except Unavailable:
+            raise ReviewError("estimate", "message", "unknown") from None
         checked = int(time.time())
         if checked >= invoice.valid_until:
             raise Unavailable("expired")
-        info = await _post("getAddressInformation", payer.address, self.timeout)
-        wallet = _wallet(payer.address, info)
+        try:
+            info = await _post("getAddressInformation", payer.address, self.timeout)
+            wallet = _wallet(payer.address, info)
+        except Unavailable:
+            raise ReviewError("estimate", "wallet", "unknown") from None
         if wallet.payer != payer:
-            raise Unavailable("changed")
+            raise ReviewError("estimate", "wallet", "unknown")
         end = min(invoice.valid_until, wallet.synced + self.ttl, checked + self.ttl)
         if wallet.synced > time.time() or time.time() + self.interval >= end:
             raise Unavailable("expired")
@@ -315,7 +321,14 @@ class ToncenterEstimate:
         if not checked <= time.time() < end:
             raise Unavailable("expired")
         body = _unsigned(message, wallet.seqno, invoice.valid_until)
-        result = await _post("estimateFee", payer.address, self.timeout, body)
+        try:
+            result = await _post("estimateFee", payer.address, self.timeout, body)
+        except Unavailable:
+            raise ReviewError("estimate", "rpc", "unknown") from None
         if not checked <= time.time() < end:
             raise Unavailable("expired")
-        return FeeEstimate(digest, _fee(result), checked, end)
+        try:
+            fee = _fee(result)
+        except Unavailable:
+            raise ReviewError("estimate", "fee", "unknown") from None
+        return FeeEstimate(digest, fee, checked, end)

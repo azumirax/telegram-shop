@@ -7,7 +7,7 @@ from hashlib import sha256
 from uuid import UUID
 
 from app.fragment_source import Invoice, Product, account_id
-from app.fragment_source.client import _check_echo, _check_recipient
+from app.fragment_source.client import ReviewError, _check_echo, _check_recipient
 from app.fragment_source.connection import Unavailable
 
 
@@ -94,35 +94,49 @@ def _validate(invoice: Invoice, expected: InvoiceExpectation) -> None:
         or not isinstance(expected.allowed_destinations, tuple)
         or not expected.allowed_destinations
     ):
-        raise Unavailable("changed")
+        raise ReviewError("invoice", "expectation", "changed")
     try:
         # تطبیق فیلدهای مشتق شده با منبع اصلی پیش از استفاده در گزارش.
         if invoice != replace(invoice):
             raise ValueError
+    except ValueError:
+        raise ReviewError("invoice", "integrity", "changed") from None
+    try:
         sender = account_id(expected.sender_address)
+        if account_id(invoice.sender_address) != sender:
+            raise ValueError
+    except ValueError:
+        raise ReviewError("invoice", "sender", "changed") from None
+    try:
         allowed = {account_id(a) for a in expected.allowed_destinations}
-        if account_id(invoice.sender_address) != sender or any(
+        if any(
             account_id(m.address) not in allowed or account_id(m.address) == sender
             for m in invoice.messages
         ):
             raise ValueError
     except ValueError:
-        raise Unavailable("changed") from None
+        raise ReviewError("invoice", "destination", "changed") from None
     raw = invoice.raw
     transaction = raw["transaction"]
-    if (
-        not isinstance(transaction, dict)
-        or transaction.keys()
-        - {"from", "network", "messages", "validUntil", "valid_until"}
-        or transaction.get("network") != "-239"
-        or "from" not in transaction
-    ):
-        raise Unavailable("changed")
+    if not isinstance(transaction, dict) or transaction.keys() - {
+        "from",
+        "network",
+        "messages",
+        "validUntil",
+        "valid_until",
+    }:
+        raise ReviewError("invoice", "fields", "changed")
+    if transaction.get("network") != "-239":
+        if "from" not in transaction:
+            raise ReviewError("invoice", "network_sender", "changed")
+        raise ReviewError("invoice", "network", "changed")
+    if "from" not in transaction:
+        raise ReviewError("invoice", "sender", "changed")
     confirmation = raw.get("confirm_params", {})
     if not isinstance(confirmation, dict) or not (
         (raw.keys() | confirmation.keys()) & {"id", "req_id"}
     ):
-        raise Unavailable("changed")
+        raise ReviewError("invoice", "reference", "changed")
     for obj in (raw, confirmation):
         _check_echo(obj, product, expected.recipient)
         _check_recipient(obj, expected.telegram_id)
@@ -155,10 +169,12 @@ def inspect_invoice(
         not isinstance(estimate, FeeEstimate)
         or type(estimate.digest) is not bytes
         or estimate.digest != digest
-        or not _positive(estimate.fee_nanoton)
-        or estimate.fee_nanoton > expected.fee_limit_nanoton
     ):
-        raise Unavailable("changed")
+        raise ReviewError("estimate", "digest", "changed")
+    if not _positive(estimate.fee_nanoton):
+        raise ReviewError("estimate", "fee", "changed")
+    if estimate.fee_nanoton > expected.fee_limit_nanoton:
+        raise ReviewError("estimate", "limit", "changed")
     if (
         not all(_positive(n) for n in (estimate.checked_at, now, estimate.valid_until))
         or not estimate.checked_at
@@ -171,7 +187,7 @@ def inspect_invoice(
     # ذخیره و اصل در جمع دوباره وارد نمی‌شوند. سقف کارمزد شامل کل ذخیره است.
     maximum = amounts + expected.fee_limit_nanoton
     if maximum > expected.total_limit_nanoton:
-        raise Unavailable("changed")
+        raise ReviewError("invoice", "total", "changed")
     result = InvoiceReview(
         payment=expected.payment,
         product=expected.product,
@@ -197,5 +213,5 @@ def inspect_invoice(
         digest=digest,
     )
     if previous is not None and previous != result:
-        raise Unavailable("changed")
+        raise ReviewError("invoice", "previous", "changed")
     return result

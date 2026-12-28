@@ -106,6 +106,34 @@ def test_wrong_user_with_same_token_stops_before_initialization() -> None:
     asyncio.run(run())
 
 
+@pytest.mark.parametrize(
+    ("exception", "code"),
+    [
+        (TimeoutError("private"), "estimate_timeout"),
+        (Unavailable("expired"), "estimate_clock"),
+        (ReviewError("estimate", "rpc", "unknown"), "estimate_rpc"),
+        (ReviewError("init", "reference"), None),
+        (ValueError("private"), None),
+    ],
+)
+def test_estimate_exposes_only_fixed_failure_codes(
+    exception: Exception, code: str | None
+) -> None:
+    async def run() -> None:
+        p = Provider()
+        await p.login()
+        service = Service(p.session, p.records, clock=lambda: NOW)
+        item = quote(STARS)
+        with pytest.raises(Unavailable) as error:
+            await service.review_once(item, AsyncMock(side_effect=exception))
+        assert str(error.value) == "unknown"
+        assert getattr(error.value, "code", None) == code
+        assert await p.records.prior(item.payment, STARS) == REF
+        assert p.posts.count("initBuyStarsRequest") == 1
+
+    asyncio.run(run())
+
+
 def test_estimator_unavailable_or_invoice_changed() -> None:
     async def run() -> None:
         p = Provider()

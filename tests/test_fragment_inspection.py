@@ -19,6 +19,7 @@ from test_fragment_source import (
 )
 
 from app.fragment_source import Invoice, Product
+from app.fragment_source.client import ReviewError
 from app.fragment_source.connection import Unavailable
 from app.fragment_source.inspection import (
     FeeEstimate,
@@ -140,6 +141,58 @@ def test_mismatched_or_incomplete_evidence_is_rejected() -> None:
             del tx[key]
         with pytest.raises(Unavailable, match="changed"):
             invoice_digest(one(raw), EXPECTED)
+
+
+@pytest.mark.parametrize(
+    ("issue", "code"),
+    [
+        ("network", "invoice_network"),
+        ("from", "invoice_sender"),
+        ("both", "invoice_network_sender"),
+        ("extra", "invoice_fields"),
+        ("destination", "invoice_destination"),
+        ("reference", "invoice_reference"),
+        ("recipient", "invoice_recipient"),
+        ("echo", "invoice_echo"),
+    ],
+)
+def test_invoice_diagnostic_keeps_evidence_checks(issue: str, code: str) -> None:
+    raw = fixture()
+    tx = raw["transaction"]
+    assert isinstance(tx, dict)
+    expected = EXPECTED
+    if issue in ("network", "both"):
+        del tx["network"]
+    if issue in ("from", "both"):
+        del tx["from"]
+    if issue == "extra":
+        tx["unexpected"] = "private"
+    if issue == "destination":
+        expected = replace(expected, allowed_destinations=(DEST,))
+    if issue == "reference":
+        raw["confirm_params"] = {}
+    if issue == "recipient":
+        raw["recipient_id"] = 102
+    if issue == "echo":
+        raw["username"] = "private"
+    with pytest.raises(ReviewError) as error:
+        invoice_digest(one(raw), expected)
+    assert error.value.code == code and str(error.value) == "changed"
+
+
+def test_fee_diagnostics_reject_changes() -> None:
+    invoice = one(fixture())
+    fee = estimate(invoice)
+    small = replace(EXPECTED, total_limit_nanoton=TOTAL + 49)
+    for report, expectation, code in [
+        (replace(fee, digest=bytes(32)), EXPECTED, "estimate_digest"),
+        (replace(fee, fee_nanoton=0), EXPECTED, "estimate_fee"),
+        (replace(fee, fee_nanoton=51), EXPECTED, "estimate_limit"),
+        (estimate(invoice, small), small, "invoice_total"),
+    ]:
+        with pytest.raises(ReviewError) as error:
+            inspect_invoice(invoice, expectation, report, now=NOW)
+        assert error.value.code == code and error.value.reason == "changed"
 
 
 def test_changes_cancel_prior_review_even_after_new_estimate() -> None:
