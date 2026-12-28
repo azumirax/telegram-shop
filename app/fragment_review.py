@@ -1,0 +1,209 @@
+"""چهار پیش‌فاکتور غیرمالی برای خود حساب متصل، روی پایگاه جدا با طرح ۰۰۱۸."""
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from uuid import UUID, uuid5
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncConnection
+
+from app.access import _validate_user_id
+from app.fragment_intents import Intents
+from app.fragment_policy import PURCHASE_WALLET, current
+from app.fragment_sales import Offer, _risk
+from app.fragment_source import Product, account_id
+from app.fragment_source.connection import Unavailable
+from app.fragment_source.inspection import InvoiceReview
+from app.fragment_source.service import Estimate, Quote, Service
+from app.fragment_source.session import Identity
+from app.shop import ConflictError
+from app.ton_sales import inventory
+from app.wallet import _now
+
+
+def _payment(product: Product) -> UUID:
+    if (product.kind, product.amount) not in {
+        ("stars", 50),
+        ("premium", 3),
+        ("premium", 6),
+        ("premium", 12),
+    }:
+        raise Unavailable("changed")
+    # در این دور فقط یک قصد برای هر محصول مجاز است. تغییر نام، حساب یا
+    # قیمت نباید به‌صورت ضمنی شناسه تازه و امکان ایجاد دوباره بدهد.
+    return uuid5(PURCHASE_WALLET, f"review:v1:{product.kind}:{product.amount}")
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class ReviewResult:
+    product: Product
+    status: str
+    review: InvoiceReview | None = None
+    trial_toman: int | None = None
+
+    def summary(self) -> dict[str, object]:
+        """خروجی کنسول بدون نشانی، هویت، مرجع، داده پیام یا اثرهای خصوصی."""
+        result: dict[str, object] = {
+            "kind": self.product.kind,
+            "amount": self.product.amount,
+            "status": self.status,
+        }
+        if item := self.review:
+            result.update(
+                payment_nanoton=item.payment_nanoton,
+                message_amounts_nanoton=[m.amount_nanoton for m in item.messages],
+                messages_nanoton=item.messages_nanoton,
+                network_fee_nanoton=item.fee_nanoton,
+                fee_limit_nanoton=item.fee_limit_nanoton,
+                estimated_total_nanoton=item.estimated_total_nanoton,
+                maximum_total_nanoton=item.maximum_total_nanoton,
+                invoice_expires=item.invoice_expires,
+                review_expires=item.review_expires,
+                trial_toman=self.trial_toman,
+            )
+        return result
+
+
+async def _preview(intents: Intents, review: InvoiceReview) -> int | None:
+    """محاسبه خواندنی روی کل پیام‌ها و یک هزینه شبکه، بدون ایجاد فروش یا رزرو."""
+    async with intents.engine.begin() as db:
+        version = await current(db, lock=True)
+        stock = None if version.paused else await inventory(db, PURCHASE_WALLET)
+        if (await _now(db)).timestamp() >= review.review_expires:
+            raise Unavailable("expired")
+        if stock is None:
+            return None
+        if stock.nano <= stock.held or stock.cost <= 0:
+            return None
+        nano = review.messages_nanoton
+        try:
+            offer = Offer(
+                nano, review.fee_nanoton, review.fee_limit_nanoton, stock.estimate(nano)
+            )
+            total, _ = await _risk(db, version.active(), stock, review.product, offer)
+        except (ConflictError, ValueError):
+            # نبود ظرفیت، حاشیه سود یا مجوز خدمت، قیمت تومانی را می‌بندد.
+            return None
+        return total
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class ReviewOrders:
+    service: Service
+    intents: Intents
+    identity: Identity
+
+    def __post_init__(self) -> None:
+        _validate_user_id(self.intents.actor)
+        _validate_user_id(self.identity.telegram_id)
+        if (
+            self.service.identity != self.identity
+            or self.service.intents is not self.intents
+        ):
+            raise PermissionError
+
+    async def _bind(self, db: AsyncConnection, *, first: bool) -> None:
+        # زیر قفل مشترک سیاست. ثبت و بررسی هویت پیش از هر تماس با ارائه‌دهنده.
+        actor = self.intents.actor
+        data = self.intents.data
+        binding = f"{self.identity.telegram_id}:{self.identity.payer.address}"
+        row = (
+            await db.execute(
+                text("""
+            SELECT actor,detail->>'identity' AS identity FROM shop.fragment_audit
+            WHERE order_id IS NULL AND reason='review_identity'
+        """)
+            )
+        ).one_or_none()
+        if row is None:
+            if not first:
+                raise Unavailable("changed")
+            sealed = data.encrypt(binding, purpose="fragment-review:v1", user_id=actor)
+            await db.execute(
+                text("""
+                    INSERT INTO shop.fragment_audit(actor,reason,detail)
+                    VALUES(:actor,'review_identity',
+                           jsonb_build_object('identity', CAST(:sealed AS text)))
+                """),
+                {"actor": actor, "sealed": sealed.hex()},
+            )
+        elif (
+            row.actor != actor
+            or data.decrypt(
+                bytes.fromhex(row.identity), purpose="fragment-review:v1", user_id=actor
+            )
+            != binding
+        ):
+            raise Unavailable("changed")
+
+    async def _exists(self, payment: UUID, *, create: bool) -> bool:
+        async with self.intents.engine.begin() as db:
+            version = await current(db, lock=True)
+            exists = bool(
+                await db.scalar(
+                    text("""
+                SELECT EXISTS(SELECT FROM shop.fragment_intents WHERE payment_id=:p)
+            """),
+                    {"p": payment},
+                )
+            )
+            if not exists and create:
+                if version.paused and version.cause != "unconfigured":
+                    raise Unavailable("changed")
+                if not await db.scalar(
+                    text("SELECT true FROM shop.customers WHERE user_id=:actor"),
+                    {"actor": self.intents.actor},
+                ):
+                    raise PermissionError
+            if exists or create:
+                await self._bind(db, first=not exists)
+            return exists
+
+    async def lookup(self, product: Product) -> str:
+        payment = _payment(product)
+        if not await self._exists(payment, create=False):
+            return "new"
+        return await self.service.lookup(payment, product)
+
+    async def review(
+        self,
+        product: Product,
+        *,
+        price: int,
+        allowed_destinations: tuple[str, ...],
+        fee_limit: int,
+        total_limit: int,
+        estimator: Callable[[Quote], Estimate],
+    ) -> ReviewResult:
+        """قیمت مستقل و گیرنده خود حساب پیش از ایجاد فاکتور بررسی می‌شوند."""
+        payment = _payment(product)
+        if (
+            not isinstance(allowed_destinations, tuple)
+            or not allowed_destinations
+            or account_id(self.identity.payer.address)
+            in {account_id(address) for address in allowed_destinations}
+        ):
+            raise Unavailable("changed")
+        if not await self._exists(payment, create=True):
+            recipient = await self.service.resolve_self(product)
+            quote = Quote(
+                payment,
+                product,
+                self.identity.telegram_id,
+                recipient,
+                allowed_destinations,
+                price,
+                fee_limit,
+                total_limit,
+            )
+            try:
+                review = await self.service.review_once(quote, estimator(quote))
+            except Unavailable as exc:
+                if exc.reason != "claimed":
+                    raise
+            else:
+                return ReviewResult(
+                    product, "reviewed", review, await _preview(self.intents, review)
+                )
+        # رقابت، دوبار کلیک و اجرای تازه فقط همان مرجع ثبت‌شده را می‌خوانند.
+        return ReviewResult(product, await self.service.lookup(payment, product))

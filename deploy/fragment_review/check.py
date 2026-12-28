@@ -1,0 +1,290 @@
+"""آزمون مستقل شبکه خاموش با اطلاعات عمومی ساختگی، بدون ساخت یا دریافت کلید خصوصی."""
+
+import base64
+import json
+import time
+import unittest
+from dataclasses import replace
+from unittest.mock import patch
+from uuid import uuid4
+
+import httpx
+from ton_core import (
+    Cell,
+    NetworkGlobalID,
+    PublicKey,
+    StateInit,
+    WalletV5Data,
+    WalletV5SubwalletID,
+    begin_cell,
+)
+
+from app.fragment_source import Invoice, Product, prepare_transaction
+from app.fragment_source.connection import Unavailable
+from app.fragment_source.inspection import InvoiceExpectation, invoice_digest
+from app.fragment_source.service import Quote
+from app.fragment_source.session import Identity
+
+from . import (
+    _CODE,
+    ToncenterEstimate,
+    _decode,
+    _encode,
+    _fee,
+    _message,
+    _wallet,
+    destinations,
+    normalize_payer,
+    resolve_payer,
+)
+
+
+class EstimateTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        self.now = int(time.time())
+        self.key = PublicKey(bytes(range(32)))
+        self.sub = WalletV5SubwalletID(network=NetworkGlobalID.MAINNET)
+        initial = StateInit(
+            code=_CODE, data=WalletV5Data(self.key, self.sub).serialize()
+        ).serialize()
+        self.address = "0:" + initial.hash.hex()
+        self.info: dict[str, object] = {
+            "@type": "raw.fullAccountState",
+            "state": "active",
+            "code": _encode(_CODE),
+            "data": _encode(WalletV5Data(self.key, self.sub, seqno=37).serialize()),
+            "sync_utime": self.now,
+        }
+        self.payer = _wallet(self.address, self.info).payer
+        self.quote = Quote(
+            uuid4(),
+            Product("stars", "starino_test", 50),
+            19,
+            "sample",
+            destinations(),
+            5100,
+            300,
+            5400,
+        )
+        self.fees = {
+            "@type": "fees",
+            "storage_fee": "0",
+            "in_fwd_fee": 21,
+            "gas_fee": 100,
+            "fwd_fee": 32,
+        }
+        self.result = {
+            "@type": "query.fees",
+            "source_fees": self.fees,
+            "destination_fees": [],
+        }
+        self.row: dict[str, object] = {
+            "address": destinations()[0],
+            "amount": 5100,
+            "payload": _encode(
+                begin_cell()
+                .store_bytes(bytes(4) + b"50 Telegram Stars\nRef#sample123")
+                .end_cell()
+            ),
+        }
+
+    def invoice(self, *messages: dict[str, object]) -> Invoice:
+        return prepare_transaction(
+            {
+                "transaction": {
+                    "network": "-239",
+                    "validUntil": self.now + 45,
+                    "from": self.address,
+                    "messages": list(messages) or [self.row],
+                },
+                "confirm_params": {"id": "sample-id"},
+            },
+            product=self.quote.product,
+            req_id="sample-id",
+            sender_address=self.address,
+            payment_nanoton=self.quote.price,
+            now=self.now,
+        )
+
+    def estimate(self) -> ToncenterEstimate:
+        return ToncenterEstimate(
+            Identity(19, self.payer), self.quote, ttl=30, interval=1.1, timeout=4
+        )
+
+    def digest(self, invoice: Invoice) -> bytes:
+        q = self.quote
+        return invoice_digest(
+            invoice,
+            InvoiceExpectation(
+                q.payment,
+                q.product,
+                q.telegram_id,
+                q.recipient,
+                "sample-id",
+                self.address,
+                q.allowed_destinations,
+                q.price,
+                q.fee_limit,
+                q.total_limit,
+            ),
+        )
+
+    def test_canonical(self) -> None:
+        self.assertEqual(
+            _CODE.hash.hex(),
+            "20834b7b72b112147e1b2fb457b84e74d1a30f04f737d4f62a668e9552d2b72f",
+        )
+        state = _decode(self.payer.state_init).to_boc(hash_crc32=True)
+        crc = replace(
+            self.payer, state_init=base64.urlsafe_b64encode(state).decode().rstrip("=")
+        )
+        self.assertEqual(normalize_payer(crc), self.payer)
+        for change in (
+            {"state_init": _encode(Cell.empty())},
+            {"public_key": "00" * 32},
+            {"address": "0:" + "12" * 32},
+        ):
+            with self.assertRaises(Unavailable):
+                normalize_payer(replace(crc, **change))
+
+    def test_wallet_rejections(self) -> None:
+        test = WalletV5SubwalletID(network=NetworkGlobalID.TESTNET)
+        for change in (
+            {"state": "uninitialized"},
+            {"code": _encode(Cell.empty())},
+            {"suspended": True},
+            {"data": _encode(WalletV5Data(self.key, test).serialize())},
+            {
+                "data": _encode(
+                    WalletV5Data(
+                        self.key, self.sub, is_signature_allowed=False
+                    ).serialize()
+                )
+            },
+            {
+                "data": _encode(
+                    WalletV5Data(
+                        self.key, self.sub, extensions=Cell.empty()
+                    ).serialize()
+                )
+            },
+        ):
+            with self.assertRaises(Unavailable):
+                _wallet(self.address, {**self.info, **change})
+
+    def test_products(self) -> None:
+        for months, term in ((3, "3 months"), (6, "6 months"), (12, "1 year")):
+            self.quote = replace(
+                self.quote, product=Product("premium", "starino_test", months)
+            )
+            payload = bytes(4) + f"Telegram Premium for {term}\nRef#sample123".encode()
+            row = {
+                **self.row,
+                "payload": _encode(begin_cell().store_bytes(payload).end_cell()),
+            }
+            self.assertEqual(_message(self.invoice(row)).send_mode, 3)
+            with self.assertRaises(Unavailable):
+                _message(self.invoice())
+
+    def test_messages(self) -> None:
+        nested = (
+            begin_cell()
+            .store_cell(_decode(self.row["payload"]))
+            .store_ref(Cell.empty())
+            .end_cell()
+        )
+        for change in (
+            {"address": "0:" + "33" * 32},
+            {"amount": 5101},
+            {"stateInit": "AA=="},
+            {"payload": None},
+            {"payload": _encode(nested)},
+            {"payload": _encode(Cell.empty())},
+        ):
+            with self.assertRaises(Unavailable):
+                _message(self.invoice({**self.row, **change}))
+        with self.assertRaises(Unavailable):
+            _message(self.invoice(self.row, self.row))
+
+    def test_fees(self) -> None:
+        for change in (
+            {"fwd_fee": 0},
+            {"gas_fee": False},
+            {"storage_fee": -1},
+            {"in_fwd_fee": "1.2"},
+            {"extra": 1},
+        ):
+            with self.assertRaises(Unavailable):
+                _fee({**self.result, "source_fees": {**self.fees, **change}})
+        with self.assertRaises(Unavailable):
+            _fee({**self.result, "destination_fees": [self.fees]})
+
+    async def test_stale_or_changed(self) -> None:
+        invoice = self.invoice()
+        estimate = self.estimate()
+        with patch(
+            "deploy.fragment_review._post",
+            return_value={**self.info, "sync_utime": self.now - 31},
+        ) as rpc:
+            with self.assertRaises(Unavailable):
+                await estimate(invoice, bytes(32))
+            rpc.assert_not_called()
+            with self.assertRaises(Unavailable):
+                await estimate(invoice, self.digest(invoice))
+            rpc.assert_awaited_once_with("getAddressInformation", self.address, 4)
+
+    async def test_http_contract(self) -> None:
+        calls: list[httpx.Request] = []
+
+        def handle(request: httpx.Request) -> httpx.Response:
+            calls.append(request)
+            result = self.info if len(calls) <= 2 else self.result
+            stream = httpx.ByteStream(
+                json.dumps({"ok": True, "result": result}).encode()
+            )
+            return httpx.Response(200, stream=stream)
+
+        invoice = self.invoice()
+        digest = self.digest(invoice)
+        client_type = httpx.AsyncClient
+
+        def client(**kwargs: object) -> httpx.AsyncClient:
+            self.assertIs(kwargs["trust_env"], False)
+            self.assertIs(kwargs["follow_redirects"], False)
+            return client_type(transport=httpx.MockTransport(handle))
+
+        with patch("deploy.fragment_review.httpx.AsyncClient", client):
+            self.assertEqual(await resolve_payer(self.address, timeout=3), self.payer)
+            estimate = await self.estimate()(invoice, digest)
+        self.assertEqual(estimate.fee_nanoton, 153)
+        self.assertEqual(estimate.digest, digest)
+        self.assertEqual(estimate.valid_until, self.now + 30)
+        self.assertEqual(
+            [str(c.url) for c in calls],
+            ["https://toncenter.com/api/v2/getAddressInformation"] * 2
+            + ["https://toncenter.com/api/v2/estimateFee"],
+        )
+        for call in calls:
+            self.assertEqual(call.method, "POST")
+            self.assertEqual(json.loads(call.content)["address"], self.address)
+        request = json.loads(calls[-1].content)
+        self.assertEqual(set(request), {"address", "body", "ignore_chksig"})
+        self.assertIs(request["ignore_chksig"], True)
+        body = _decode(request["body"]).begin_parse()
+        self.assertEqual(body.load_uint(32), 0x7369676E)
+        self.assertEqual(body.load_uint(32), self.sub.pack())
+        self.assertEqual(body.load_uint(32), invoice.valid_until)
+        self.assertEqual(body.load_uint(32), 37)
+        self.assertEqual(body.load_uint(2), 2)
+        self.assertEqual(body.load_bytes(64), bytes(64))
+        action = body.load_ref().begin_parse()
+        self.assertEqual(action.load_ref().hash, Cell.empty().hash)
+        self.assertEqual(action.load_uint(32), 0x0EC3C86D)
+        self.assertEqual(action.load_uint(8), 3)
+        self.assertEqual(
+            action.load_ref().hash, _message(invoice).message.serialize().hash
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
