@@ -22,7 +22,12 @@ from ton_core import (
 from app.fragment_source import Invoice, Product, prepare_transaction
 from app.fragment_source.client import ReviewError
 from app.fragment_source.connection import Unavailable
-from app.fragment_source.inspection import InvoiceExpectation, invoice_digest
+from app.fragment_source.inspection import (
+    InvoiceExpectation,
+    estimate_scope,
+    inspect_invoice,
+    invoice_digest,
+)
 from app.fragment_source.service import Quote
 from app.fragment_source.session import Identity
 
@@ -233,6 +238,70 @@ class EstimateTest(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(Unavailable):
                 await estimate(invoice, self.digest(invoice))
             rpc.assert_awaited_once_with("getAddressInformation", self.address, 4)
+
+    async def test_unsigned_network_verified_with_live_contract_checks(self) -> None:
+        raw = self.invoice().raw
+        tx = raw["transaction"]
+        assert isinstance(tx, dict)
+        del tx["network"]
+        q = self.quote
+        expected = InvoiceExpectation(
+            q.payment,
+            q.product,
+            q.telegram_id,
+            q.recipient,
+            "sample-id",
+            self.address,
+            q.allowed_destinations,
+            q.price,
+            q.fee_limit,
+            q.total_limit,
+        )
+        invoice = prepare_transaction(
+            raw,
+            product=q.product,
+            req_id="sample-id",
+            sender_address=self.address,
+            payment_nanoton=q.price,
+            now=self.now,
+        )
+        scope = estimate_scope(invoice, expected)
+        with self.assertRaises(Unavailable):
+            invoice_digest(invoice, expected)
+        testnet = WalletV5SubwalletID(network=NetworkGlobalID.TESTNET)
+        changes: list[dict[str, object]] = [
+            {"network": "-3"},
+            {"state": "uninitialized"},
+            {"code": _encode(Cell.empty())},
+            {"data": _encode(WalletV5Data(self.key, testnet).serialize())},
+            {"sync_utime": self.now - 90},
+        ]
+        for change in changes:
+            with (
+                patch(
+                    "deploy.fragment_review._post", return_value={**self.info, **change}
+                ) as rpc,
+                self.assertRaises(Unavailable),
+            ):
+                await self.estimate()(invoice, scope)
+            rpc.assert_awaited_once_with("getAddressInformation", self.address, 4)
+        with patch(
+            "deploy.fragment_review._post", side_effect=[self.info, self.result]
+        ) as rpc:
+            fee = await self.estimate()(invoice, scope)
+        self.assertEqual(
+            [c.args[0] for c in rpc.await_args_list],
+            ["getAddressInformation", "estimateFee"],
+        )
+        self.assertIsNotNone(fee.mainnet)
+        result = inspect_invoice(
+            invoice, expected, fee, now=int(time.time()), unsigned_mainnet=True
+        )
+        self.assertTrue(result.network_from_wallet)
+        self.assertEqual(result.fee_nanoton, 153)
+        self.assertEqual(invoice.raw, raw)
+        with self.assertRaises(Unavailable):
+            inspect_invoice(invoice, expected, fee, now=int(time.time()))
 
     async def test_estimate_diagnostics(self) -> None:
         unsupported = self.invoice({**self.row, "payload": _encode(Cell.empty())})

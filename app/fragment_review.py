@@ -50,6 +50,9 @@ class ReviewResult:
         }
         if item := self.review:
             result.update(
+                network_source="v5r1_mainnet_estimate_only"
+                if item.network_from_wallet
+                else "invoice",
                 payment_nanoton=item.payment_nanoton,
                 message_amounts_nanoton=[m.amount_nanoton for m in item.messages],
                 messages_nanoton=item.messages_nanoton,

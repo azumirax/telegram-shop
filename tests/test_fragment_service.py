@@ -2,18 +2,22 @@
 
 import asyncio
 from dataclasses import replace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import httpx
 import pytest
 from test_fragment_session import Provider
-from test_fragment_source import DEST, DEST2, NOW, REF, STARS, TOKEN
+from test_fragment_source import DEST, DEST2, NOW, REF, STARS, TOKEN, fixture
 
 from app.fragment_source import Invoice, Product
 from app.fragment_source.client import ReviewError
 from app.fragment_source.connection import Unavailable
-from app.fragment_source.inspection import FeeEstimate
+from app.fragment_source.inspection import (
+    FeeEstimate,
+    MainnetEvidence,
+    mainnet_estimate_digest,
+)
 from app.fragment_source.service import Quote, Service
 
 
@@ -21,6 +25,55 @@ def quote(item: Product) -> Quote:
     return Quote(
         uuid4(), item, 101, TOKEN, (DEST, DEST2), 1_000_000_001, 50, 1_015_000_052
     )
+
+
+def test_missing_network_requires_exact_registered_estimator_and_evidence() -> None:
+    class LocalEstimate:
+        calls = 0
+
+        async def __call__(self, invoice: Invoice, digest: bytes) -> FeeEstimate:
+            self.calls += 1
+            proof = MainnetEvidence("-239", invoice.sender_address, NOW, 0, digest)
+            return FeeEstimate(
+                mainnet_estimate_digest(proof, NOW, NOW + 15), 27, NOW, NOW + 15, proof
+            )
+
+    class OtherEstimate(LocalEstimate):
+        pass
+
+    async def run() -> None:
+        raw = fixture()
+        tx = raw["transaction"]
+        assert isinstance(tx, dict)
+        del tx["network"]
+        p = Provider()
+        await p.login()
+        with patch("test_fragment_session.fixture", return_value=raw):
+            for allowed, estimate in [
+                (None, LocalEstimate()),
+                (LocalEstimate, OtherEstimate()),
+            ]:
+                strict = Service(
+                    p.session,
+                    p.records,
+                    clock=lambda: NOW,
+                    unsigned_mainnet_estimator=allowed,
+                )
+                with pytest.raises(ReviewError) as exc:
+                    await strict.review_once(quote(STARS), estimate)
+                assert exc.value.code == "invoice_network" and not estimate.calls
+            service = Service(
+                p.session,
+                p.records,
+                clock=lambda: NOW,
+                unsigned_mainnet_estimator=LocalEstimate,
+            )
+            estimate = LocalEstimate()
+            checked = await service.review_once(quote(STARS), estimate)
+            assert checked.network_from_wallet and estimate.calls == 1
+            assert "network" not in tx
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize(

@@ -31,7 +31,9 @@ from app.fragment_source.connection import Unavailable
 from app.fragment_source.inspection import (
     FeeEstimate,
     InvoiceExpectation,
-    invoice_digest,
+    MainnetEvidence,
+    estimate_scope,
+    mainnet_estimate_digest,
 )
 from app.fragment_source.service import Quote
 from app.fragment_source.session import Identity
@@ -298,8 +300,10 @@ class ToncenterEstimate:
             q.fee_limit,
             q.total_limit,
         )
-        if type(digest) is not bytes or digest != invoice_digest(invoice, expected):
+        if type(digest) is not bytes or digest != estimate_scope(invoice, expected):
             raise Unavailable("changed")
+        tx = invoice.raw["transaction"]
+        implicit = isinstance(tx, dict) and "network" not in tx
         try:
             message = _message(invoice)
         except Unavailable:
@@ -312,7 +316,13 @@ class ToncenterEstimate:
             wallet = _wallet(payer.address, info)
         except Unavailable:
             raise ReviewError("estimate", "wallet", "unknown") from None
-        if wallet.payer != payer:
+        if wallet.payer != payer or (
+            implicit
+            and any(
+                field in info and info[field] not in ("-239", -239)
+                for field in ("network", "global_id", "network_id")
+            )
+        ):
             raise ReviewError("estimate", "wallet", "unknown")
         end = min(invoice.valid_until, wallet.synced + self.ttl, checked + self.ttl)
         if wallet.synced > time.time() or time.time() + self.interval >= end:
@@ -320,6 +330,19 @@ class ToncenterEstimate:
         await asyncio.sleep(self.interval)
         if not checked <= time.time() < end:
             raise Unavailable("expired")
+        evidence = None
+        if implicit:
+            # _wallet قرارداد فعال، شناسه کیف شبکه اصلی، کلید، نشانی و نبود افزونه را تایید کرده است.
+            evidence = MainnetEvidence(
+                str(int(_NETWORK)),
+                wallet.payer.address,
+                wallet.synced,
+                wallet.seqno,
+                digest,
+            )
+            if evidence.network != "-239":
+                raise ReviewError("estimate", "wallet", "unknown")
+            digest = mainnet_estimate_digest(evidence, checked, end)
         body = _unsigned(message, wallet.seqno, invoice.valid_until)
         try:
             result = await _post("estimateFee", payer.address, self.timeout, body)
@@ -331,4 +354,4 @@ class ToncenterEstimate:
             fee = _fee(result)
         except Unavailable:
             raise ReviewError("estimate", "fee", "unknown") from None
-        return FeeEstimate(digest, fee, checked, end)
+        return FeeEstimate(digest, fee, checked, end, evidence)

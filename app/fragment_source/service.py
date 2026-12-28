@@ -14,6 +14,7 @@ from app.fragment_source.inspection import (
     FeeEstimate,
     InvoiceExpectation,
     InvoiceReview,
+    estimate_scope,
     inspect_invoice,
     invoice_digest,
 )
@@ -47,11 +48,13 @@ class Service:
         *,
         clock: Callable[[], float] = time.time,
         recheck_price: bool = False,
+        unsigned_mainnet_estimator: type[object] | None = None,
     ) -> None:
         self._session = session
         self._intents = intents
         self._clock = clock
         self._recheck_price = recheck_price
+        self._unsigned_mainnet_estimator = unsigned_mainnet_estimator
         self._client = UnsignedClient(
             session, intents, session.payer, connection=session.connection, clock=clock
         )
@@ -106,7 +109,18 @@ class Service:
             item.fee_limit,
             item.total_limit,
         )
-        digest = invoice_digest(invoice, expected)
+        # فقط پیاده‌سازی مشخص‌شده در پایش خصوصی می‌تواند شاهد مستقل شبکه بسازد.
+        tx = invoice.raw["transaction"]
+        unsigned_mainnet = (
+            type(estimate) is self._unsigned_mainnet_estimator
+            and isinstance(tx, dict)
+            and "network" not in tx
+        )
+        digest = (
+            estimate_scope(invoice, expected)
+            if unsigned_mainnet
+            else invoice_digest(invoice, expected)
+        )
         if self._clock() >= invoice.valid_until:
             raise Unavailable("expired")
         self._session.connection.check()
@@ -131,7 +145,13 @@ class Service:
         except Exception:  # noqa: BLE001 - هیچ داده خامی از شبیه‌ساز خارج نشود
             raise Unavailable("unknown") from None
         self._session.connection.check()
-        return inspect_invoice(invoice, expected, fees, now=int(self._clock()))
+        return inspect_invoice(
+            invoice,
+            expected,
+            fees,
+            now=int(self._clock()),
+            unsigned_mainnet=unsigned_mainnet,
+        )
 
     async def lookup(self, payment: UUID, product: Product) -> str:
         return await self._client.lookup(payment, product)

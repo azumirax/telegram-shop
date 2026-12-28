@@ -201,7 +201,12 @@ class Runtime:
             raise Unavailable("session")
         session = self.monitor.session
         session.connection.check()
-        service = Service(session, self.intents, recheck_price=True)
+        service = Service(
+            session,
+            self.intents,
+            recheck_price=True,
+            unsigned_mainnet_estimator=ToncenterEstimate,
+        )
         orders = ReviewOrders(service, self.intents, session.identity)
         self.stage = "review_config"
         configured = "" if lookup else os.environ.get("REVIEW_FEE_LIMIT_TON", "")

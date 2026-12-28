@@ -24,8 +24,11 @@ from app.fragment_source.connection import Unavailable
 from app.fragment_source.inspection import (
     FeeEstimate,
     InvoiceExpectation,
+    MainnetEvidence,
+    estimate_scope,
     inspect_invoice,
     invoice_digest,
+    mainnet_estimate_digest,
 )
 
 TOTAL = 1_015_000_002
@@ -178,6 +181,77 @@ def test_invoice_diagnostic_keeps_evidence_checks(issue: str, code: str) -> None
     with pytest.raises(ReviewError) as error:
         invoice_digest(one(raw), expected)
     assert error.value.code == code and str(error.value) == "changed"
+
+
+def test_unsigned_only_mainnet_evidence_is_required_and_bound() -> None:
+    raw = fixture()
+    tx = raw["transaction"]
+    assert isinstance(tx, dict)
+    del tx["network"]
+    invoice = one(raw)
+    evidence = MainnetEvidence(
+        "-239", SOURCE, NOW, 37, estimate_scope(invoice, EXPECTED)
+    )
+    fee = FeeEstimate(
+        mainnet_estimate_digest(evidence, NOW, NOW + 15), 27, NOW, NOW + 15, evidence
+    )
+    result = inspect_invoice(invoice, EXPECTED, fee, now=NOW, unsigned_mainnet=True)
+    assert result.network_from_wallet and result.digest == fee.digest
+    assert invoice.raw == raw and "network" not in tx
+    with pytest.raises(ReviewError):
+        invoice_digest(invoice, EXPECTED)
+    with pytest.raises(ReviewError):
+        inspect_invoice(invoice, EXPECTED, fee, now=NOW)
+    with pytest.raises(ReviewError):
+        inspect_invoice(one(fixture()), EXPECTED, fee, now=NOW, unsigned_mainnet=True)
+    with pytest.raises(ReviewError):
+        inspect_invoice(
+            invoice,
+            replace(EXPECTED, payment=uuid4()),
+            fee,
+            now=NOW,
+            unsigned_mainnet=True,
+        )
+    for invalid in [
+        None,
+        replace(evidence, network="-3"),
+        replace(evidence, sender=DEST),
+        replace(evidence, seqno=True),
+        replace(evidence, seqno=2**32 - 1),
+        replace(evidence, synced_at=NOW - 61),
+        replace(evidence, synced_at=NOW + 1),
+        replace(evidence, scope=bytes(32)),
+    ]:
+        digest = (
+            mainnet_estimate_digest(invalid, NOW, NOW + 15) if invalid else fee.digest
+        )
+        with pytest.raises(ReviewError):
+            inspect_invoice(
+                invoice,
+                EXPECTED,
+                replace(fee, mainnet=invalid, digest=digest),
+                now=NOW,
+                unsigned_mainnet=True,
+            )
+    with pytest.raises(ReviewError):
+        inspect_invoice(
+            invoice,
+            EXPECTED,
+            replace(fee, mainnet=replace(evidence, seqno=38)),
+            now=NOW,
+            unsigned_mainnet=True,
+        )
+    for bad in (
+        raw | {"chain": "-3"},
+        raw | {"network": None},
+        raw | {"confirm_params": {"id": REF, "network": "-3"}},
+        raw | {"confirm_params": {}},
+    ):
+        with pytest.raises(ReviewError):
+            estimate_scope(one(bad), EXPECTED)
+    del tx["from"]
+    with pytest.raises(ReviewError):
+        estimate_scope(one(raw), EXPECTED)
 
 
 def test_fee_diagnostics_reject_changes() -> None:

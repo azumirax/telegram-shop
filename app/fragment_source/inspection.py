@@ -28,6 +28,17 @@ class InvoiceExpectation:
 
 
 @dataclass(frozen=True, slots=True, repr=False)
+class MainnetEvidence:
+    """فقط برای تخمین بدون امضا، پس از تطبیق قرارداد عمومی V5R1 در شبکه اصلی."""
+
+    network: str
+    sender: str
+    synced_at: int
+    seqno: int
+    scope: bytes
+
+
+@dataclass(frozen=True, slots=True, repr=False)
 class FeeEstimate:
     """نتیجه موفق شبیه‌سازی مستقل برای همین اثر و تمام پیام‌ها، فقط هزینه شبکه."""
 
@@ -35,6 +46,7 @@ class FeeEstimate:
     fee_nanoton: int
     checked_at: int
     valid_until: int
+    mainnet: MainnetEvidence | None = None
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -61,13 +73,16 @@ class InvoiceReview:
     invoice_expires: int
     review_expires: int
     digest: bytes
+    network_from_wallet: bool = False
 
 
 def _positive(value: int) -> bool:
     return type(value) is int and 0 < value < 2**63
 
 
-def _validate(invoice: Invoice, expected: InvoiceExpectation) -> None:
+def _validate(
+    invoice: Invoice, expected: InvoiceExpectation, *, unsigned_scope: bool = False
+) -> None:
     product = expected.product
     if (
         not isinstance(expected.payment, UUID)
@@ -129,7 +144,8 @@ def _validate(invoice: Invoice, expected: InvoiceExpectation) -> None:
     if transaction.get("network") != "-239":
         if "from" not in transaction:
             raise ReviewError("invoice", "network_sender", "changed")
-        raise ReviewError("invoice", "network", "changed")
+        if not unsigned_scope or "network" in transaction:
+            raise ReviewError("invoice", "network", "changed")
     if "from" not in transaction:
         raise ReviewError("invoice", "sender", "changed")
     confirmation = raw.get("confirm_params", {})
@@ -138,6 +154,8 @@ def _validate(invoice: Invoice, expected: InvoiceExpectation) -> None:
     ):
         raise ReviewError("invoice", "reference", "changed")
     for obj in (raw, confirmation):
+        if any(field in obj and obj[field] != "-239" for field in ("network", "chain")):
+            raise ReviewError("invoice", "network", "changed")
         _check_echo(obj, product, expected.recipient)
         _check_recipient(obj, expected.telegram_id)
 
@@ -145,6 +163,19 @@ def _validate(invoice: Invoice, expected: InvoiceExpectation) -> None:
 def invoice_digest(invoice: Invoice, expected: InvoiceExpectation) -> bytes:
     """اثر تطبیق برای شبیه‌ساز. به تنهایی اعتبار مقصد یا داده باینری را اثبات نمی‌کند."""
     _validate(invoice, expected)
+    return _digest(invoice, expected, b"fragment:invoice-review:v1:")
+
+
+def estimate_scope(invoice: Invoice, expected: InvoiceExpectation) -> bytes:
+    """کنترل تمام شرایط دیگر، پیش از استعلام کیف. این اثر مجوز پرداخت نیست."""
+    inner = invoice.raw["transaction"]
+    if not isinstance(inner, dict) or "network" in inner:
+        return invoice_digest(invoice, expected)
+    _validate(invoice, expected, unsigned_scope=True)
+    return _digest(invoice, expected, b"fragment:unsigned-estimate:v1:-239:")
+
+
+def _digest(invoice: Invoice, expected: InvoiceExpectation, prefix: bytes) -> bytes:
     context = asdict(expected)
     context["payment"] = expected.payment.hex
     context["gas_reserve"] = invoice.gas_reserve_nanoton
@@ -152,7 +183,59 @@ def invoice_digest(invoice: Invoice, expected: InvoiceExpectation) -> bytes:
     encoded = json.dumps(
         [context, invoice.raw], sort_keys=True, separators=(",", ":")
     ).encode()
-    return sha256(b"fragment:invoice-review:v1:" + encoded).digest()
+    return sha256(prefix + encoded).digest()
+
+
+def mainnet_estimate_digest(
+    evidence: MainnetEvidence, checked_at: int, valid_until: int
+) -> bytes:
+    """اثر مجزای شاهد شبکه، همان فاکتور و مهلت بررسی."""
+    body = json.dumps(
+        [
+            evidence.network,
+            evidence.sender,
+            evidence.synced_at,
+            evidence.seqno,
+            checked_at,
+            valid_until,
+        ],
+        separators=(",", ":"),
+    ).encode()
+    return sha256(b"fragment:unsigned-v5r1:v1:" + evidence.scope + body).digest()
+
+
+def _verified_digest(
+    invoice: Invoice, expected: InvoiceExpectation, estimate: FeeEstimate, now: int
+) -> bytes:
+    evidence = estimate.mainnet
+    inner = invoice.raw["transaction"]
+    if (
+        not isinstance(evidence, MainnetEvidence)
+        or not isinstance(inner, dict)
+        or "network" in inner
+        or evidence.network != "-239"
+        or evidence.sender != expected.sender_address
+        or type(evidence.scope) is not bytes
+        or evidence.scope != estimate_scope(invoice, expected)
+        or type(evidence.seqno) is not int
+        or not 0 <= evidence.seqno < 2**32 - 1
+        or not all(
+            _positive(n)
+            for n in (
+                evidence.synced_at,
+                estimate.checked_at,
+                estimate.valid_until,
+                now,
+            )
+        )
+        or not max(evidence.synced_at, estimate.checked_at)
+        <= now
+        < estimate.valid_until
+        or estimate.valid_until > min(evidence.synced_at, estimate.checked_at) + 60
+        or estimate.valid_until > invoice.valid_until
+    ):
+        raise ReviewError("estimate", "network", "changed")
+    return mainnet_estimate_digest(evidence, estimate.checked_at, estimate.valid_until)
 
 
 def inspect_invoice(
@@ -162,9 +245,15 @@ def inspect_invoice(
     *,
     now: int,
     previous: InvoiceReview | None = None,
+    unsigned_mainnet: bool = False,
 ) -> InvoiceReview:
     """در هر بازبینی، هزینه و انقضا را دوباره کنترل کنید. تغییر گزارش نیاز به بررسی تازه دارد."""
-    digest = invoice_digest(invoice, expected)
+    if unsigned_mainnet is True and isinstance(estimate, FeeEstimate):
+        digest = _verified_digest(invoice, expected, estimate, now)
+    else:
+        digest = invoice_digest(invoice, expected)
+        if isinstance(estimate, FeeEstimate) and estimate.mainnet is not None:
+            raise ReviewError("estimate", "network", "changed")
     if (
         not isinstance(estimate, FeeEstimate)
         or type(estimate.digest) is not bytes
@@ -211,6 +300,7 @@ def inspect_invoice(
         invoice_expires=invoice.valid_until,
         review_expires=min(invoice.valid_until, estimate.valid_until),
         digest=digest,
+        network_from_wallet=unsigned_mainnet is True,
     )
     if previous is not None and previous != result:
         raise ReviewError("invoice", "previous", "changed")
