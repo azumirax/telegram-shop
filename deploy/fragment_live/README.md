@@ -1,6 +1,6 @@
 # اتصال خصوصی فرگمنت در محیط آزمایشی
 
-مرجع تصمیم [برنامه مالک](../../docs/FRAGMENT_LIVE_CONNECTION.md) و مرجع نتیجه [آزمون‌ها](../../TESTING.md#unsigned-network) است. کد این بسته در تصویر ربات نیست. سرویس نه درگاه عمومی دارد و نه فرمان ارسال پول.
+مرجع تصمیم [برنامه مالک](../../docs/FRAGMENT_LIVE_CONNECTION.md) و مرجع نتیجه [آزمون‌ها](../../TESTING.md#fragment-comment) است. کد این بسته در تصویر ربات نیست. سرویس نه درگاه عمومی دارد و نه فرمان ارسال پول.
 
 ## اقدام مالک
 
@@ -68,7 +68,11 @@ Telegram username of the connected account (without @) >
 | `invoice_sender`، `invoice_network`، `invoice_network_sender` | فرستنده، شبکه یا هر دو به‌صراحت تایید نشدند |
 | `invoice_destination`، `invoice_fields`، `invoice_reference` | مقصد با فهرست مجاز تطبیق ندارد یا خود کیف است، ساختار تراکنش ناشناخته است یا پاسخ مرجع صریح ندارد |
 | `*_recipient`، `*_echo` | شناسه گیرنده یا اطلاعات بازگردانده‌شده با درخواست سازگار نیست |
-| `estimate_message`، `estimate_wallet`، `estimate_clock` | پیام یا توضیح قابل تایید نیست، اطلاعات کیف معتبر دریافت نشد یا پنجره زمانی برآورد قابل قبول نیست |
+| `estimate_message_count`، `estimate_message_amount`، `estimate_message_destination` | تعداد پیام، مبلغ اصل یا مقصد مجاز تطبیق ندارد |
+| `estimate_message_state_init`، `estimate_message_payload`، `estimate_message_size` | حالت اولیه همراه پیام است، بدنه ندارد یا بیش از اندازه است |
+| `estimate_message_boc`، `estimate_message_cell`، `estimate_message_encoding` | داده باینری خوانده نشد، سلول ساده و بایت‌تراز نیست یا ساخت پیام داخلی ممکن نشد |
+| `estimate_message_opcode`، `estimate_message_title`، `estimate_message_separator`، `estimate_message_reference` | عملگر صفر، عنوان دقیق محصول، جداکننده مجاز یا الگوی مرجع تایید نشد. توضیح یا مرجع را ارسال نکنید |
+| `estimate_wallet`، `estimate_clock` | اطلاعات کیف معتبر دریافت نشد یا پنجره زمانی برآورد قابل قبول نیست |
 | `estimate_rpc`، `estimate_fee`، `estimate_timeout` | درخواست برآورد هزینه ناموفق بود، ساختار یا مقدار کارمزد معتبر نیست یا مهلت تمام شد |
 | `estimate_digest`، `estimate_limit`، `invoice_total`، `invoice_previous` | برآورد با این فاکتور تطبیق ندارد، هزینه از سقف شبکه گذشت، مجموع از سقف کل گذشت یا گزارش با بررسی قبلی فرق دارد |
 
