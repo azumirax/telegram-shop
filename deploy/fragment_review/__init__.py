@@ -25,7 +25,7 @@ from ton_core import (
     begin_cell,
 )
 
-from app.fragment_source import Invoice, account_id, decode_response
+from app.fragment_source import Invoice, Product, account_id, decode_response
 from app.fragment_source.client import Payer, ReviewError, check_http_status
 from app.fragment_source.connection import Unavailable
 from app.fragment_source.inspection import (
@@ -189,40 +189,61 @@ async def resolve_payer(
     return wallet.payer
 
 
+_TITLES = {
+    ("stars", 50): b"50 Telegram Stars",
+    ("premium", 3): b"Telegram Premium for 3 months",
+    ("premium", 6): b"Telegram Premium for 6 months",
+    ("premium", 12): b"Telegram Premium for 1 year",
+}
+
+
+def _check_comment(product: Product, data: bytes) -> None:
+    """فقط قالب‌های مشاهده‌شده، بدون بازنویسی حتی یک بایت از شرح اصلی."""
+    if not data.startswith(bytes(4)):
+        raise ReviewError("estimate_message", "opcode", "unknown")
+    title = _TITLES.get((product.kind, product.amount))
+    if not title or not data.startswith(title, 4):
+        raise ReviewError("estimate_message", "title", "unknown")
+    tail = data[4 + len(title) :]
+    # علاوه بر فاصله یا LF، جداکننده 20 0a 0a در پیام‌های عمومی مقصدهای فرگمنت دیده شد.
+    separator, marker, reference = tail.partition(b"Ref#")
+    if not marker:
+        raise ReviewError("estimate_message", "reference", "unknown")
+    if separator not in (b" ", b"\n", b" \n\n"):
+        raise ReviewError("estimate_message", "separator", "unknown")
+    if not re.fullmatch(rb"[a-zA-Z0-9]{9}", reference):
+        raise ReviewError("estimate_message", "reference", "unknown")
+
+
 def _message(invoice: Invoice) -> WalletMessage:
     # در نسخه حاضر فقط یک پرداخت ساده TON با شرح و مرجع قابل تشخیص است.
     # در فاکتور چندپیامی کل بازبینی متوقف می‌شود. هیچ پیامی حذف نمی‌شود.
     if len(invoice.messages) != 1:
-        raise Unavailable("changed")
+        raise ReviewError("estimate_message", "count", "unknown")
     row = invoice.messages[0]
-    if (
-        row.state_init is not None
-        or not row.payload
-        or len(row.payload) > 256
-        or row.amount != invoice.payment_nanoton
-        or "0:" + account_id(row.address)[1:].hex() not in destinations()
-    ):
-        raise Unavailable("changed")
+    if row.state_init is not None:
+        raise ReviewError("estimate_message", "state_init", "unknown")
+    if not row.payload:
+        raise ReviewError("estimate_message", "payload", "unknown")
+    if len(row.payload) > 256:
+        raise ReviewError("estimate_message", "size", "unknown")
+    if row.amount != invoice.payment_nanoton:
+        raise ReviewError("estimate_message", "amount", "unknown")
+    if "0:" + account_id(row.address)[1:].hex() not in destinations():
+        raise ReviewError("estimate_message", "destination", "unknown")
     try:
         body = Cell.one_from_boc(row.payload)
-        if body.refs or body.is_exotic or len(body.bits) % 8:
-            raise Unavailable("changed")
-        description = body.bits.tobytes()
-        title = {
-            ("stars", 50): b"50 Telegram Stars",
-            ("premium", 3): b"Telegram Premium for 3 months",
-            ("premium", 6): b"Telegram Premium for 6 months",
-            ("premium", 12): b"Telegram Premium for 1 year",
-        }[invoice.product.kind, invoice.product.amount]
-        if not re.fullmatch(
-            bytes(4) + title + rb"[ \n]Ref#[a-zA-Z0-9]{9}", description
-        ):
-            raise Unavailable("changed")
+    except Exception:  # noqa: BLE001 - داده خام BOC خصوصی است
+        raise ReviewError("estimate_message", "boc", "unknown") from None
+    if body.refs or body.is_exotic or len(body.bits) % 8:
+        raise ReviewError("estimate_message", "cell", "unknown")
+    _check_comment(invoice.product, body.bits.tobytes())
+    try:
         return WalletMessage(
             3, InternalMessage(dest=row.address, value=row.amount, body=body)
         )
     except Exception:  # noqa: BLE001 - شرح، مرجع و داده پیام در خطا نیایند
-        raise Unavailable("changed") from None
+        raise ReviewError("estimate_message", "encoding", "unknown") from None
 
 
 def _unsigned(message: WalletMessage, seqno: int, expires: int) -> str:
@@ -304,10 +325,7 @@ class ToncenterEstimate:
             raise Unavailable("changed")
         tx = invoice.raw["transaction"]
         implicit = isinstance(tx, dict) and "network" not in tx
-        try:
-            message = _message(invoice)
-        except Unavailable:
-            raise ReviewError("estimate", "message", "unknown") from None
+        message = _message(invoice)
         checked = int(time.time())
         if checked >= invoice.valid_until:
             raise Unavailable("expired")

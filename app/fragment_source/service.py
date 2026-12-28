@@ -131,7 +131,19 @@ class Service:
             raise ReviewError("estimate", "timeout", "unknown") from None
         except ReviewError as exc:
             if exc.reason == "unknown" and exc.code in {
-                "estimate_message",
+                "estimate_message_count",
+                "estimate_message_state_init",
+                "estimate_message_payload",
+                "estimate_message_size",
+                "estimate_message_amount",
+                "estimate_message_destination",
+                "estimate_message_boc",
+                "estimate_message_cell",
+                "estimate_message_opcode",
+                "estimate_message_title",
+                "estimate_message_separator",
+                "estimate_message_reference",
+                "estimate_message_encoding",
                 "estimate_wallet",
                 "estimate_rpc",
                 "estimate_fee",

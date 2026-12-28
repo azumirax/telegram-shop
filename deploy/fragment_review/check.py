@@ -11,6 +11,7 @@ from uuid import uuid4
 import httpx
 from ton_core import (
     Cell,
+    InternalMessage,
     NetworkGlobalID,
     PublicKey,
     StateInit,
@@ -19,7 +20,7 @@ from ton_core import (
     begin_cell,
 )
 
-from app.fragment_source import Invoice, Product, prepare_transaction
+from app.fragment_source import Invoice, Kind, Product, prepare_transaction
 from app.fragment_source.client import ReviewError
 from app.fragment_source.connection import Unavailable
 from app.fragment_source.inspection import (
@@ -192,6 +193,71 @@ class EstimateTest(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(Unavailable):
                 _message(self.invoice())
 
+    def test_public_comment_formats_preserve_body(self) -> None:
+        cases: list[tuple[Kind, int, bytes]] = [
+            ("stars", 50, b"50 Telegram Stars"),
+            ("premium", 3, b"Telegram Premium for 3 months"),
+            ("premium", 6, b"Telegram Premium for 6 months"),
+            ("premium", 12, b"Telegram Premium for 1 year"),
+        ]
+        for kind, amount, title in cases:
+            self.quote = replace(
+                self.quote, product=Product(kind, "demo_account", amount)
+            )
+            for separator in (b" ", b"\n", bytes.fromhex("200a0a")):
+                with self.subTest(kind=kind, amount=amount, separator=separator):
+                    data = bytes(4) + title + separator + b"Ref#Abc123xyZ"
+                    body = begin_cell().store_bytes(data).end_cell()
+                    invoice = self.invoice({**self.row, "payload": _encode(body)})
+                    with patch(
+                        "deploy.fragment_review.InternalMessage", wraps=InternalMessage
+                    ) as encode:
+                        message = _message(invoice)
+                    self.assertEqual(message.send_mode, 3)
+                    original = encode.call_args.kwargs["body"]
+                    self.assertEqual(original.hash, body.hash)
+                    self.assertEqual(original.bits.tobytes(), data)
+                    self.assertEqual(invoice.messages[0].payload, body.to_boc())
+
+    async def test_wrong_comment_never_leaves_estimator(self) -> None:
+        title = bytes(4) + b"50 Telegram Stars"
+        suffix = b"Ref#demo12345"
+        for data, reason in [
+            (b"\0\0\0\1" + title[4:] + b" " + suffix, "opcode"),
+            (bytes(4) + b"51 Telegram Stars \n\n" + suffix, "title"),
+            (title + b" \n\nRef#demo1234", "reference"),
+            (title + b" \n\nRef#demo123456", "reference"),
+            (title + b" \n\nRef#demo_2345", "reference"),
+            (title + b" \n\n" + suffix + b"\n", "reference"),
+            (title + b" \n\n" + suffix + suffix, "reference"),
+            (title + b" \n\n" + suffix + b"\0", "reference"),
+            *(
+                (title + sep + suffix, "separator")
+                for sep in (
+                    b"",
+                    b"  ",
+                    b"\t",
+                    b"\r\n",
+                    b"\n\n",
+                    b" \n",
+                    b"  \n\n",
+                    b" \n\n\n",
+                    b"\xc2\xa0",
+                )
+            ),
+        ]:
+            body = begin_cell().store_bytes(data).end_cell()
+            item = self.invoice({**self.row, "payload": _encode(body)})
+            with (
+                self.subTest(reason=reason),
+                patch("deploy.fragment_review._post") as rpc,
+                self.assertRaises(ReviewError) as error,
+            ):
+                await self.estimate()(item, self.digest(item))
+            self.assertEqual(error.exception.code, "estimate_message_" + reason)
+            self.assertEqual(str(error.exception), "unknown")
+            rpc.assert_not_called()
+
     def test_messages(self) -> None:
         nested = (
             begin_cell()
@@ -240,7 +306,10 @@ class EstimateTest(unittest.IsolatedAsyncioTestCase):
             rpc.assert_awaited_once_with("getAddressInformation", self.address, 4)
 
     async def test_unsigned_network_verified_with_live_contract_checks(self) -> None:
-        raw = self.invoice().raw
+        self.quote = replace(self.quote, product=Product("premium", "demo_account", 12))
+        data = bytes(4) + b"Telegram Premium for 1 year \n\nRef#demo12345"
+        body = begin_cell().store_bytes(data).end_cell()
+        raw = self.invoice({**self.row, "payload": _encode(body)}).raw
         tx = raw["transaction"]
         assert isinstance(tx, dict)
         del tx["network"]
@@ -308,7 +377,7 @@ class EstimateTest(unittest.IsolatedAsyncioTestCase):
         item = self.invoice()
         estimate = self.estimate()
         cases: list[tuple[Invoice, list[object], str]] = [
-            (unsupported, [], "estimate_message"),
+            (unsupported, [], "estimate_message_opcode"),
             (item, [{}], "estimate_wallet"),
             (item, [self.info, Unavailable("offline")], "estimate_rpc"),
             (item, [self.info, {}], "estimate_fee"),

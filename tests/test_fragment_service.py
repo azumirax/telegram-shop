@@ -165,6 +165,15 @@ def test_wrong_user_with_same_token_stops_before_initialization() -> None:
         (TimeoutError("private"), "estimate_timeout"),
         (Unavailable("expired"), "estimate_clock"),
         (ReviewError("estimate", "rpc", "unknown"), "estimate_rpc"),
+        (
+            ReviewError("estimate_message", "separator", "unknown"),
+            "estimate_message_separator",
+        ),
+        (
+            ReviewError("estimate_message", "reference", "unknown"),
+            "estimate_message_reference",
+        ),
+        (ReviewError("estimate_message", "echo", "unknown"), None),
         (ReviewError("init", "reference"), None),
         (ValueError("private"), None),
     ],
