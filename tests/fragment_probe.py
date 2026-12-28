@@ -104,7 +104,11 @@ async def exercise(engine: AsyncEngine) -> None:
                 **props,
             }
         )
-        await commit(shop, owner, body, sales)
+        decision = None
+        if body.order_id is not None:
+            async with user() as account:
+                decision = (await sales.read(account, body.order_id)).decision_hash
+        await commit(shop, owner, body, sales, decision=decision)
 
     async def quote(product: Product) -> UUID:
         async with user() as account:

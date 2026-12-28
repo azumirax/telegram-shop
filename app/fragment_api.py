@@ -8,6 +8,7 @@ from uuid import UUID
 from fastapi import APIRouter, Request
 from pydantic import UUID4, Field, field_validator, model_validator
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.finance_api import Confirmed
 from app.fragment_dispatch import Dispatcher, release
@@ -72,11 +73,16 @@ class Change(Confirmed):
             {**(self.supply or {}), "confirmed": True, "reason": self.reason}
         )
 
-    def intent(self) -> dict[str, object]:
-        return {
+    def intent(self, decision: str | None = None) -> dict[str, object]:
+        intent: dict[str, object] = {
             "scope": "sales",
             "change": self.model_dump(mode="json", exclude={"proof"}),
         }
+        if self.order_id is not None:
+            if not decision:
+                raise ConflictError
+            intent["decision"] = decision
+        return intent
 
 
 class Verified(Change):
@@ -227,22 +233,42 @@ async def status(request: Request, user: Current, body: Lookup) -> dict[str, obj
     return await report(shop, user.actor_id, body.order_id)
 
 
+async def _decision(request: Request, db: AsyncConnection, body: Change) -> str | None:
+    if body.order_id is None:
+        return None
+    worker = _worker(request)
+    try:
+        account = await worker.account(db, body.order_id)
+    except LookupError:
+        raise PermissionError from None
+    sale = await worker.sales.read(account, body.order_id)
+    if not sale.needs_approval or sale.approval_blocked:
+        raise ConflictError
+    return sale.decision_hash
+
+
 @router.post("/challenge")
 async def challenge(request: Request, user: Current, body: Change) -> dict[str, object]:
     shop = _shop(request)
     async with shop.engine.begin() as db:
         await trial_owner(shop, db, user.actor_id)
+        decision = await _decision(request, db, body)
         version = await current(db, lock=True)
         if version.revision != body.revision:
             raise ConflictError
         if body.action == "resume":
             version.resume_cause()
-    result: dict[str, object] = await _proof(request).begin(user, body.intent())
+    result: dict[str, object] = await _proof(request).begin(user, body.intent(decision))
     return result
 
 
 async def commit(
-    shop: Shop, actor: int, body: Change, sales: Sales | None = None
+    shop: Shop,
+    actor: int,
+    body: Change,
+    sales: Sales | None = None,
+    *,
+    decision: str | None = None,
 ) -> None:
     async with shop.engine.begin() as db:
         await trial_owner(shop, db, actor)
@@ -252,14 +278,23 @@ async def commit(
             account = await Dispatcher(shop, sales).account(db, body.order_id)
             sale = await sales.read(account, body.order_id)
             v = await current(db, lock=True)
-            if not sale.needs_approval or body.revision != v.revision:
+            if (
+                not sale.needs_approval
+                or sale.approval_blocked
+                or body.revision != v.revision
+                or decision != sale.decision_hash
+            ):
                 raise ConflictError
             if body.action == "approve":
                 if (await _now(db)) >= sale.order.expires_at:
                     raise ConflictError
                 await sales.recheck(db, v, sale)
                 await audit(
-                    db, actor, body.order_id, "approved", {"reason": body.reason}
+                    db,
+                    actor,
+                    body.order_id,
+                    "approved",
+                    {"reason": body.reason, "decision": decision},
                 )
             else:
                 await release(account, sale, "declined", body.reason)
@@ -301,10 +336,15 @@ async def change(request: Request, user: Current, body: Verified) -> dict[str, o
     shop = _shop(request)
     async with shop.engine.begin() as db:
         await trial_owner(shop, db, user.actor_id)
-    await _proof(request).verify(user, body.intent(), body.proof)
+        decision = await _decision(request, db, body)
+    await _proof(request).verify(user, body.intent(decision), body.proof)
     if await _auth(request).session(request) != user:
         raise PermissionError
     await commit(
-        shop, user.actor_id, body, _worker(request).sales if body.order_id else None
+        shop,
+        user.actor_id,
+        body,
+        _worker(request).sales if body.order_id else None,
+        decision=decision,
     )
     return await report(shop, user.actor_id)

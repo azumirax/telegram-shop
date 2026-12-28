@@ -3,7 +3,7 @@
 import base64
 import json
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta
 from fractions import Fraction
 from hashlib import sha256
@@ -101,6 +101,7 @@ class Sale:
     offer: Offer
     invoice: Invoice
     needs_approval: bool
+    approval_blocked: bool = False
 
     @property
     def nano(self) -> int:
@@ -117,6 +118,24 @@ class Sale:
             + self.order.payment_id.bytes
             + json.dumps(self.invoice.raw, sort_keys=True).encode()
         ).digest()
+
+    @property
+    def decision_hash(self) -> str:
+        """تعهد به سفارش، فاکتور و سقف کامل. فقط اثر آن در تایید مالک ثبت می‌شود."""
+        scope = {
+            "invoice": self.digest.hex(),
+            "wallet": str(PURCHASE_WALLET),
+            "owner": self.order.user_id,
+            "revision": self.revision,
+            "product": asdict(self.product),
+            "offer": asdict(self.offer),
+            "required": self.invoice.required_nanoton,
+            "total": self.order.total,
+        }
+        return sha256(
+            b"fragment:decision:v1:"
+            + json.dumps(scope, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
 
 
 async def _risk(
@@ -247,8 +266,10 @@ class Sales:
         row = (
             await action.db.execute(
                 text("""
-            SELECT s.*,p.value,EXISTS(SELECT FROM shop.fragment_audit WHERE order_id=s.order_id AND reason='approved') approved
+            SELECT s.*,p.value,a.id IS NOT NULL AS approved,a.actor AS approver,
+                   a.detail->>'decision' AS decision
             FROM shop.fragment_sales s JOIN shop.fragment_policy p USING(revision)
+            LEFT JOIN shop.fragment_audit a ON a.order_id=s.order_id AND a.reason='approved'
             WHERE s.order_id=:id AND s.wallet=:wallet
         """),
                 {"id": key, "wallet": PURCHASE_WALLET},
@@ -280,16 +301,21 @@ class Sales:
             != order.expires_at
         ):
             raise ValueError("Invoice mismatch")
-        return Sale(
+        sale = Sale(
             order,
             item,
             row.revision,
             offer,
             expected,
             order.state == Stage.RESERVED
-            and not row.approved
             and expected.required_nanoton > policy.auto_nano,
         )
+        if not sale.needs_approval or not row.approved:
+            return sale
+        # تصمیم ثبت‌شده تغییرناپذیر است. رزرو قدیمی تا انقضا امکان اقدام تازه ندارد.
+        if row.approver != order.user_id or row.decision != sale.decision_hash:
+            return replace(sale, approval_blocked=True)
+        return replace(sale, needs_approval=False)
 
     async def recheck(
         self, db: AsyncConnection, version: Version, sale: Sale

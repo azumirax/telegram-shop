@@ -180,9 +180,14 @@ class OrderStore:
             approved = await db.scalar(
                 text("""
                 SELECT EXISTS(SELECT FROM shop.fragment_audit
-                 WHERE order_id=:key AND actor=:actor AND reason='approved')
+                 WHERE order_id=:key AND actor=:actor AND reason='approved'
+                   AND detail->>'decision'=:decision)
                 """),
-                {"key": key, "actor": self.worker.actor},
+                {
+                    "key": key,
+                    "actor": self.worker.actor,
+                    "decision": sale.decision_hash,
+                },
             )
             _require(
                 approved is True

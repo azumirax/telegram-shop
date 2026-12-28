@@ -21,6 +21,7 @@ from .order_store import OrderStore, demo_target
 class ChainResult:
     payment: UUID
     transaction: bytes
+    signed_digest: bytes
     sender_hash: bytes
     seqno: int
     invoice_hash: bytes
@@ -33,6 +34,8 @@ class ChainResult:
     def matches(self, sale: Sale, claim: Claim) -> bool:
         return (
             self.payment == claim.payment
+            and type(self.signed_digest) is bytes
+            and self.signed_digest == claim.digest
             and self.sender_hash == claim.wallet
             and type(self.seqno) is int
             and self.seqno == claim.seqno
@@ -115,6 +118,44 @@ async def _remember(
     return True
 
 
+async def _submitted(db: AsyncConnection, sale: Sale, claim: Claim) -> bool:
+    """قصد ارسال ثبت‌شده لازم است. قطع پاسخ گیرنده مانع پیگیری نمی‌شود."""
+    rows = (
+        await db.execute(
+            text("""
+            SELECT actor,reason,detail FROM shop.fragment_audit
+            WHERE order_id=:key AND reason IN ('offline_submit','offline_submitted')
+            ORDER BY id
+            """),
+            {"key": sale.order.id},
+        )
+    ).all()
+    if not rows or claim.digest is None:
+        return False
+    if [row.reason for row in rows] not in (
+        ["offline_submit"],
+        ["offline_submit", "offline_submitted"],
+    ):
+        return False
+    first = rows[0].detail
+    if not isinstance(first, dict) or not isinstance(first.get("submission"), str):
+        return False
+    try:
+        submission = UUID(first["submission"])
+    except ValueError:
+        return False
+    return (
+        submission.version == 4
+        and first
+        == {
+            "submission": str(submission),
+            "attempt": str(claim.attempt),
+            "digest": claim.digest.hex(),
+        }
+        and all(row.actor == sale.order.user_id and row.detail == first for row in rows)
+    )
+
+
 async def reconcile(
     store: OrderStore, payment: UUID, result: ChainResult | ProductResult
 ) -> Stage:
@@ -130,6 +171,9 @@ async def reconcile(
         if claim is None or claim.digest is None:
             return Stage.UNKNOWN
         await current(db, lock=True)
+        if not await _submitted(db, sale, claim):
+            await review_once(db, worker.actor, key)
+            return Stage.UNKNOWN
         if claim.reference != sha256(
             sale.invoice.req_id.encode()
         ).digest() or not await _remember(db, sale, claim, result):
@@ -143,7 +187,11 @@ async def reconcile(
             """),
             {"key": key, "attempt": str(claim.attempt)},
         )
-        proofs = {row.reason: row.detail for row in rows}
+        records = rows.all()
+        proofs = {row.reason: row.detail for row in records}
+        if len(records) != len(proofs):
+            await fault(db, worker.actor, key, security=True)
+            return Stage.UNKNOWN
         if len(proofs) != 2:
             await review_once(db, worker.actor, key)
             return Stage.UNKNOWN

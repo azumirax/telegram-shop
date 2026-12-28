@@ -19,13 +19,13 @@ from app.config import Settings
 from app.customers import CustomerAction, locked_profile
 from app.fragment_api import Change, commit
 from app.fragment_dispatch import Dispatcher
-from app.fragment_policy import PURCHASE_WALLET, current, save, used
+from app.fragment_policy import PURCHASE_WALLET, audit, current, save, used
 from app.fragment_sales import Sale, Sales
 from app.fragment_source import Product
 from app.orders import Stage
 from app.private_data import PrivateData
 from app.rules import Method, change_policy, load_policy
-from app.shop import Shop
+from app.shop import ConflictError, Shop
 from app.ton_sales import inventory, record_stock
 from app.wallet import manual_credit, statement
 
@@ -336,7 +336,7 @@ async def _recovery(worker: Dispatcher, sale: Sale, secret: SecretStr) -> None:
 
 async def exercise(engine: AsyncEngine, case: str = "stars") -> None:
     secret = SecretStr(secrets.token_hex(32))
-    item = CASES["stars" if case in ("crash", "send_lost") else case][0]
+    item = CASES["stars" if case in ("crash", "send_lost", "unbound") else case][0]
     worker, sale = await _prepare(engine, item, secret)
     device = OfflineDevice()
     data = _witness(sale, device)
@@ -346,20 +346,43 @@ async def exercise(engine: AsyncEngine, case: str = "stars") -> None:
     # حتی با شاهد محلی، تایید سفارش بالای سقف خودکار باید در موتور ثبت شده باشد.
     await _reject(store, device, payment, "paused")
     assert await store.event(payment) is None
-    await commit(
-        worker.shop,
-        OWNER,
-        Change.model_validate(
-            {
-                "action": "approve",
-                "revision": str(sale.revision),
-                "order_id": key,
-                "confirmed": True,
-                "reason": "آزمون",
-            }
-        ),
-        worker.sales,
+    approve = Change.model_validate(
+        {
+            "action": "approve",
+            "revision": str(sale.revision),
+            "order_id": key,
+            "confirmed": True,
+            "reason": "آزمون",
+        }
     )
+    if case == "unbound":
+        for invalid in (None, bytes(32).hex()):
+            try:
+                await commit(
+                    worker.shop, OWNER, approve, worker.sales, decision=invalid
+                )
+            except ConflictError:
+                pass
+            else:
+                raise AssertionError
+        async with engine.begin() as db:
+            assert not await db.scalar(
+                text("SELECT count(*) FROM shop.fragment_audit WHERE reason='approved'")
+            )
+            # شبیه‌سازی تایید قدیمی که اثر تصمیم به آن متصل نیست.
+            await audit(db, OWNER, key, "approved", {"reason": "آزمون"})
+        await _reject(store, device, payment, "paused")
+        assert not await worker.claim(key)
+        assert await store.event(payment) is None
+        async with engine.begin() as db:
+            account = await worker.account(db, key)
+            funds = await statement(account, sandbox=True)
+            assert funds.matches and funds.purchase_hold == sale.order.total
+            assert (await inventory(db, PURCHASE_WALLET)).held == data.approval.reserved
+            assert not await db.scalar(text("SELECT count(*) FROM shop.order_results"))
+        print("تایید نامنطبق و قدیمی پیش از امضا رد شدند و هر دو رزرو باقی ماندند.")
+        return
+    await commit(worker.shop, OWNER, approve, worker.sales, decision=sale.decision_hash)
     if case == "crash":
         await _recovery(worker, sale, secret)
         return
@@ -381,6 +404,38 @@ async def exercise(engine: AsyncEngine, case: str = "stars") -> None:
     assert sum(isinstance(item, Stop) for item in results) == 1
     event = await store.event(payment)
     assert event and event.digest is not None and event.digest in results
+    chain = ChainResult(
+        payment,
+        secrets.token_bytes(32),
+        event.digest,
+        event.wallet,
+        event.seqno,
+        event.invoice_hash,
+        data.approval.amounts,
+        sale.offer.fee,
+        -3,
+        True,
+        False,
+    )
+    product = ProductResult(
+        payment,
+        payment.hex,
+        item,
+        data.order.target_id,
+        secrets.token_bytes(32),
+        item.winners is not None,
+        True,
+    )
+    # حتی دو نتیجه ظاهرا معتبر پیش از ثبت قصد ارسال مجوز تسویه نیستند.
+    assert await reconcile(store, payment, chain) == Stage.UNKNOWN
+    assert await reconcile(store, payment, product) == Stage.UNKNOWN
+    async with engine.begin() as db:
+        assert not await db.scalar(
+            text("""
+            SELECT count(*) FROM shop.fragment_audit
+            WHERE reason IN ('offline_chain','offline_product')
+        """)
+        )
     try:
         await store.record(replace(event, digest=None), event.digest)
     except Stop:
@@ -404,28 +459,8 @@ async def exercise(engine: AsyncEngine, case: str = "stars") -> None:
     await worker.simulate_once(key)
     await worker.simulate_delivery(key)
     assert await worker.process(key) == Stage.UNKNOWN
-    chain = ChainResult(
-        payment,
-        secrets.token_bytes(32),
-        event.wallet,
-        event.seqno,
-        event.invoice_hash,
-        data.approval.amounts,
-        sale.offer.fee,
-        -3,
-        True,
-        False,
-    )
-    product = ProductResult(
-        payment,
-        payment.hex,
-        item,
-        data.order.target_id,
-        secrets.token_bytes(32),
-        item.winners is not None,
-        True,
-    )
     for bad_chain in (
+        replace(chain, signed_digest=bytes(32)),
         replace(chain, bounced=True),
         replace(chain, finalized=False),
         replace(chain, seqno=8),
