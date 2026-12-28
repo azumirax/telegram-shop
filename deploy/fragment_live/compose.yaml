@@ -1,0 +1,88 @@
+name: starino-fragment
+x-worker: &worker
+  image: starino-fragment:${REVISION:?}
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  ulimits:
+    core: 0
+  pids_limit: 64
+  mem_limit: 384m
+  tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=8m,mode=1777"]
+  restart: on-failure
+  logging:
+    driver: none
+  depends_on:
+    postgres:
+      condition: service_healthy
+  healthcheck:
+    test: ["CMD","python","-E","-s","-B","-m","deploy.fragment_live","health"]
+    interval: 30s
+    timeout: 12s
+    start_period: 30s
+    retries: 3
+  networks: [private, outbound]
+
+services:
+  postgres:
+    image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
+    restart: on-failure
+    logging:
+      driver: none
+    command: ["postgres", "-c", "log_min_error_statement=panic", "-c", "log_parameter_max_length_on_error=0"]
+    environment:
+      POSTGRES_DB: shop
+      POSTGRES_PASSWORD_FILE: /run/pg/pass
+    networks: [private]
+    volumes:
+      - data:/var/lib/postgresql/data
+      - /run/starino-fragment/pg:/run/pg:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "shop"]
+      interval: 4s
+      timeout: 3s
+      retries: 8
+  monitor:
+    <<: *worker
+    user: "${CONNECT_UID:?}:${CONNECT_UID:?}"
+    environment:
+      CREDENTIALS_DIRECTORY: /run/secrets
+      REQUEST_TIMEOUT: "25"
+      REQUEST_SPACING: "1.25"
+      RATE_FLOOR: "300"
+      APPROVAL_TIMEOUT: "180"
+      SESSION_TTL: "86400"
+      CHECK_INTERVAL: "300"
+      FEE_INTERVAL: "1.25"
+      FEE_TIMEOUT: "6"
+      FEE_TTL: "30"
+    volumes:
+      - /run/starino-fragment/monitor:/run/secrets:ro
+      - /var/lib/starino-fragment/session:/state
+  notify:
+    <<: *worker
+    user: "${NOTICE_UID:?}:${NOTICE_UID:?}"
+    environment:
+      CREDENTIALS_DIRECTORY: /run/secrets
+    volumes:
+      - /run/starino-fragment/notify:/run/secrets:ro
+    command: ["python","-E","-s","-B","-m","deploy.fragment_live","notify"]
+  migrate:
+    profiles: ["init"]
+    image: starino-fragment:${REVISION:?}
+    user: "${CONNECT_UID:?}:${CONNECT_UID:?}"
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    environment:
+      SHOP_ENVIRONMENT: staging
+    networks: [private]
+    volumes:
+      - /run/starino-fragment/init:/run/init:ro
+    command: ["sh","-ec","export SHOP_DB_PASSWORD=$$(cat /run/init/pass) SHOP_REDIS_PASSWORD=$$(cat /run/init/pad); exec alembic upgrade head"]
+networks:
+  private:
+    internal: true
+  outbound: {}
+volumes:
+  data: {}

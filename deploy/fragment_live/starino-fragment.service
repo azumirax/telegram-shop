@@ -1,0 +1,23 @@
+[Unit]
+Description=Starino staging Fragment connection (no payments)
+Requires=docker.service
+After=docker.service network-online.target
+PartOf=docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/opt/starino-fragment
+RuntimeDirectory=starino-fragment
+RuntimeDirectoryMode=0700
+UMask=0077
+LimitCORE=0
+LoadCredentialEncrypted=fragment.bundle:/etc/credstore.encrypted/starino-fragment.bundle
+ExecStart=/usr/bin/python3 -I -B manage.py up
+ExecStop=/usr/bin/docker compose down --timeout 20
+TimeoutStartSec=180
+TimeoutStopSec=90
+
+[Install]
+WantedBy=multi-user.target

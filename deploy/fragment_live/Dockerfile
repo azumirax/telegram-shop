@@ -13,7 +13,7 @@ COPY migrations migrations
 COPY app app
 COPY deploy/fragment_review deploy/fragment_review
 COPY deploy/fragment_live deploy/fragment_live
-RUN chmod -R a+rX app migrations deploy && chmod a+r alembic.ini
+RUN chmod -R a+rX app migrations deploy && chmod a+r alembic.ini pyproject.toml
 USER 10001:10001
 FROM base AS verify
 USER root

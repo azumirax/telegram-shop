@@ -1,0 +1,79 @@
+"""فرمان‌های خصوصی و فرایندهای بدون درگاه عمومی."""
+
+import asyncio
+import logging
+import os
+import sys
+import time
+from pathlib import Path
+
+from aiogram import Bot
+from sqlalchemy import URL, text
+from sqlalchemy.ext.asyncio import create_async_engine
+
+from app.shop import Shop
+from app.ton_notices import deliver_next
+from deploy.fragment_live.console import client
+from deploy.fragment_live.profile import STATE, credential
+from deploy.fragment_live.runtime import monitor
+
+
+async def run(action: str) -> int:
+    if action == "health":
+        stamp = Path("/tmp/monitor")
+        return int(
+            not 0 <= time.time() - (await asyncio.to_thread(stamp.stat)).st_mtime < 90
+        )
+    if action == "status":
+        reader, writer = await asyncio.open_unix_connection(STATE / "control.sock")
+        writer.write(b"status\n")
+        await writer.drain()
+        print((await asyncio.wait_for(reader.readline(), 4)).decode().strip())
+        writer.close()
+        await writer.wait_closed()
+        return 0
+    if action in ("login", "refresh", "review", "lookup", "revoke", "check"):
+        return await client(action)
+    if action not in ("monitor", "notify"):
+        return 2
+    owner = int(await asyncio.to_thread(credential, "owner"))
+    engine = create_async_engine(
+        URL.create(
+            "postgresql+asyncpg",
+            username=action,
+            password=await asyncio.to_thread(credential, "password"),
+            host="postgres",
+            database="shop",
+        ),
+        hide_parameters=True,
+        pool_pre_ping=True,
+        connect_args={"timeout": 5, "command_timeout": 12},
+    )
+    try:
+        shop = Shop(engine, owner, None, "مالک", "همکار", trial_owner_id=owner)
+        async with engine.connect() as db:
+            if await db.scalar(
+                text("SELECT has_table_privilege(current_user,'shop.orders','INSERT')")
+            ):
+                raise PermissionError
+        if action == "monitor":
+            await monitor(shop)
+        else:
+            async with Bot(await asyncio.to_thread(credential, "bot")) as bot:
+                while True:
+                    await deliver_next(shop, bot, "")
+                    await asyncio.to_thread(Path("/tmp/monitor").touch)
+                    await asyncio.sleep(10)
+    finally:
+        await engine.dispose()
+    return 0
+
+
+if __name__ == "__main__":
+    logging.disable(logging.CRITICAL)
+    os.umask(0o077)
+    try:
+        raise SystemExit(asyncio.run(run(sys.argv[1])))
+    except (KeyboardInterrupt, Exception):  # noqa: BLE001 - خطای فرایند نباید داده خصوصی را افشا کند
+        print("stopped", file=sys.stderr)
+        raise SystemExit(1) from None

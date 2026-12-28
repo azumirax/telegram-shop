@@ -1,0 +1,279 @@
+"""یک نویسنده، یک حساب و یک صف اعلان روی پایگاه مجزای آزمایش."""
+
+import asyncio
+import json
+import os
+import time
+from contextlib import suppress
+from pathlib import Path
+
+from pydantic import SecretStr
+from sqlalchemy import text
+
+from app.access import _validate_user_id
+from app.fragment_connection_notice import ConnectionNotices
+from app.fragment_intents import Intents
+from app.fragment_review import ReviewOrders
+from app.fragment_source import Product
+from app.fragment_source.client import _principal
+from app.fragment_source.connection import Connection, Readiness, Unavailable
+from app.fragment_source.live import LiveIdentity
+from app.fragment_source.monitor import Monitor
+from app.fragment_source.oauth import telegram
+from app.fragment_source.service import Service
+from app.fragment_source.session import Answer, Challenge, Identity, ServerSession
+from app.fragment_source.transport import Wire
+from app.fragment_source.vault import Vault, _credential
+from app.private_data import PrivateData
+from app.shop import Shop
+from deploy.fragment_live import bridge
+from deploy.fragment_live.console import SOCKET, Console
+from deploy.fragment_live.profile import STATE, Profile, Profiles, credential
+from deploy.fragment_review import ToncenterEstimate, destinations, resolve_payer
+
+
+class Runtime:
+    def __init__(self, shop: Shop, profiles: Profiles):
+        self.shop = shop
+        self.profiles = profiles
+        self.intents = Intents(
+            shop, PrivateData(SecretStr(credential("intents.key"))), shop.trial_owner_id
+        )
+        self.notices = ConnectionNotices(shop)
+        self.lock = asyncio.Lock()
+        self.profile: Profile | None = None
+        self.monitor: Monitor | None = None
+        self.subject: LiveIdentity | None = None
+        self.interval = int(os.environ["CHECK_INTERVAL"])
+        self.stage = "start"
+        self.last = 0
+
+    async def activate(self, profile: Profile) -> None:
+        identity = profile.identity
+        payer = identity.payer
+        vault = await Vault.from_service(
+            STATE, telegram_id=identity.telegram_id, address=payer.address
+        )
+        control = Connection(
+            timeout=float(os.environ["REQUEST_TIMEOUT"]),
+            spacing=float(os.environ["REQUEST_SPACING"]),
+            rate_floor=float(os.environ["RATE_FLOOR"]),
+            on_stop=self.notices,
+        )
+        wire = Wire(control, vault)
+        subject = LiveIdentity(identity, wire, profile.binding)
+        session = ServerSession(
+            wire,
+            identity,
+            identify=subject,
+            device=profile.device,
+            lifetime=int(os.environ["SESSION_TTL"]),
+            approval_timeout=int(os.environ["APPROVAL_TIMEOUT"]),
+        )
+        self.profile, self.subject = profile, subject
+        self.monitor = Monitor(session, self.notices, interval=self.interval)
+
+    async def enroll(self, console: Console) -> None:
+        self.stage = "account"
+        user = int(await console.ask("شناسه عددی تلگرام حساب اختصاصی فرگمنت"))
+        _validate_user_id(user)
+        address = await console.ask("نشانی عمومی کیف خرید V5R1")
+        app = await console.ask("نام برنامه کیف از میان " + ", ".join(bridge.BRIDGES))
+        if app not in bridge.BRIDGES:
+            raise Unavailable("session")
+        self.stage = "v5r1"
+        payer = await resolve_payer(
+            address, timeout=float(os.environ["REQUEST_TIMEOUT"])
+        )
+        profile = Profile(Identity(user, payer), app)
+        await self.profiles.store(profile)
+        await self.activate(profile)
+
+    async def login(self, console: Console, refresh: bool) -> None:
+        if not self.monitor or not self.subject or not self.profile:
+            raise Unavailable("session")
+        subject, profile = self.subject, self.profile
+        session = self.monitor.session
+        if not refresh and session.connection.state == Readiness.READY:
+            raise Unavailable("changed")
+        device = None
+
+        async def approve(challenge: Challenge) -> Answer:
+            nonlocal device
+            self.stage = "wallet_approval"
+            answer = await bridge.connect(
+                subject.wire, challenge, session.payer, profile.wallet, console.qr
+            )
+            await console.send("پاسخ کیف دریافت شد", "clear")
+            self.stage = "wallet_verification"
+            device = answer.device
+            return answer
+
+        async def oauth() -> str:
+            self.stage = "telegram_approval"
+            result = await telegram(
+                subject.wire, profile.identity.telegram_id, console.qr
+            )
+            await console.send("پاسخ امضاشده تلگرام تایید شد", "clear")
+            self.stage = "fragment_login"
+            subject.oauth_verified = True
+            return result
+
+        if not refresh:
+            subject.binding = ""
+            subject.oauth_verified = False
+        self.stage = "challenge"
+        async with self.notices.monitor(session.connection):
+            if refresh:
+                await session.connect("refresh", wallet=approve)
+            else:
+                await session.connect("login", wallet=approve, telegram=oauth)
+            if not device or not subject.binding:
+                await session.revoke()
+                raise Unavailable("session")
+            profile.binding = subject.binding
+            profile.device = dict(device)
+            try:
+                await self.profiles.store(profile)
+            except BaseException:
+                await session.revoke()
+                raise
+            self.last = int(time.time())
+
+    async def reviews(self, console: Console, *, lookup: bool) -> None:
+        if not self.monitor:
+            raise Unavailable("session")
+        session = self.monitor.session
+        session.connection.check()
+        service = Service(session, self.intents)
+        orders = ReviewOrders(service, self.intents, session.identity)
+        username = await console.ask("نام کاربری عمومی همین حساب بدون @")
+        products = [
+            Product("stars", username, 50),
+            *(Product("premium", username, n) for n in (3, 6, 12)),
+        ]
+        async with self.notices.monitor(session.connection):
+            for product in products:
+                self.stage = f"{product.kind}_{product.amount}"
+                status = await orders.lookup(product)
+                if lookup or status != "new":
+                    await console.send(f"{self.stage} {status}")
+                    continue
+                price = _principal(
+                    await console.ask(
+                        f"{self.stage}  قیمت دقیق فعلی TON از خلاصه Fragment"
+                    )
+                )
+                fee = _principal(await console.ask("سقف هزینه شبکه برای بررسی به TON"))
+                total = _principal(await console.ask("سقف کل بررسی به TON"))
+                result = await orders.review(
+                    product,
+                    price=price,
+                    allowed_destinations=destinations(),
+                    fee_limit=fee,
+                    total_limit=total,
+                    estimator=lambda q: ToncenterEstimate(
+                        session.identity,
+                        q,
+                        ttl=int(os.environ["FEE_TTL"]),
+                        interval=float(os.environ["FEE_INTERVAL"]),
+                        timeout=float(os.environ["FEE_TIMEOUT"]),
+                    ),
+                )
+                await console.send(json.dumps(result.summary()))
+                if result.review:
+                    for msg in result.review.messages:
+                        await console.send(
+                            f"مقصد خصوصی  {msg.address}  {msg.amount_nanoton} nTON"
+                        )
+
+    def status(self) -> str:
+        if not self.monitor:
+            return "owner_setup_required"
+        return f"{self.monitor.session.connection.state.value} checked={self.last} payments=off"
+
+    async def execute(self, console: Console, action: str) -> None:
+        if action == "status":
+            await console.send(self.status(), "ok")
+            return
+        if self.lock.locked():
+            await console.send("busy", "failed")
+            return
+        async with self.lock:
+            self.stage = "setup"
+            if action == "login" and self.monitor is None:
+                await self.enroll(console)
+            if not self.monitor:
+                raise Unavailable("session")
+            session = self.monitor.session
+            if action in ("login", "refresh"):
+                await self.login(console, action == "refresh")
+            elif action == "revoke":
+                await session.revoke()
+                await self.notices.flush()
+            elif action == "check":
+                self.stage = "identity"
+                async with self.notices.monitor(session.connection):
+                    if session.connection.state == Readiness.READY:
+                        await session.heartbeat()
+                    else:
+                        await session.connect("restore")
+                    self.last = int(time.time())
+            elif action in ("review", "lookup"):
+                await self.reviews(console, lookup=action == "lookup")
+            else:
+                raise Unavailable("changed")
+            await console.send(self.status(), "ok")
+
+    async def handle(
+        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> None:
+        console = Console(reader, writer)
+        try:
+            async with asyncio.timeout(900):
+                action = (await asyncio.wait_for(reader.readline(), 5)).decode().strip()
+                await self.execute(console, action)
+        except Exception as exc:  # noqa: BLE001 - فقط مرحله و دلیل ثابت مجازند
+            reason = exc.reason if isinstance(exc, Unavailable) else "unavailable"
+            with suppress(ConnectionError):
+                await console.send(f"stopped {self.stage} {reason}", "failed")
+        finally:
+            writer.close()
+            with suppress(ConnectionError):
+                await writer.wait_closed()
+
+    async def run(self) -> None:
+        async with self.profiles.writer():
+            profile = await self.profiles.read()
+            if profile:
+                await self.activate(profile)
+                if self.monitor:
+                    await self.monitor.tick()
+                    if self.monitor.session.connection.state == Readiness.READY:
+                        self.last = int(time.time())
+            await asyncio.to_thread(SOCKET.unlink, missing_ok=True)
+            server = await asyncio.start_unix_server(self.handle, SOCKET, limit=512)
+            async with server:
+                while True:
+                    async with self.shop.engine.connect() as db:
+                        await db.execute(text("SELECT 1"))
+                    await asyncio.to_thread(Path("/tmp/monitor").touch)
+                    if (
+                        self.monitor
+                        and not self.lock.locked()
+                        and time.time() - self.last >= self.interval
+                    ):
+                        async with self.lock:
+                            state = await self.monitor.tick()
+                            self.last = int(time.time())
+                            if state != Readiness.READY:
+                                self.last = 0
+                    await asyncio.sleep(min(self.interval, 15))
+
+
+async def monitor(shop: Shop) -> None:
+    profiles = Profiles(
+        STATE, await asyncio.to_thread(_credential), f"profile:v1:{shop.trial_owner_id}"
+    )
+    runtime = await asyncio.to_thread(Runtime, shop, profiles)
+    await runtime.run()
