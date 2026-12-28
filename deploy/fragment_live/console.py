@@ -5,13 +5,13 @@ import getpass
 import json
 import os
 import shutil
+from pathlib import Path
 
 import qrcode
 
 from app.fragment_source.connection import Unavailable
-from deploy.fragment_live.profile import STATE
 
-SOCKET = STATE / "control.sock"
+SOCKET = Path("/state/control.sock")
 
 
 class Console:

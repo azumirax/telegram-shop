@@ -7,16 +7,6 @@ import sys
 import time
 from pathlib import Path
 
-from aiogram import Bot
-from sqlalchemy import URL, text
-from sqlalchemy.ext.asyncio import create_async_engine
-
-from app.shop import Shop
-from app.ton_notices import deliver_next
-from deploy.fragment_live.console import client
-from deploy.fragment_live.profile import STATE, credential
-from deploy.fragment_live.runtime import monitor
-
 
 async def run(action: str) -> int:
     if action == "health":
@@ -25,7 +15,7 @@ async def run(action: str) -> int:
             not 0 <= time.time() - (await asyncio.to_thread(stamp.stat)).st_mtime < 90
         )
     if action == "status":
-        reader, writer = await asyncio.open_unix_connection(STATE / "control.sock")
+        reader, writer = await asyncio.open_unix_connection("/state/control.sock")
         writer.write(b"status\n")
         await writer.drain()
         print((await asyncio.wait_for(reader.readline(), 4)).decode().strip())
@@ -33,9 +23,17 @@ async def run(action: str) -> int:
         await writer.wait_closed()
         return 0
     if action in ("login", "refresh", "review", "lookup", "revoke", "check"):
+        from deploy.fragment_live.console import client
+
         return await client(action)
     if action not in ("monitor", "notify"):
         return 2
+    from sqlalchemy import URL, text
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from app.shop import Shop
+    from deploy.fragment_live.profile import credential
+
     owner = int(await asyncio.to_thread(credential, "owner"))
     engine = create_async_engine(
         URL.create(
@@ -57,8 +55,14 @@ async def run(action: str) -> int:
             ):
                 raise PermissionError
         if action == "monitor":
+            from deploy.fragment_live.runtime import monitor
+
             await monitor(shop)
         else:
+            from aiogram import Bot
+
+            from app.ton_notices import deliver_next
+
             async with Bot(await asyncio.to_thread(credential, "bot")) as bot:
                 while True:
                     await deliver_next(shop, bot, "")
