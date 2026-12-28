@@ -148,6 +148,14 @@ class Runtime:
         service = Service(session, self.intents)
         orders = ReviewOrders(service, self.intents, session.identity)
         username = await console.ask("نام کاربری عمومی همین حساب بدون @")
+        if (
+            not lookup
+            and await console.ask(
+                "برای برآورد، نشانی عمومی، مقصد، مبلغ و توضیح مرجع بدون امضا به TON Center فرستاده می‌شود. برای موافقت فقط YES بنویسید"
+            )
+            != "YES"
+        ):
+            raise Unavailable("changed")
         products = [
             Product("stars", username, 50),
             *(Product("premium", username, n) for n in (3, 6, 12)),
@@ -159,10 +167,9 @@ class Runtime:
                 if lookup or status != "new":
                     await console.send(f"{self.stage} {status}")
                     continue
-                price = _principal(
-                    await console.ask(
-                        f"{self.stage}  قیمت دقیق فعلی TON از خلاصه Fragment"
-                    )
+                price = await session.price(product)
+                await console.send(
+                    f"{self.stage}  {price // 10**9}.{price % 10**9:09d} TON"
                 )
                 fee = _principal(await console.ask("سقف هزینه شبکه برای بررسی به TON"))
                 total = _principal(await console.ask("سقف کل بررسی به TON"))

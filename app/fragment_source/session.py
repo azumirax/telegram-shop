@@ -9,10 +9,11 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Literal
 
-from app.fragment_source import decode_response
-from app.fragment_source.client import Payer
+from app.fragment_source import Product, decode_response
+from app.fragment_source.client import _FLOWS, Payer
 from app.fragment_source.connection import Connection, Readiness, Unavailable
 from app.fragment_source.ownership import verify_v2
+from app.fragment_source.prices import display_price
 from app.fragment_source.transport import ROOT, Storage, Wire, wallet_challenge
 from app.fragment_source.vault import COOKIE_KEYS
 
@@ -331,6 +332,26 @@ class ServerSession:
         wire.connection.shorten(wire.expires)
         if before != (wire.cookies, wire.expires):
             await wire.vault.save(wire.cookies, wire.expires)
+
+    async def price(self, product: Product) -> int:
+        if product.kind not in ("stars", "premium"):
+            raise Unavailable("changed")
+        wire = self._wire
+        async with wire.connection.operation():
+            try:
+                if not self._ready:
+                    raise Unavailable("session")
+                before = wire.cookies.copy(), wire.expires
+                await wire.connection.before_request(retry=False)
+                html = await wire.request(
+                    ROOT + _FLOWS[product.kind][0][1:], login=False
+                )
+                self._identity(html)
+                await self._persist_rotation(before)
+                return display_price(html, product.kind, product.amount)
+            except Unavailable as exc:
+                await self._stop(exc)
+                raise
 
     async def heartbeat(self) -> None:
         """فقط خواندن هویت جاری، حتی وقتی سفارشی ثبت نشده است."""

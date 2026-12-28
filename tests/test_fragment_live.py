@@ -11,8 +11,26 @@ from app.fragment_source.client import Payer
 from app.fragment_source.connection import Unavailable
 from app.fragment_source.live import LiveIdentity
 from app.fragment_source.oauth import _result
+from app.fragment_source.prices import display_price
 from app.fragment_source.session import Identity
 from app.fragment_source.transport import Wire
+
+
+@pytest.mark.parametrize("months", [3, 6, 12])
+def test_exact_price_of_selected_product(months: int) -> None:
+    row = f'<label class="tm-form-radio-item"><input name="months" type="radio" value="{months}"><div class="icon-ton">12<span class="mini-frac">.051</span></div></label>'.encode()
+    stars = b'<label class="tm-form-radio-item"><input name="stars" type="radio" value="50"><div class="icon-usd">0.75</div><div class="icon-ton">1.25</div></label>'
+    assert display_price(row + stars, "stars", 50) == 1250000000
+    assert display_price(row + stars, "premium", months) == 12051000000
+    for wrong in (
+        row + row,
+        stars,
+        row.replace(b'radio"', b'radio" disabled'),
+        row.replace(b"icon-ton", b"other"),
+        row.replace(b".051", b".0000000001"),
+    ):
+        with pytest.raises(Unavailable):
+            display_price(wrong, "premium", months)
 
 
 def _encode(b: bytes) -> str:
