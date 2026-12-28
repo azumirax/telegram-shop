@@ -140,6 +140,129 @@ def test_signed_value_inside_envelope(signed: Signed, wrapper: str) -> None:
     )
 
 
+def post_message(jwt: str, origin: str = "https://fragment.com") -> bytes:
+    # قالب عمومی push تلگرام با توکن گذرای آزمون به جای نتیجه منفی.
+    return (
+        "<script>window.opener.postMessage(JSON.stringify({event: 'auth_result', "
+        f"result: {json.dumps(jwt)}, origin: '{origin}'"
+        "}), 'https://fragment.com');</script>"
+    ).encode()
+
+
+@pytest.mark.parametrize("shape", ["script", "json", "escaped_slashes", "envelope"])
+def test_message_origin_matches_fragment(signed: Signed, shape: str) -> None:
+    claims = profile()
+    token = signed.jwt(claims)
+    data = {"event": "auth_result", "result": token, "origin": "https://fragment.com"}
+    body = post_message(token)
+    if shape == "json":
+        body = dump(data)
+    elif shape == "escaped_slashes":
+        body = body.replace(b"/", rb"\/")
+    elif shape == "envelope":
+        body = push(data)
+    with patch("time.time", return_value=NOW):
+        result = _result(body, signed.keys, 100, NOW)
+    if shape == "envelope":
+        assert result.encode() == body.partition(b"=")[2]
+    else:
+        assert json.loads(
+            unquote(base64.b64decode(result, validate=True).decode())
+        ) == {"id_token": token, "user": claims}
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "https://fragment.com.evil.example",
+        "http://fragment.com",
+        "https://fragment.com/",
+        "https://oauth.telegram.org",
+        "https://fragment.com:443",
+        "",
+        "https://fragment.com@evil.example",
+    ],
+)
+def test_wrong_origin_stops_even_for_valid_signature(
+    signed: Signed, origin: str
+) -> None:
+    token = signed.jwt(profile())
+    data = {"event": "auth_result", "result": token, "origin": origin}
+    for body in (post_message(token, origin), dump(data), push(data)):
+        stopped(body, signed.keys, "oauth_message_origin")
+
+
+def test_push_with_two_representations(signed: Signed) -> None:
+    token = signed.jwt(profile())
+    original = push({"id_token": token})
+    page = post_message(token) + original
+    with patch("time.time", return_value=NOW):
+        assert (
+            _result(page, signed.keys, 100, NOW) == original.partition(b"=")[2].decode()
+        )
+    other = signed.jwt({**profile(), "id": 101})
+    stopped(post_message(other) + original, signed.keys, "oauth_result_ambiguous")
+    stopped(
+        post_message(token, "https://wrong.example") + original,
+        signed.keys,
+        "oauth_message_origin",
+    )
+    negative = post_message(token).replace(dump(token), b"false")
+    stopped(negative + original, signed.keys, "oauth_result_error")
+    stopped(negative + push(False), signed.keys, "oauth_result_error")
+
+
+def test_message_origin_never_replaces_token_checks(signed: Signed) -> None:
+    claims = profile()
+    token = signed.jwt(claims)
+    stopped(
+        post_message(signed.jwt({**claims, "id": 101})), signed.keys, "oauth_account"
+    )
+    stopped(
+        post_message(signed.jwt({**claims, "aud": "other"})),
+        signed.keys,
+        "oauth_audience",
+    )
+    stopped(
+        post_message(signed.jwt({**claims, "iat": NOW - 2, "exp": NOW})),
+        signed.keys,
+        "oauth_token_expired",
+    )
+    tampered = (
+        token.split(".")[0]
+        + "."
+        + url64(dump({**claims, "sub": "x"}))
+        + "."
+        + token.split(".")[2]
+    )
+    stopped(post_message(tampered), signed.keys, "oauth_signature")
+    stopped(
+        post_message(token).replace(dump(token), b"false"),
+        signed.keys,
+        "oauth_result_error",
+    )
+    stopped(
+        post_message(token).replace(
+            b"origin:", b"origin: 'https://fragment.com',origin:"
+        ),
+        signed.keys,
+        "oauth_message_fields",
+    )
+    stopped(
+        post_message(token).replace(
+            b"origin: 'https://fragment.com'", b"origin: location.origin"
+        ),
+        signed.keys,
+        "oauth_message_format",
+    )
+    stopped(
+        post_message(token).replace(b"origin:", b"other:"),
+        signed.keys,
+        "oauth_message_fields",
+    )
+    stopped(post_message(token) * 2, signed.keys, "oauth_result_ambiguous")
+
+
 def test_js_message_uses_only_literal_event_and_result(signed: Signed) -> None:
     token = signed.jwt(profile())
     event = ("{'result':'" + token + "',\"event\":'auth_result',}").encode()
@@ -336,6 +459,19 @@ class Flow(Provider):
         claims = profile(int(time.time()))
         if self.mode == "wrong":
             claims["id"] = 101
+        if self.mode in ("post_message", "wrong_origin"):
+            token = self.signed.jwt(claims)
+            self.original = base64.b64encode(
+                quote(
+                    dump({"id_token": token, "user": claims}), safe="~()*!.'-_"
+                ).encode()
+            ).decode()
+            origin = (
+                "https://other.example"
+                if self.mode == "wrong_origin"
+                else "https://fragment.com"
+            )
+            return httpx.Response(200, content=post_message(token, origin))
         self.original = url64(dump({"id_token": self.signed.jwt(claims)}))
         return httpx.Response(200, content=b"#tgAuthResult=" + self.original.encode())
 
@@ -366,9 +502,10 @@ class Flow(Provider):
         return super().handle(request)
 
 
-def test_full_login_restore_no_oauth_material(signed: Signed) -> None:
+@pytest.mark.parametrize("mode", ["success", "post_message"])
+def test_full_login_restore_no_oauth_material(signed: Signed, mode: str) -> None:
     async def run() -> None:
-        flow = Flow(signed, "success")
+        flow = Flow(signed, mode)
         await flow.login()
         assert flow.display.await_count == 2
         assert flow.paths == ["/auth/auth"] + ["/auth/login"] * 5 + [
@@ -402,6 +539,7 @@ def test_full_login_restore_no_oauth_material(signed: Signed) -> None:
         ("status:refresh", "oauth_refresh"),
         ("status:unknown", "oauth_status_unknown"),
         ("wrong", "oauth_account"),
+        ("wrong_origin", "oauth_message_origin"),
         ("cookie", "fragment_login_cookie"),
         ("pending", "fragment_login_pending"),
         ("denied", "fragment_login_rejected"),

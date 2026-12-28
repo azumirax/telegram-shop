@@ -53,6 +53,7 @@ type OAuthCode = Literal[
     "oauth_push_json",
     "oauth_message_fields",
     "oauth_message_format",
+    "oauth_message_origin",
     "oauth_result_error",
     "oauth_result_format",
     "oauth_token_missing",
@@ -131,6 +132,8 @@ def _envelope(encoded: str) -> dict[str, object]:
 def _payload(raw: bytes) -> dict[str, object]:
     """فقط یک نتیجه کامل. JWT مستقل نیز باید از تمام کنترل‌های امضا بگذرد."""
     raw = raw.strip()
+    if raw == b"false":
+        raise OAuthError("oauth_result_error")
     if raw.startswith(b'"'):
         try:
             # فقط یک رشته JSON، نه تفسیر چندباره یا جست‌وجوی توکن در متن.
@@ -148,23 +151,33 @@ def _payload(raw: bytes) -> dict[str, object]:
 
 
 def _message(obj: bytes) -> dict[str, object]:
-    """شیء ساده جاوااسکریپت با دو فیلد ثابت، بدون اجرای کد یا ارزیابی متغیر."""
+    """فقط مقادیر صریح پیام تلگرام، بدون اجرای جاوااسکریپت."""
     try:
         return decode_response(obj)
     except ValueError:
         pass
     fields = obj[1:-1].strip().removesuffix(b",").split(b",")
-    if len(fields) != 2:
+    if len(fields) not in (2, 3):
         raise OAuthError("oauth_message_fields")
     message: dict[str, object] = {}
     for field in fields:
         match = re.fullmatch(
-            rb"""\s*(['"]?)(event|result)\1\s*:\s*(['"])([A-Za-z0-9_.-]+)\3\s*""",
-            field,
+            rb"""\s*(['"]?)([A-Za-z_]+)\1\s*:\s*(.*?)\s*""", field, re.DOTALL
         )
-        if not match or match[2].decode() in message:
+        if not match:
             raise OAuthError("oauth_message_format")
-        message[match[2].decode()] = match[4].decode()
+        key, raw = match[2].decode(), match[3]
+        if key not in {"event", "result", "origin"}:
+            raise OAuthError("oauth_message_fields")
+        if key in message:
+            raise OAuthError("oauth_message_format")
+        if key == "result" and raw == b"false":
+            message[key] = False
+            continue
+        value = re.fullmatch(rb"""(['"])([^'"\r\n]*)\1""", raw)
+        if not value or not value[2].isascii():
+            raise OAuthError("oauth_message_format")
+        message[key] = value[2].replace(rb"\/", b"/").decode("ascii")
     return message
 
 
@@ -185,16 +198,23 @@ def _extract(body: bytes) -> tuple[str | None, dict[str, object]]:
             raise OAuthError("oauth_result_encoding") from None
         if len(encoded) > 16384:
             raise OAuthError("oauth_result_encoding")
-        return encoded, _envelope(encoded)
+        data = _envelope(encoded)
+        # در حضور دو مسیر، نتیجه یا مقصد متناقض پذیرفته نمی‌شود.
+        if b"auth_result" in body and _token(_post_message(body)) != _token(data):
+            raise OAuthError("oauth_result_ambiguous")
+        return encoded, data
+    return None, _post_message(body)
 
+
+def _post_message(body: bytes) -> dict[str, object]:
     # telegram-login.js فقط پیام auth_result را به callback تبدیل می‌کند.
     if body.strip().startswith(b"{"):
         try:
-            return None, decode_response(body)
+            return decode_response(body)
         except ValueError:
             if b"auth_result" not in body or not body.strip().endswith(b"}"):
                 raise OAuthError("oauth_push_json") from None
-            return None, _message(body.strip())
+            return _message(body.strip())
     messages = []
     for obj in re.findall(rb"\{[^{}]{1,16384}\}", body.replace(rb"\"", b'"')):
         if b"auth_result" not in obj:
@@ -206,7 +226,7 @@ def _extract(body: bytes) -> tuple[str | None, dict[str, object]]:
         raise OAuthError("oauth_result_missing")
     if len(messages) != 1:
         raise OAuthError("oauth_result_ambiguous")
-    return None, messages[0]
+    return messages[0]
 
 
 def _key(jwks: bytes, kid: str) -> rsa.RSAPublicKey:
@@ -312,18 +332,27 @@ def _claims(jwt: str, jwks: bytes, expected: int, issued: int) -> dict[str, obje
     return claims
 
 
-def _result(body: bytes, jwks: bytes, expected: int, issued: int) -> str:
-    encoded, data = _extract(body)
+def _token(data: dict[str, object]) -> str:
     if "error" in data:
         raise OAuthError("oauth_result_error")
     event = data.get("event") == "auth_result"
+    if event and "origin" in data and data["origin"] != ROOT[:-1]:
+        raise OAuthError("oauth_message_origin")
     jwt = data.get("result" if event else "id_token")
+    if event and jwt is False:
+        raise OAuthError("oauth_result_error")
     if jwt is None:
         raise OAuthError("oauth_token_missing")
     if not isinstance(jwt, str) or len(jwt) > 8192:
         raise OAuthError("oauth_token_format")
-    if data.keys() - ({"event", "result"} if event else {"id_token", "user"}):
+    if data.keys() - ({"event", "result", "origin"} if event else {"id_token", "user"}):
         raise OAuthError("oauth_result_format")
+    return jwt
+
+
+def _result(body: bytes, jwks: bytes, expected: int, issued: int) -> str:
+    encoded, data = _extract(body)
+    jwt = _token(data)
     claims = _claims(jwt, jwks, expected, issued)
     if "user" in data:
         user = data["user"]
