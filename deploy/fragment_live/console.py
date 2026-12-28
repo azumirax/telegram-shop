@@ -10,6 +10,7 @@ from pathlib import Path
 import qrcode
 
 from app.fragment_source.connection import Unavailable
+from deploy.fragment_live import PREMIUM_REVIEW
 
 SOCKET = Path("/state/control.sock")
 _MAX_ANSWER = 179
@@ -66,6 +67,8 @@ async def client(action: str) -> int:
         await writer.drain()
         while line := await reader.readline():
             kind, value = json.loads(line)
+            if action == PREMIUM_REVIEW and kind in ("ask", "qr"):
+                return 1
             if kind == "ask":
                 while True:
                     answer = (

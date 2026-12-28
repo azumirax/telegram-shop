@@ -27,7 +27,7 @@ from app.fragment_source.transport import Wire
 from app.fragment_source.vault import Vault, _credential
 from app.private_data import PrivateData
 from app.shop import Shop
-from deploy.fragment_live import bridge
+from deploy.fragment_live import PREMIUM_REVIEW, bridge
 from deploy.fragment_live.console import SOCKET, Console
 from deploy.fragment_live.profile import STATE, Profile, Profiles, credential
 from deploy.fragment_review import ToncenterEstimate, destinations, resolve_payer
@@ -197,7 +197,12 @@ class Runtime:
             self.last = int(time.time())
 
     async def reviews(
-        self, console: Console, *, lookup: bool, second_round: bool = False
+        self,
+        console: Console,
+        *,
+        lookup: bool,
+        second_round: bool = False,
+        premium_once: bool = False,
     ) -> None:
         if not self.monitor:
             raise Unavailable("session")
@@ -210,20 +215,27 @@ class Runtime:
             unsigned_mainnet_estimator=ToncenterEstimate,
         )
         orders = ReviewOrders(
-            service, self.intents, session.identity, second_round=second_round
+            service,
+            self.intents,
+            session.identity,
+            second_round=second_round,
+            premium_once=premium_once,
         )
         self.stage = "review_config"
         source = os.environ.get("REVIEW_TARGET_SOURCE", "prompt")
         if source not in ("prompt", "history"):
             raise Unavailable("changed")
-        if source == "history":
+        if premium_once:
+            if source != "history":
+                raise Unavailable("changed")
+        elif source == "history":
             # سابقه رضایت تازه برای ارسال اطلاعات به برآوردگر نیست.
             lookup = True
         configured = "" if lookup else os.environ.get("REVIEW_FEE_LIMIT_TON", "")
         automatic = _principal(configured) if configured else None
+        if (second_round or premium_once) and not lookup and automatic is None:
+            raise Unavailable("changed")
         if second_round:
-            if not lookup and automatic is None:
-                raise Unavailable("changed")
             await console.send(
                 "Round 2 · Status only"
                 if lookup
@@ -237,7 +249,16 @@ class Runtime:
         if source == "history":
             self.stage = "review_history"
             products = await orders.saved_products()
-            await console.send("Saved account · Status only · No payment")
+            if premium_once:
+                if len(products) != 1 or (products[0].kind, products[0].amount) != (
+                    "premium",
+                    3,
+                ):
+                    raise Unavailable("changed")
+                await console.send("Saved account · Premium 3 months · No payment")
+                await console.send("TON Center · Unsigned fee estimate only")
+            else:
+                await console.send("Saved account · Status only · No payment")
         else:
             self.stage = "username"
             products = review_products(await _target(console, lookup=lookup))
@@ -325,6 +346,13 @@ class Runtime:
                     else:
                         await session.connect("restore")
                     self.last = int(time.time())
+            elif action == PREMIUM_REVIEW:
+                if os.environ.get("REVIEW_PREMIUM_ONCE") != "approved":
+                    await console.send(
+                        "stopped review_config approval_required", "failed"
+                    )
+                    return
+                await self.reviews(console, lookup=False, premium_once=True)
             elif action in ("review", "lookup", "review2", "lookup2"):
                 if (
                     action == "review2"

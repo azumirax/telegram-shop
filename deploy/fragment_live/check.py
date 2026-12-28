@@ -583,6 +583,106 @@ class LiveTests(unittest.IsolatedAsyncioTestCase):
             orders.lookup.assert_not_called()
             orders.review.assert_not_called()
 
+    async def test_premium_once_needs_explicit_consent_and_approval(self) -> None:
+        from deploy.fragment_live import PREMIUM_REVIEW
+        from deploy.fragment_live.__main__ import command
+        from deploy.fragment_live.runtime import Runtime
+
+        self.assertEqual(command(PREMIUM_REVIEW.split()), PREMIUM_REVIEW)
+        for args in (
+            [],
+            ["review-premium3"],
+            [PREMIUM_REVIEW],
+            ["review-premium3", "yes"],
+            [*PREMIUM_REVIEW.split(), "extra"],
+            ["review2", "--consent-toncenter"],
+        ):
+            self.assertEqual(command(args), "")
+        instance = Mock(spec=Runtime)
+        instance.lock = asyncio.Lock()
+        instance.monitor = Mock()
+        instance.reviews = AsyncMock()
+        for flag in ("", "off", "1", "approved "):
+            console = AsyncMock()
+            with patch.dict(
+                "os.environ", REVIEW_PREMIUM_ONCE=flag, REVIEW_SECOND_ROUND="approved"
+            ):
+                await Runtime.execute(instance, console, PREMIUM_REVIEW)
+            console.send.assert_awaited_once_with(
+                "stopped review_config approval_required", "failed"
+            )
+            instance.reviews.assert_not_awaited()
+        with patch.dict("os.environ", REVIEW_PREMIUM_ONCE="approved"):
+            console = AsyncMock()
+            await Runtime.execute(instance, console, PREMIUM_REVIEW)
+            instance.reviews.assert_awaited_once_with(
+                console, lookup=False, premium_once=True
+            )
+
+    @patch.dict("os.environ", REVIEW_PREMIUM_ONCE="approved")
+    async def test_premium_once_uses_saved_account_without_input(self) -> None:
+        from app.fragment_review import review_products
+        from deploy.fragment_live.runtime import Runtime
+
+        items = review_products("demo_account")
+        for source, limit, products, status in (
+            ("prompt", "0.1", (items[1],), "blocked"),
+            ("history", "", (items[1],), "blocked"),
+            ("history", "0.1", items, "blocked"),
+            ("history", "0.1", (items[2],), "blocked"),
+            ("history", "0.1", (items[1],), "new"),
+            ("history", "0.1", (items[1],), "unidentified"),
+            ("history", "0.1", (items[1],), "pending"),
+        ):
+            instance = Mock(spec=Runtime)
+            instance.monitor = Mock()
+            instance.intents = Mock()
+            instance.notices = Mock()
+            instance.notices.monitor.return_value = nullcontext()
+            price = instance.monitor.session.price = AsyncMock(
+                return_value=17_100_000_000
+            )
+            console = AsyncMock()
+            with (
+                patch.dict(
+                    "os.environ",
+                    REVIEW_TARGET_SOURCE=source,
+                    REVIEW_FEE_LIMIT_TON=limit,
+                ),
+                patch("deploy.fragment_live.runtime.Service"),
+                patch("deploy.fragment_live.runtime.ReviewOrders") as factory,
+            ):
+                orders = factory.return_value
+                orders.saved_products = AsyncMock(return_value=products)
+                orders.lookup = AsyncMock(return_value=status)
+                result = Mock(review=None)
+                result.summary.return_value = {"status": "reviewed"}
+                orders.review = AsyncMock(return_value=result)
+                run = Runtime.reviews(
+                    instance, console, lookup=False, premium_once=True
+                )
+                if status == "blocked":
+                    with self.assertRaises(Unavailable):
+                        await run
+                    orders.lookup.assert_not_awaited()
+                else:
+                    await run
+                    self.assertTrue(factory.call_args.kwargs["premium_once"])
+                    orders.lookup.assert_awaited_once_with(items[1])
+                    self.assertIn("No payment", str(console.mock_calls))
+            console.ask.assert_not_awaited()
+            self.assertNotIn("demo_account", str(console.mock_calls))
+            if status == "new":
+                price.assert_awaited_once_with(items[1])
+                orders.review.assert_awaited_once()
+                call = orders.review.await_args
+                self.assertEqual(call.args, (items[1],))
+                self.assertEqual(call.kwargs["fee_limit"], 100_000_000)
+                self.assertEqual(call.kwargs["total_limit"], 17_200_000_000)
+            else:
+                price.assert_not_awaited()
+                orders.review.assert_not_awaited()
+
     async def test_round_two_private_review_and_status(self) -> None:
         from deploy.fragment_live.runtime import Runtime
 
@@ -616,6 +716,7 @@ class LiveTests(unittest.IsolatedAsyncioTestCase):
                     instance.intents,
                     session.identity,
                     second_round=True,
+                    premium_once=False,
                 )
             console.ask.assert_awaited_once()
             self.assertIn("username", console.ask.await_args.args[0])

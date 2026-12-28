@@ -242,6 +242,55 @@ async def exercise(shop: Shop) -> None:
         assert tuple(row) == (8, 8, 7, 1, 0)
     print("دو دور مستقل، هشت قصد، هفت مرجع، یک پاسخ نامعلوم، یک هویت و صفر سفارش مالی.")
 
+    def premium(identity: Identity = ACCOUNT) -> ReviewOrders:
+        return replace(start(identity), premium_once=True)
+
+    try:
+        await premium().saved_products()
+    except Unavailable as unresolved:
+        assert unresolved.reason == "unknown"
+    else:
+        raise AssertionError
+    await restored.intents.remember(_payment(items[2], second_round=True), refs[6])
+    for candidate, item in (
+        (premium(replace(ACCOUNT, telegram_id=OWNER)), items[1]),
+        (premium(replace(ACCOUNT, payer=other_wallet)), items[1]),
+        (premium(), replace(items[1], target="other_demo")),
+        (premium(), items[2]),
+    ):
+        try:
+            await run(candidate, item)
+        except Unavailable as rejected:
+            assert rejected.reason == "changed"
+        else:
+            raise AssertionError
+    assert len(refs) == 8
+    assert await premium().saved_products() == (items[1],)
+    pair = await asyncio.gather(run(premium(), items[1]), run(premium(), items[1]))
+    statuses = [result.status for result in pair]
+    assert statuses.count("reviewed") == 1
+    assert set(statuses) & {"pending", "unidentified"}
+    assert (await run(premium(), items[1])).status == "pending"
+    assert len(refs) == 9
+    for index, item in enumerate(items):
+        assert await restored.intents.prior(_payment(item), item) == refs[index]
+        assert (
+            await restored.intents.prior(_payment(item, second_round=True), item)
+            == refs[index + 4]
+        )
+    async with shop.engine.connect() as db:
+        row = (
+            await db.execute(
+                text("""
+            SELECT count(*), count(DISTINCT payment_id), count(DISTINCT reference),
+                   (SELECT count(*) FROM shop.orders), (SELECT count(*) FROM shop.fragment_sales)
+            FROM shop.fragment_intents
+        """)
+            )
+        ).one()
+        assert tuple(row) == (18, 9, 9, 0, 0)
+    print("سه‌ماهه تک‌باره، رقابت، بازیابی و حفظ هر هشت مرجع قبلی تایید شد.")
+
 
 async def main() -> None:
     settings = Settings()

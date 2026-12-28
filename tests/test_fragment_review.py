@@ -201,6 +201,78 @@ def test_second_round_only_follows_its_own_intent() -> None:
     service.review_once.assert_not_awaited()
 
 
+def test_premium_once_bound_to_both_rounds_and_single_product() -> None:
+    first, service = _orders()
+    once = replace(first, premium_once=True)
+    products = review_products(STARS.target)
+    premium = products[1]
+    with pytest.raises(PermissionError):
+        replace(once, second_round=True)
+    service.intents.requested = AsyncMock(return_value=products * 2)
+    service.lookup.return_value = "pending"
+    db = service.intents.engine.begin.return_value.__aenter__.return_value
+    keys = tuple(
+        _payment(item, second_round=second)
+        for second in (False, True)
+        for item in products
+    )
+    with (
+        patch("app.fragment_review.current", return_value=Version()),
+        patch.object(ReviewOrders, "_bind") as bind,
+        patch.object(ReviewOrders, "_exists", side_effect=[False, True]) as exists,
+    ):
+        assert asyncio.run(once.saved_products()) == (premium,)
+        service.intents.requested.assert_awaited_once_with(db, keys)
+        assert [c.args for c in service.intents.prior.await_args_list] == list(
+            zip(keys, products * 2, strict=True)
+        )
+        bind.assert_awaited_once_with(db, first=False)
+        for wrong in (
+            *products[::2],
+            products[3],
+            replace(premium, target="other_demo"),
+        ):
+            with pytest.raises(Unavailable, match="^changed$"):
+                asyncio.run(_review(once, wrong))
+        exists.assert_not_awaited()
+        assert asyncio.run(once.lookup(premium)) == "new"
+        key = uuid5(PURCHASE_WALLET, "review:premium:3:once")
+        assert key not in keys
+        exists.assert_awaited_with(key, create=False)
+        assert asyncio.run(_review(once, premium)).status == "pending"
+        service.lookup.assert_awaited_once_with(key, premium)
+    service.resolve_self.assert_not_awaited()
+    service.review_once.assert_not_awaited()
+
+
+@pytest.mark.parametrize("issue", ["missing", "target", "unidentified", "halt"])
+def test_premium_once_fails_closed_before_network(issue: str) -> None:
+    first, service = _orders()
+    once = replace(first, premium_once=True)
+    products = review_products(STARS.target)
+    saved = list(products * 2)
+    if issue == "missing":
+        saved.pop()
+    if issue == "target":
+        saved[5] = replace(saved[5], target="other_demo")
+    if issue == "unidentified":
+        service.intents.prior.side_effect = [REF] * 7 + [None]
+    service.intents.requested = AsyncMock(return_value=tuple(saved))
+    db = service.intents.engine.begin.return_value.__aenter__.return_value
+    db.scalar = AsyncMock(return_value=False)
+    with (
+        patch("app.fragment_review.current", return_value=Version(cause="manual")),
+        patch.object(ReviewOrders, "_bind"),
+        pytest.raises(
+            Unavailable, match="^unknown$" if issue == "unidentified" else "^changed$"
+        ),
+    ):
+        asyncio.run(_review(once, products[1]))
+    service.resolve_self.assert_not_awaited()
+    service.lookup.assert_not_awaited()
+    service.review_once.assert_not_awaited()
+
+
 @pytest.mark.parametrize("prior", ["unidentified", "pending", "page_done"])
 def test_restart_and_concurrent_claim_only_lookup(prior: str) -> None:
     orders, service = _orders()

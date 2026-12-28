@@ -26,6 +26,7 @@ _OPTIONS: tuple[tuple[Kind, int], ...] = (
     ("premium", 6),
     ("premium", 12),
 )
+_PREMIUM_ONCE = uuid5(PURCHASE_WALLET, "review:premium:3:once")
 
 
 def review_products(username: str) -> tuple[Product, ...]:
@@ -107,6 +108,7 @@ class ReviewOrders:
     intents: Intents
     identity: Identity
     second_round: bool = False
+    premium_once: bool = False
 
     def __post_init__(self) -> None:
         _validate_user_id(self.intents.actor)
@@ -115,10 +117,16 @@ class ReviewOrders:
             self.service.identity != self.identity
             or self.service.intents is not self.intents
             or type(self.second_round) is not bool
+            or type(self.premium_once) is not bool
+            or (self.second_round and self.premium_once)
         ):
             raise PermissionError
 
     async def _review_key(self, product: Product) -> UUID:
+        if self.premium_once:
+            if product != await self._saved_premium():
+                raise Unavailable("changed")
+            return _PREMIUM_ONCE
         original = _payment(product)
         if not self.second_round:
             return original
@@ -185,12 +193,39 @@ class ReviewOrders:
                     {"actor": self.intents.actor},
                 ):
                     raise PermissionError
-            if exists or create or self.second_round:
-                await self._bind(db, first=not exists and not self.second_round)
+            if exists or create or self.second_round or self.premium_once:
+                await self._bind(
+                    db, first=not (exists or self.second_round or self.premium_once)
+                )
             return exists
 
+    async def _saved_premium(self) -> Product:
+        """فقط سه‌ماهه همان گیرنده، پس از بررسی دو دور کامل و بدون ساخت هویت."""
+        keys = tuple(
+            _review_id(kind, amount, second_round=second)
+            for second in (False, True)
+            for kind, amount in _OPTIONS
+        )
+        try:
+            async with self.intents.engine.begin() as db:
+                await current(db, lock=True)
+                await self._bind(db, first=False)
+                saved = await self.intents.requested(db, keys)
+                if not saved or saved != review_products(saved[0].target) * 2:
+                    raise Unavailable("changed")
+            for key, item in zip(keys, saved, strict=True):
+                if not await self.intents.prior(key, item):
+                    raise Unavailable("unknown")
+        except Unavailable:
+            raise
+        except (ConflictError, TypeError, ValueError):
+            raise Unavailable("changed") from None
+        return Product("premium", saved[0].target, 3)
+
     async def saved_products(self) -> tuple[Product, ...]:
-        """فقط پیگیری در پایش آزمایشی. پیش از تماس بیرونی تمام سوابق تطبیق داده می‌شوند."""
+        """بازیابی از سوابق مالک پیش از تماس بیرونی در پایش آزمایشی."""
+        if self.premium_once:
+            return (await self._saved_premium(),)
         keys = tuple(
             _review_id(kind, amount, second_round=self.second_round)
             for kind, amount in _OPTIONS

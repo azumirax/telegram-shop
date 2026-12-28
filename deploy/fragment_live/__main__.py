@@ -7,8 +7,21 @@ import sys
 import time
 from pathlib import Path
 
+from deploy.fragment_live import PREMIUM_REVIEW
+
+
+def command(args: list[str]) -> str:
+    if args == PREMIUM_REVIEW.split():
+        return PREMIUM_REVIEW
+    if len(args) != 1 or args[0] in ("review-premium3", PREMIUM_REVIEW):
+        return ""
+    return args[0]
+
 
 async def run(action: str) -> int:
+    if not action:
+        print("stopped review_config invalid_arguments", file=sys.stderr)
+        return 2
     if action == "health":
         stamp = Path("/tmp/monitor")
         return int(
@@ -29,6 +42,7 @@ async def run(action: str) -> int:
         "lookup",
         "review2",
         "lookup2",
+        PREMIUM_REVIEW,
         "revoke",
         "check",
     ):
@@ -86,7 +100,7 @@ if __name__ == "__main__":
     logging.disable(logging.CRITICAL)
     os.umask(0o077)
     try:
-        raise SystemExit(asyncio.run(run(sys.argv[1])))
+        raise SystemExit(asyncio.run(run(command(sys.argv[1:]))))
     except (KeyboardInterrupt, Exception):  # noqa: BLE001 - خطای فرایند نباید داده خصوصی را افشا کند
         print("stopped", file=sys.stderr)
         raise SystemExit(1) from None
