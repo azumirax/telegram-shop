@@ -47,6 +47,7 @@ class Answer:
 
     account: bytes
     item: bytes
+    device: Mapping[str, object] | None = None
 
 
 def _wallet_proof(
@@ -116,11 +117,31 @@ class ServerSession:
         identity: Identity,
         *,
         identify: Identify,
-        device: Mapping[str, object],
+        device: Mapping[str, object] | None,
         lifetime: int,
         approval_timeout: int,
     ) -> None:
-        # اطلاعات عمومی دستگاه باید از اتصال واقعی کیف تاییدشده بیاید.
+        if (
+            type(approval_timeout) is not int
+            or type(lifetime) is not int
+            or not 0 < approval_timeout < lifetime < 2**63
+        ):
+            raise Unavailable("session")
+        self._wire = wire
+        self._expected = identity
+        self._identify = identify
+        self._device = self._encode_device(device) if device is not None else ""
+        self._lifetime = lifetime
+        self._timeout = approval_timeout
+        self._ready = False
+        self._generation = 0
+
+    @property
+    def identity(self) -> Identity:
+        return self._expected
+
+    @staticmethod
+    def _encode_device(device: Mapping[str, object]) -> str:
         if (
             set(device)
             != {"platform", "appName", "appVersion", "maxProtocolVersion", "features"}
@@ -130,19 +151,9 @@ class ServerSession:
             )
             or device["maxProtocolVersion"] != 2
             or not isinstance(device["features"], list)
-            or type(approval_timeout) is not int
-            or type(lifetime) is not int
-            or not 0 < approval_timeout < lifetime < 2**63
         ):
             raise Unavailable("session")
-        self._wire = wire
-        self._expected = identity
-        self._identify = identify
-        self._device = json.dumps(dict(device), allow_nan=False, separators=(",", ":"))
-        self._lifetime = lifetime
-        self._timeout = approval_timeout
-        self._ready = False
-        self._generation = 0
+        return json.dumps(dict(device), allow_nan=False, separators=(",", ":"))
 
     @property
     def payer(self) -> Payer:
@@ -185,7 +196,13 @@ class ServerSession:
             ROOT, login=True, method=method, fields=fields, html=html
         )
         data = _check_json(body)
-        if data.get("error") or data.get("ok", True) is not True:
+        if (
+            data.get("error")
+            or data.get("pending")
+            or data.get("ok", True) is not True
+            or data.get("verified", True) is not True
+            or not (data.get("ok") is True or data.get("verified") is True)
+        ):
             raise Unavailable("session")
 
     async def _wallet(self, approve: ProofApproval, *, refresh: bool = False) -> None:
@@ -207,7 +224,12 @@ class ServerSession:
         await wire.vault.consume(challenge.payload)
         wire.connection.check_establishing()
         async with asyncio.timeout(challenge.expires - time.time()):
-            proof = _wallet_proof(await approve(challenge), payer, challenge)
+            answer = await approve(challenge)
+            proof = _wallet_proof(answer, payer, challenge)
+            if answer.device is not None:
+                self._device = self._encode_device(answer.device)
+            if not self._device:
+                raise Unavailable("session")
             wire.cookies.pop("stel_ton_token", None)
             await self._login_post(
                 "checkTonProofAuth",
@@ -225,7 +247,7 @@ class ServerSession:
         async with asyncio.timeout(self._timeout):
             token = await approve()
             if not isinstance(token, str) or not re.fullmatch(
-                r"[A-Za-z0-9_-]{1,16384}", token
+                r"[A-Za-z0-9_+/\-]{1,16384}={0,2}", token
             ):
                 raise Unavailable("session")
             await self._login_post("logIn", html, auth=token)
@@ -234,7 +256,8 @@ class ServerSession:
         expected = self._expected
         subject = self._identify(html)
         if (
-            self._wire.cookies.keys() != COOKIE_KEYS
+            not self._device
+            or self._wire.cookies.keys() != COOKIE_KEYS
             or subject is None
             or type(subject[0]) is not int
             or subject != (expected.telegram_id, expected.payer.address)

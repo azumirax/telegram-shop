@@ -218,7 +218,9 @@ class UnsignedClient:
             raise Unavailable("response")
         return data
 
-    async def _resolve(self, product: Product, telegram_id: int | None = None) -> str:
+    async def _resolve(
+        self, product: Product, telegram_id: int | None = None, *, myself: bool = False
+    ) -> str:
         page, search, state, _, _ = _FLOWS[product.kind]
         status = await self._call(
             page, state, mode="new", lv="false", dh=str(time.time_ns())
@@ -239,12 +241,24 @@ class UnsignedClient:
         if not isinstance(found, dict):
             raise Unavailable("response")
         _check_recipient(found, telegram_id)
+        if myself and found.get("myself") is not True:
+            raise Unavailable("recipient")
         if found.get("username", product.target) != product.target:
             raise Unavailable("changed")
         token = found.get("recipient")
         if not isinstance(token, str) or not re.fullmatch("[!-~]{1,512}", token):
             raise Unavailable("response")
         return token
+
+    async def resolve_self(self, product: Product, telegram_id: int) -> str:
+        if (
+            product.kind not in ("stars", "premium")
+            or type(telegram_id) is not int
+            or telegram_id <= 0
+        ):
+            raise Unavailable("recipient")
+        async with self._connection.operation():
+            return await self._resolve(product, telegram_id, myself=True)
 
     async def resolve(self, product: Product) -> str:
         async with self._connection.operation():

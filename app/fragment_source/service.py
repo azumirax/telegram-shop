@@ -18,7 +18,7 @@ from app.fragment_source.inspection import (
     invoice_digest,
 )
 from app.fragment_source.monitor import Monitor
-from app.fragment_source.session import ServerSession
+from app.fragment_source.session import Identity, ServerSession
 from app.fragment_source.vault import Vault
 
 
@@ -53,6 +53,17 @@ class Service:
         self._client = UnsignedClient(
             session, intents, session.payer, connection=session.connection, clock=clock
         )
+
+    @property
+    def identity(self) -> Identity:
+        return self._session.identity
+
+    @property
+    def intents(self) -> IntentStore:
+        return self._intents
+
+    async def resolve_self(self, product: Product) -> str:
+        return await self._client.resolve_self(product, self.identity.telegram_id)
 
     async def review_once(self, item: Quote, estimate: Estimate) -> InvoiceReview:
         if (

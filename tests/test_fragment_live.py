@@ -1,0 +1,102 @@
+import base64
+import json
+import time
+from unittest.mock import Mock
+
+import pytest
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
+
+from app.fragment_source.client import Payer
+from app.fragment_source.connection import Unavailable
+from app.fragment_source.live import LiveIdentity
+from app.fragment_source.oauth import _result
+from app.fragment_source.session import Identity
+from app.fragment_source.transport import Wire
+
+
+def _encode(b: bytes) -> str:
+    return base64.urlsafe_b64encode(b).decode().rstrip("=")
+
+
+def test_telegram_issuer_and_signature() -> None:
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    pub = key.public_key().public_numbers()
+    jwks = json.dumps(
+        {
+            "keys": [
+                {
+                    "kid": "test",
+                    "alg": "RS256",
+                    "kty": "RSA",
+                    "e": _encode(pub.e.to_bytes(3)),
+                    "n": _encode(pub.n.to_bytes(256)),
+                }
+            ]
+        }
+    ).encode()
+    now = int(time.time())
+    header = _encode(b'{"kid":"test","alg":"RS256"}')
+
+    def result(**overrides: object) -> bytes:
+        claims = {
+            "aud": "5444323279",
+            "iss": "https://oauth.telegram.org",
+            "iat": now,
+            "exp": now + 60,
+            "id": 123,
+            **overrides,
+        }
+        body = header + "." + _encode(json.dumps(claims).encode())
+        sig = key.sign(body.encode(), padding.PKCS1v15(), hashes.SHA256())
+        return (
+            b"tgAuthResult="
+            + _encode(
+                json.dumps({"id_token": body + "." + _encode(sig)}).encode()
+            ).encode()
+        )
+
+    good = result()
+    assert _result(good, jwks, 123, now)
+    for body in (
+        result(id=124),
+        result(aud="other"),
+        result(iss="elsewhere"),
+        result(exp=now),
+        good + good,
+        result(iat=now - 60),
+    ):
+        with pytest.raises(Unavailable, match="session"):
+            _result(body, jwks, 123, now)
+    with pytest.raises(Unavailable):
+        _result(good, jwks.replace(b"AQAB", b"AQAD"), 123, now)
+
+
+def test_fresh_page_and_oauth_bound_cookie() -> None:
+    payer = Payer("0:" + "ab" * 32, "fe" * 32, "YQ==")
+    wire = Mock(spec=Wire)
+    wire.cookies = {"stel_token": "demo"}
+    live = LiveIdentity(Identity(123, payer), wire)
+    wallet = {"logged_in": True, "address": payer.address, "version": 2}
+
+    def page(**changed: object) -> bytes:
+        return ("Wallet.init(" + json.dumps({**wallet, **changed}) + ")").encode()
+
+    with pytest.raises(Unavailable):
+        live(page())
+    live.oauth_verified = True
+    assert live(page()) == (123, payer.address)
+    restored = LiveIdentity(live.identity, wire, live.binding)
+    assert restored(page()) == (123, payer.address)
+    for html in (
+        page() + page(),
+        page(logged_in=False),
+        page(user_id=321),
+        page(address="0:" + "ac" * 32),
+        b"state.unAuth = true;" + page(),
+    ):
+        with pytest.raises(Unavailable):
+            restored(html)
+    wire.cookies["stel_token"] = "other"
+    with pytest.raises(Unavailable):
+        restored(page())
