@@ -100,6 +100,22 @@ class Connection:
     def revoke(self) -> None:
         self._stop("session")
 
+    def close(self) -> None:
+        self._state = Readiness.UNKNOWN
+        self._reason = "session"
+        self._deadline = self._expires = 0
+
+    def shorten(self, expires_at: int) -> None:
+        """چرخش کوکی می‌تواند مهلت دسترسی جاری را کوتاه کند."""
+        self.check()
+        if type(expires_at) is not int:
+            raise Unavailable("session")
+        self._expires = min(self._expires, expires_at)
+        self._deadline = min(
+            self._deadline, time.monotonic() + self._expires - self._clock()
+        )
+        self.check()
+
     @property
     def rate_floor(self) -> float:
         return self._rate_floor

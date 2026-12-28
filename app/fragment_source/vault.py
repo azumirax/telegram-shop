@@ -8,8 +8,8 @@ import secrets
 import stat
 import sys
 import time
-from collections.abc import Callable
-from contextlib import suppress
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager, suppress
 from hashlib import sha256
 from pathlib import Path
 
@@ -30,6 +30,44 @@ class VaultError(ValueError):
 
     def __init__(self) -> None:
         super().__init__("نشست فرگمنت قابل استفاده نیست.")
+
+
+def _credential() -> bytes:
+    """فقط کلید مستقل خزانه از پرونده خصوصی systemd، بدون ورودی کلید کیف."""
+    if sys.platform != "linux":
+        raise VaultError
+    folder = Path(os.environ.get("CREDENTIALS_DIRECTORY", ""))
+    if not folder.is_absolute():
+        raise VaultError
+    try:
+        directory = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            info = os.fstat(directory)
+            if (
+                info.st_uid not in (0, os.geteuid())
+                or stat.S_IMODE(info.st_mode) & 0o077
+            ):
+                raise VaultError
+            fd = os.open(
+                "fragment-session.key",
+                os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                dir_fd=directory,
+            )
+        finally:
+            os.close(directory)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(fd)
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_uid not in (0, os.geteuid())
+                or info.st_nlink != 1
+                or stat.S_IMODE(info.st_mode) != 0o400
+                or info.st_size != 32
+            ):
+                raise VaultError
+            return stream.read(33)
+    except (ValueError, OSError):
+        raise VaultError from None
 
 
 def _validate(cookies: dict[str, str], issued: int, expires: int) -> None:
@@ -71,6 +109,20 @@ def _replace(directory: int, data: bytes, name: str = _FILE) -> None:
 class Vault:
     """کلید مستقل سرویس و هویت ثابت حساب و کیف از تنظیمات خصوصی تامین می‌شوند."""
 
+    @classmethod
+    async def from_service(
+        cls, folder: Path, *, telegram_id: int, address: str
+    ) -> "Vault":
+        if (
+            type(telegram_id) is not int
+            or telegram_id <= 0
+            or not re.fullmatch(r"0:[a-f0-9]{64}", address)
+        ):
+            raise VaultError
+        return cls(
+            folder, await asyncio.to_thread(_credential), f"{telegram_id}:{address}"
+        )
+
     def __init__(self, folder: Path, key: bytes, identity: str) -> None:
         if (
             not folder.is_absolute()
@@ -111,6 +163,26 @@ class Vault:
                 # لغو فراخوانی، نوشتن روی دیسک را قطع نمی‌کند. ابطال بعدی باید آخر بماند.
                 await task
                 raise
+
+    @asynccontextmanager
+    async def writer(self) -> AsyncIterator[None]:
+        """در کل عمر سرویس فقط یک فرایند می‌تواند از پوشه هویت استفاده کند."""
+        handles: list[int] = []
+
+        def acquire(directory: int) -> None:
+            if sys.platform != "linux":
+                raise VaultError
+            import fcntl
+
+            fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            handles.append(os.dup(directory))
+
+        try:
+            await self._exclusive(acquire)
+            yield
+        finally:
+            for handle in handles:
+                os.close(handle)
 
     def _seal(self, cookies: dict[str, str], expires: int) -> bytes:
         now = int(time.time())

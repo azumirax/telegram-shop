@@ -1,0 +1,126 @@
+"""اتصال یک فرایند مستقل به نشست و بررسی فاکتور. بدون مسیر پرداخت."""
+
+import asyncio
+import time
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from uuid import UUID
+
+from app.fragment_source import Invoice, Product
+from app.fragment_source.client import IntentStore, UnsignedClient
+from app.fragment_source.connection import Unavailable
+from app.fragment_source.inspection import (
+    FeeEstimate,
+    InvoiceExpectation,
+    InvoiceReview,
+    inspect_invoice,
+    invoice_digest,
+)
+from app.fragment_source.monitor import Monitor
+from app.fragment_source.session import ServerSession
+from app.fragment_source.vault import Vault
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class Quote:
+    payment: UUID
+    product: Product
+    telegram_id: int
+    recipient: str
+    allowed_destinations: tuple[str, ...]
+    price: int
+    fee_limit: int
+    total_limit: int
+
+
+type Estimate = Callable[[Invoice, bytes], Awaitable[FeeEstimate]]
+
+
+class Service:
+    """شناسه پرداخت و قیمت مستقل از موتور سفارش و سیاست موجود می‌آیند."""
+
+    def __init__(
+        self,
+        session: ServerSession,
+        intents: IntentStore,
+        *,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
+        self._session = session
+        self._intents = intents
+        self._clock = clock
+        self._client = UnsignedClient(
+            session, intents, session.payer, connection=session.connection, clock=clock
+        )
+
+    async def review_once(self, item: Quote, estimate: Estimate) -> InvoiceReview:
+        if (
+            item.product.kind not in {"stars", "premium"}
+            or item.product.kind == "stars"
+            and item.product.amount != 50
+            or type(item.telegram_id) is not int
+            or item.telegram_id <= 0
+            or not item.allowed_destinations
+            or not item.recipient
+            or any(
+                type(n) is not int or not 0 < n < 2**63
+                for n in (item.price, item.fee_limit, item.total_limit)
+            )
+            or item.price + item.fee_limit > item.total_limit
+        ):
+            raise Unavailable("changed")
+        invoice = await self._client.prepare_once(
+            item.payment, item.product, recipient=item.recipient
+        )
+        saved = await self._intents.prior(item.payment, item.product)
+        if not saved:
+            raise Unavailable("unknown")
+        expected = InvoiceExpectation(
+            item.payment,
+            item.product,
+            item.telegram_id,
+            item.recipient,
+            saved,
+            self._session.payer.address,
+            item.allowed_destinations,
+            item.price,
+            item.fee_limit,
+            item.total_limit,
+        )
+        digest = invoice_digest(invoice, expected)
+        if self._clock() >= invoice.valid_until:
+            raise Unavailable("expired")
+        self._session.connection.check()
+        try:
+            async with asyncio.timeout(self._session.connection.timeout):
+                fees = await estimate(invoice, digest)
+        except Exception:  # noqa: BLE001 - هیچ داده خامی از شبیه‌ساز خارج نشود
+            raise Unavailable("unknown") from None
+        self._session.connection.check()
+        return inspect_invoice(invoice, expected, fees, now=int(self._clock()))
+
+    async def lookup(self, payment: UUID, product: Product) -> str:
+        return await self._client.lookup(payment, product)
+
+
+@asynccontextmanager
+async def supervise(monitor: Monitor, intents: IntentStore) -> AsyncIterator[Service]:
+    """کنترل تک‌نویسنده، بازیابی پیش از پذیرش درخواست و توقف ناظر در خروج."""
+    session = monitor.session
+    vault = session.storage
+    if not isinstance(vault, Vault):
+        raise Unavailable("session")
+    async with vault.writer():
+        stop = asyncio.Event()
+        try:
+            await monitor.tick()
+        except BaseException:
+            await session.close()
+            raise
+        async with asyncio.TaskGroup() as group:
+            group.create_task(monitor.run(stop, initial_delay=True))
+            try:
+                yield Service(session, intents)
+            finally:
+                stop.set()

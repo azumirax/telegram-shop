@@ -8,15 +8,20 @@ from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, patch
 
 import httpx
+from pydantic import SecretStr
 from sqlalchemy import text
 
 from app.config import Settings
 from app.fragment_connection_notice import ConnectionNotices
+from app.fragment_intents import Intents
 from app.fragment_source.client import Payer
 from app.fragment_source.connection import Connection, Unavailable
+from app.fragment_source.monitor import Monitor
+from app.fragment_source.service import supervise
 from app.fragment_source.session import Identity, ServerSession
 from app.fragment_source.transport import Wire
-from app.fragment_source.vault import COOKIE_KEYS, Vault
+from app.fragment_source.vault import COOKIE_KEYS, Vault, VaultError
+from app.private_data import PrivateData
 from app.shop import Shop
 from app.ton_notices import deliver_next
 
@@ -57,17 +62,24 @@ async def exercise(shop: Shop, folder: Path) -> None:
         lifetime=120,
         approval_timeout=10,
     )
-    async with alerts.monitor(control):
-        await service.connect("restore")
+    intents = Intents(shop, PrivateData(SecretStr(secrets.token_hex(32))), owner)
+    monitor = Monitor(service, alerts, interval=600)
+    async with supervise(monitor, intents):
         control.check()
-    try:
-        async with alerts.monitor(control):
-            await service.connect("restore")
-    except Unavailable as exc:
-        assert exc.reason == "session"
-    else:
-        raise AssertionError
-    await wire.aclose()
+        try:
+            async with store.writer():
+                raise AssertionError
+        except VaultError:
+            pass
+        await monitor.tick()
+        try:
+            control.check()
+        except Unavailable as exc:
+            assert exc.reason == "session"
+        else:
+            raise AssertionError
+    async with store.writer():
+        assert not wire.cookies
     assert count == 2 and await store.load() is None
     with patch("app.ton_notices.display", new_callable=AsyncMock) as display:
         await asyncio.gather(*(deliver_next(shop, AsyncMock(), "") for _ in range(2)))

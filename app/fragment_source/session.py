@@ -11,9 +11,9 @@ from typing import Literal
 
 from app.fragment_source import decode_response
 from app.fragment_source.client import Payer
-from app.fragment_source.connection import Unavailable
+from app.fragment_source.connection import Connection, Readiness, Unavailable
 from app.fragment_source.ownership import verify_v2
-from app.fragment_source.transport import ROOT, Wire, wallet_challenge
+from app.fragment_source.transport import ROOT, Storage, Wire, wallet_challenge
 from app.fragment_source.vault import COOKIE_KEYS
 
 
@@ -100,6 +100,25 @@ class ServerSession:
         self._ready = False
         self._generation = 0
 
+    @property
+    def payer(self) -> Payer:
+        return self._expected.payer
+
+    @property
+    def storage(self) -> Storage:
+        return self._wire.vault
+
+    @property
+    def connection(self) -> Connection:
+        return self._wire.connection
+
+    async def close(self) -> None:
+        """پایان کار فرایند، بدون حذف نشست معتبر قابل بازیابی."""
+        self._generation += 1
+        self._ready = False
+        self.connection.close()
+        await self._wire.aclose()
+
     async def revoke(self) -> None:
         self._generation += 1
         self._ready = False
@@ -114,7 +133,7 @@ class ServerSession:
         self._wire.clear()
         if error.reason == "blocked":
             await self._wire.vault.pause(0)
-        if error.reason in {"session", "changed", "blocked", "expired"}:
+        if error.reason in {"session", "changed", "blocked", "expired", "response"}:
             await self._wire.vault.revoke()
 
     async def _login_post(self, method: str, html: bytes, **fields: str) -> None:
@@ -125,10 +144,13 @@ class ServerSession:
         if data.get("error") or data.get("ok", True) is not True:
             raise Unavailable("session")
 
-    async def _wallet(self, approve: ProofApproval) -> None:
+    async def _wallet(self, approve: ProofApproval, *, refresh: bool = False) -> None:
         wire = self._wire
         payer = self._expected.payer
         html = await wire.request(ROOT, login=True)
+        if refresh:
+            # پیش از نمایش چالش برای تمدید باید هر دو هویت هنوز معتبر باشند.
+            self._identity(html)
         now = int(time.time())
         challenge = Challenge(
             wallet_challenge(html),
@@ -232,7 +254,7 @@ class ServerSession:
                     if mode == "refresh" and wallet:
                         if not wire.cookies.get("stel_token"):
                             raise Unavailable("session")
-                        await self._wallet(wallet)
+                        await self._wallet(wallet, refresh=True)
                     elif mode != "restore" or wallet is not None:
                         raise Unavailable("changed")
                 else:
@@ -258,6 +280,33 @@ class ServerSession:
         wire.connection.authorize(expires_at=wire.expires)
         self._ready = True
 
+    async def _persist_rotation(self, before: tuple[dict[str, str], int]) -> None:
+        wire = self._wire
+        wire.connection.shorten(wire.expires)
+        if before != (wire.cookies, wire.expires):
+            await wire.vault.save(wire.cookies, wire.expires)
+
+    async def heartbeat(self) -> None:
+        """فقط خواندن هویت جاری، حتی وقتی سفارشی ثبت نشده است."""
+        wire = self._wire
+        async with wire.connection.operation():
+            try:
+                if not self._ready:
+                    raise Unavailable("session")
+                before = wire.cookies.copy(), wire.expires
+                html = await wire.request(ROOT, login=False)
+                wire.connection.check()
+                self._identity(html)
+                await self._persist_rotation(before)
+            except Unavailable as exc:
+                await self._stop(exc)
+                raise
+
+    async def discard_expired(self) -> None:
+        """مهلت اتصال محلی بر محتوای خزانه مقدم است."""
+        if self.connection.state == Readiness.EXPIRED:
+            await self._stop(Unavailable("expired"))
+
     async def call(
         self, page: str, method: str, fields: Mapping[str, str | int]
     ) -> tuple[int, bytes]:
@@ -276,12 +325,14 @@ class ServerSession:
             before = wire.cookies.copy(), wire.expires
             html = await wire.request(page, login=False)
             self._identity(html)
+            await self._persist_rotation(before)
+            before = wire.cookies.copy(), wire.expires
             raw = await wire.request(
                 page, login=False, method=method, fields=data, html=html
             )
             _check_json(raw)
-            if (wire.cookies, wire.expires) != before and self._ready:
-                await wire.vault.save(wire.cookies, wire.expires)
+            if self._ready:
+                await self._persist_rotation(before)
             return 200, raw
         except Unavailable as exc:
             if exc.reason != "offline":

@@ -186,7 +186,9 @@ class Wire:
                 raise Unavailable("changed")
             await self.connection.before_handshake()
         else:
-            if page not in _METHODS or (
+            if page == ROOT and method is None:
+                await self.connection.before_request(retry=False)
+            elif page not in _METHODS or (
                 method is not None and method not in _METHODS[page]
             ):
                 raise Unavailable("changed")
@@ -220,7 +222,12 @@ class Wire:
                 headers=headers,
                 cookies=self.cookies,
             )
-        return await self._exchange(request)
+        try:
+            return await self._exchange(request)
+        finally:
+            # پاسخ دیررس هنگام ابطال نباید اطلاعات نشست را به حافظه برگرداند.
+            if not self.expires:
+                self.clear()
 
 
 async def probe_public() -> None:

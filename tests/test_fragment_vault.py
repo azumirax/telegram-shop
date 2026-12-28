@@ -23,6 +23,46 @@ _LINUX = pytest.mark.skipif(sys.platform != "linux", reason="Linux permissions")
 
 
 @_LINUX
+def test_service_key_and_writer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = tmp_path / "state"
+    credentials = tmp_path / "credentials"
+    folder.mkdir(mode=0o700)
+    credentials.mkdir(mode=0o700)
+    key = credentials / "fragment-session.key"
+    key.write_bytes(_KEY)
+    key.chmod(0o400)
+    monkeypatch.setenv("CREDENTIALS_DIRECTORY", str(credentials))
+
+    async def opened(user: int = 100) -> Vault:
+        return await Vault.from_service(
+            folder, telegram_id=user, address="0:" + "ab" * 32
+        )
+
+    async def run() -> None:
+        first = await opened()
+        async with first.writer():
+            await first.save(_COOKIES, _NOW)
+            with pytest.raises(VaultError):
+                async with (await opened()).writer():
+                    raise AssertionError
+        async with (await opened()).writer():
+            assert await (await opened()).load() == (_COOKIES, _NOW)
+            with pytest.raises(VaultError):
+                await (await opened(200)).load()
+
+    asyncio.run(run())
+    key.chmod(0o644)
+    with pytest.raises(VaultError):
+        asyncio.run(opened())
+    key.unlink()
+    key.symlink_to(folder / "session.v1")
+    with pytest.raises(VaultError):
+        asyncio.run(opened())
+
+
+@_LINUX
 def test_durable_rate_limit_and_single_use(tmp_path: Path) -> None:
     tmp_path.chmod(0o700)
 
