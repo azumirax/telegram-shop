@@ -15,7 +15,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
-from app.fragment_source import decode_response
+from app.fragment_source import decode_response, telegram_user_id
 from app.fragment_source.client import check_http_status
 from app.fragment_source.connection import Unavailable
 from app.fragment_source.transport import ROOT, Wire, _backoff
@@ -75,12 +75,20 @@ type OAuthCode = Literal[
     "oauth_not_yet_valid",
     "oauth_id_missing",
     "oauth_id_format",
+    "oauth_id_type",
+    "oauth_id_null",
+    "oauth_id_range",
     "oauth_account",
     "oauth_user_mismatch",
     "fragment_login_format",
     "fragment_login_pending",
     "fragment_login_rejected",
     "fragment_login_cookie",
+    "fragment_login_ack",
+    "fragment_page_format",
+    "fragment_logged_out",
+    "fragment_page_wallet",
+    "fragment_page_account",
     "fragment_identity",
     "fragment_binding",
 ]
@@ -324,9 +332,17 @@ def _claims(jwt: str, jwks: bytes, expected: int, issued: int) -> dict[str, obje
         raise OAuthError("oauth_not_yet_valid")
     if "id" not in claims:
         raise OAuthError("oauth_id_missing")
-    uid = claims["id"]
-    if type(uid) is not int or uid <= 0:
-        raise OAuthError("oauth_id_format")
+    raw_id = claims["id"]
+    if raw_id is None:
+        raise OAuthError("oauth_id_null")
+    if type(raw_id) not in (int, str):
+        raise OAuthError("oauth_id_type")
+    try:
+        uid = telegram_user_id(raw_id)
+    except ValueError:
+        if type(raw_id) is int:
+            raise OAuthError("oauth_id_range") from None
+        raise OAuthError("oauth_id_format") from None
     if type(expected) is not int or uid != expected:
         raise OAuthError("oauth_account")
     return claims

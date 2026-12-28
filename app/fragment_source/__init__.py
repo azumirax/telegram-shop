@@ -44,6 +44,11 @@ def _digits(value: object, maximum: int) -> int:
     return _integer(value, 1, maximum)
 
 
+def telegram_user_id(value: object) -> int:
+    """فقط برای مقایسه در مرز پاسخ خارجی. داده اصلی بازنویسی نمی‌شود."""
+    return _digits(value, 2**52 - 1)
+
+
 @dataclass(frozen=True, slots=True)
 class Product:
     kind: Kind

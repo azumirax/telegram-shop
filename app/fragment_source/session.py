@@ -224,6 +224,13 @@ class ServerSession:
                     if data.get("pending")
                     else "fragment_proof_rejected"
                 )
+            if not (
+                data.get("error")
+                or data.get("pending")
+                or "ok" in data
+                or "verified" in data
+            ):
+                raise OAuthError("fragment_login_ack")
             raise OAuthError(
                 "fragment_login_pending"
                 if data.get("pending")

@@ -83,6 +83,17 @@ def test_report_preserves_message_order_and_one_fee(item: Product) -> None:
         assert secret not in visible
 
 
+def test_recipient_id_is_compared_without_rewriting_invoice() -> None:
+    raw = fixture() | {"telegram_id": "101", "recipient_id": 101}
+    item = one(raw, reserve=50)
+    assert invoice_digest(item, EXPECTED)
+    assert item.raw == raw
+    assert item.raw["telegram_id"] == "101"
+    for invalid in ("102", "0101", "۱۰۱", False, None):
+        with pytest.raises(Unavailable, match="^changed$"):
+            invoice_digest(one(raw | {"recipient_id": invalid}, reserve=50), EXPECTED)
+
+
 def test_mismatched_or_incomplete_evidence_is_rejected() -> None:
     invoice = one(fixture(), reserve=30)
     for expected in (

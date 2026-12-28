@@ -15,6 +15,7 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from test_fragment_session import Provider
 
 from app.fragment_source.connection import Readiness, Unavailable
+from app.fragment_source.live import LiveIdentity
 from app.fragment_source.oauth import OAuthError, _result, telegram
 from app.fragment_source.vault import COOKIE_KEYS
 
@@ -287,8 +288,15 @@ def stopped(body: bytes, keys: bytes, code: str, issued: int = NOW - 10) -> None
         ({"aud": "other"}, "oauth_audience"),
         ({"aud": [CLIENT, "other"]}, "oauth_audience"),
         ({"azp": "other"}, "oauth_audience"),
-        ({"id": True}, "oauth_id_format"),
-        ({"id": "100"}, "oauth_id_format"),
+        ({"id": True}, "oauth_id_type"),
+        ({"id": None}, "oauth_id_null"),
+        ({"id": {"id": 100}}, "oauth_id_type"),
+        ({"id": "0100"}, "oauth_id_format"),
+        ({"id": "101", "sub": "100"}, "oauth_account"),
+        ({"id": "0"}, "oauth_id_format"),
+        ({"id": 0}, "oauth_id_range"),
+        ({"id": 2**52}, "oauth_id_range"),
+        ({"id": str(2**52)}, "oauth_id_format"),
         ({"id": 101, "sub": "100"}, "oauth_account"),
         ({"iat": NOW - 11}, "oauth_before_login"),
         ({"iat": NOW + 1}, "oauth_future"),
@@ -300,6 +308,55 @@ def stopped(body: bytes, keys: bytes, code: str, issued: int = NOW - 10) -> None
 )
 def test_claims(signed: Signed, change: dict[str, object], code: str) -> None:
     stopped(push({"id_token": signed.jwt({**profile(), **change})}), signed.keys, code)
+
+
+@pytest.mark.parametrize("user_id", [100, 2**32 + 5, 2**52 - 1])
+@pytest.mark.parametrize("as_text", [True, False])
+def test_exact_signed_id_preserves_original(
+    signed: Signed, user_id: int, as_text: bool
+) -> None:
+    claims = {**profile(), "id": str(user_id) if as_text else user_id}
+    jwt = signed.jwt(claims)
+    data = {"id_token": jwt, "user": claims}
+    original = push(data)
+    with patch("time.time", return_value=NOW):
+        assert (
+            _result(original, signed.keys, user_id, NOW)
+            == original.partition(b"=")[2].decode()
+        )
+        result = _result(post_message(jwt), signed.keys, user_id, NOW)
+        assert (
+            json.loads(unquote(base64.b64decode(result, validate=True).decode()))
+            == data
+        )
+        with pytest.raises(OAuthError) as exc:
+            _result(original, signed.keys, user_id - 1, NOW)
+        assert exc.value.code == "oauth_account"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "+100",
+        "100 ",
+        " 100",
+        "-100",
+        "1e2",
+        "100.0",
+        "1_00",
+        "۱۰۰",
+        "１００",
+        "100\n",
+        "",
+        "1" * 60,
+    ],
+)
+def test_noncanonical_id_never_matches(signed: Signed, value: str) -> None:
+    stopped(
+        post_message(signed.jwt({**profile(), "id": value, "sub": "100"})),
+        signed.keys,
+        "oauth_id_format",
+    )
 
 
 def test_id_never_inferred_and_unsigned_user_not_trusted(signed: Signed) -> None:
@@ -404,6 +461,8 @@ def test_corrupt_result_no_search_for_arbitrary_jwt(signed: Signed) -> None:
 
 
 class Flow(Provider):
+    live: LiveIdentity
+
     def __init__(self, signed: Signed, mode: str) -> None:
         super().__init__()
         self.signed = signed
@@ -412,6 +471,14 @@ class Flow(Provider):
         self.paths: list[str] = []
         self.display = AsyncMock()
         self.original = ""
+
+    def restart(self) -> None:
+        binding = self.live.binding if hasattr(self, "live") else ""
+        super().restart()
+        self.live = LiveIdentity(self.session.identity, self.wire, binding)
+
+    def identify(self, html: bytes) -> tuple[int, str] | None:
+        return self.live(html)
 
     def oauth(self, req: httpx.Request) -> httpx.Response:
         assert req.url.host == "oauth.telegram.org" and req.url.scheme == "https"
@@ -459,7 +526,15 @@ class Flow(Provider):
         claims = profile(int(time.time()))
         if self.mode == "wrong":
             claims["id"] = 101
-        if self.mode in ("post_message", "wrong_origin"):
+        if self.mode in ("text_id", "wrong_page", "no_ack"):
+            claims["id"] = str(self.owner)
+        if self.mode in (
+            "post_message",
+            "wrong_origin",
+            "text_id",
+            "wrong_page",
+            "no_ack",
+        ):
             token = self.signed.jwt(claims)
             self.original = base64.b64encode(
                 quote(
@@ -476,9 +551,11 @@ class Flow(Provider):
         return httpx.Response(200, content=b"#tgAuthResult=" + self.original.encode())
 
     async def telegram(self) -> str:
-        return await telegram(
+        result = await telegram(
             self.wire, self.owner, self.display, backend=httpx.MockTransport(self.oauth)
         )
+        self.live.oauth_verified = True
+        return result
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         assert "only_oauth" not in request.headers.get("cookie", "")
@@ -492,6 +569,12 @@ class Flow(Provider):
                 return httpx.Response(200, json={"need_login": True})
             if self.mode == "blocked":
                 return httpx.Response(200, json={"challenge": True})
+            if self.mode == "no_ack":
+                return httpx.Response(
+                    200,
+                    json={"other": True},
+                    headers={"set-cookie": "stel_token=test; Secure; Path=/"},
+                )
             if self.mode == "cookie":
                 return httpx.Response(200, json={"ok": True})
             return httpx.Response(
@@ -499,10 +582,21 @@ class Flow(Provider):
                 json={"ok": True},
                 headers={"set-cookie": "stel_token=test; Secure; Path=/"},
             )
+        if request.method == "GET" and "stel_token=test" in request.headers.get(
+            "cookie", ""
+        ):
+            wallet: dict[str, object] = {
+                "logged_in": True,
+                "version": 2,
+                "address": self.payer.address,
+            }
+            if not self.live.binding:
+                wallet["user_id"] = "101" if self.mode == "wrong_page" else "100"
+            return httpx.Response(200, content=b"Wallet.init(" + dump(wallet) + b");")
         return super().handle(request)
 
 
-@pytest.mark.parametrize("mode", ["success", "post_message"])
+@pytest.mark.parametrize("mode", ["success", "post_message", "text_id"])
 def test_full_login_restore_no_oauth_material(signed: Signed, mode: str) -> None:
     async def run() -> None:
         flow = Flow(signed, mode)
@@ -540,6 +634,8 @@ def test_full_login_restore_no_oauth_material(signed: Signed, mode: str) -> None
         ("status:unknown", "oauth_status_unknown"),
         ("wrong", "oauth_account"),
         ("wrong_origin", "oauth_message_origin"),
+        ("wrong_page", "fragment_page_account"),
+        ("no_ack", "fragment_login_ack"),
         ("cookie", "fragment_login_cookie"),
         ("pending", "fragment_login_pending"),
         ("denied", "fragment_login_rejected"),
@@ -556,7 +652,7 @@ def test_stop_without_replay(signed: Signed, mode: str, code: str) -> None:
         assert (error.code if isinstance(error, OAuthError) else error.reason) == code
         assert flow.store.saved is None and not flow.wire.cookies
         assert flow.posts.count("logIn") == int(
-            mode in {"cookie", "pending", "denied", "blocked"}
+            mode in {"cookie", "pending", "denied", "blocked", "wrong_page", "no_ack"}
         )
         assert flow.connection.state != Readiness.READY
         if mode in {"limited", "blocked"}:

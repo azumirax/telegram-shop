@@ -23,12 +23,18 @@ from ton_core import (
 from ton_core import PublicKey as TonKey
 
 from app.fragment_source.client import Payer
-from app.fragment_source.connection import Connection, Unavailable
+from app.fragment_source.connection import Connection, Readiness, Unavailable
+from app.fragment_source.live import LiveIdentity
 from app.fragment_source.oauth import OAuthError
 from app.fragment_source.ownership import WalletError, proof_digest
-from app.fragment_source.session import Challenge, Identity, _wallet_proof
+from app.fragment_source.session import (
+    Challenge,
+    Identity,
+    ServerSession,
+    _wallet_proof,
+)
 from app.fragment_source.transport import Wire
-from app.fragment_source.vault import VaultError
+from app.fragment_source.vault import Vault, VaultError
 from deploy.fragment_live.bridge import _answer, connect
 from deploy.fragment_live.profile import Profile, Profiles
 from deploy.fragment_review import _CODE, _encode
@@ -113,6 +119,83 @@ class LiveTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await Profiles(folder, key, "account").read(), p)
             with self.assertRaises(VaultError):
                 await Profiles(folder, key, "different").read()
+
+    async def test_bound_session_restores_and_rechecks_account(self) -> None:
+        """پس از تایید محلی هویت، فقط کوکی‌های ساختگی و کلیدهای موقت روی لینوکس."""
+        identity = Identity(2**32 + 7, self.payer)
+        cookies = {
+            "stel_dt": "0",
+            "stel_ssid": "sample-session",
+            "stel_token": "sample-telegram",
+            "stel_ton_token": "sample-wallet",
+        }
+        page: dict[str, object] = {
+            "logged_in": True,
+            "version": 2,
+            "address": self.payer.address,
+            "user_id": str(identity.telegram_id),
+        }
+
+        def get(request: httpx.Request) -> httpx.Response:
+            self.assertEqual(
+                (request.method, str(request.url)), ("GET", "https://fragment.com/")
+            )
+            if "stel_token=sample-telegram" not in request.headers["cookie"]:
+                raise AssertionError("missing cookie")
+            return httpx.Response(200, text="Wallet.init(" + json.dumps(page) + ");")
+
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            key = secrets.token_bytes(32)
+            profiles = Profiles(folder, key, "owner")
+            vault = Vault(folder, key, "session")
+            control = Connection(
+                timeout=5, spacing=0.001, rate_floor=1, on_stop=lambda _: None
+            )
+            async with profiles.writer():
+                wire = Wire(control, vault, backend=httpx.MockTransport(get))
+                wire.cookies.update(cookies)
+                live = LiveIdentity(identity, wire)
+                live.oauth_verified = True
+                self.assertEqual(
+                    live(b"Wallet.init(" + json.dumps(page).encode() + b");"),
+                    (identity.telegram_id, identity.payer.address),
+                )
+                await profiles.store(
+                    Profile(identity, "tonkeeper", self.device, live.binding)
+                )
+                await vault.save(cookies, int(time.time()) + 120)
+                await wire.aclose()
+            self.assertNotIn(b"sample-telegram", (folder / "session.v1").read_bytes())
+            restarted = Profiles(folder, key, "owner")
+            async with restarted.writer():
+                profile = await restarted.read()
+                assert profile is not None
+                restored = Vault(folder, key, "session")
+                wire = Wire(control, restored, backend=httpx.MockTransport(get))
+                subject = LiveIdentity(profile.identity, wire, profile.binding)
+                session = ServerSession(
+                    wire,
+                    profile.identity,
+                    identify=subject,
+                    device=profile.device,
+                    lifetime=120,
+                    approval_timeout=30,
+                )
+                try:
+                    del page["user_id"]
+                    await session.connect("restore")
+                    self.assertEqual(control.state, Readiness.READY)
+                    page["telegram_id"] = str(identity.telegram_id)
+                    await session.heartbeat()
+                    page["user_id"] = str(identity.telegram_id + 1)
+                    with self.assertRaises(OAuthError) as error:
+                        await session.heartbeat()
+                    self.assertEqual(error.exception.code, "fragment_page_account")
+                    self.assertIsNone(await restored.load())
+                    self.assertFalse(wire.cookies)
+                finally:
+                    await session.close()
 
     async def test_bridge_to_proof(self) -> None:
         challenge = self.challenge

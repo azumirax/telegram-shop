@@ -16,6 +16,7 @@ from app.fragment_source import (
     decode_response,
     prepare_transaction,
     request_id,
+    telegram_user_id,
 )
 from app.fragment_source.connection import Connection, Unavailable
 
@@ -141,12 +142,17 @@ def _terms(product: Product) -> dict[str, int]:
 
 
 def _check_recipient(response: dict[str, object], telegram_id: int | None) -> None:
-    if telegram_id is not None:
-        for field in ("telegram_id", "recipient_id"):
-            if field in response and (
-                type(response[field]) is not int or response[field] != telegram_id
-            ):
-                raise Unavailable("changed")
+    if telegram_id is None:
+        return
+    for field in ("telegram_id", "recipient_id"):
+        if field not in response:
+            continue
+        try:
+            received = telegram_user_id(response[field])
+        except ValueError:
+            raise Unavailable("changed") from None
+        if type(telegram_id) is not int or received != telegram_id:
+            raise Unavailable("changed")
 
 
 def _check_echo(response: dict[str, object], product: Product, recipient: str) -> None:

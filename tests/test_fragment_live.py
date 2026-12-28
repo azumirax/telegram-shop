@@ -10,7 +10,7 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from app.fragment_source.client import Payer
 from app.fragment_source.connection import Unavailable
 from app.fragment_source.live import LiveIdentity
-from app.fragment_source.oauth import _result
+from app.fragment_source.oauth import OAuthError, _result
 from app.fragment_source.prices import display_price
 from app.fragment_source.session import Identity
 from app.fragment_source.transport import Wire
@@ -115,6 +115,24 @@ def test_fresh_page_and_oauth_bound_cookie() -> None:
     ):
         with pytest.raises(Unavailable):
             restored(html)
+    assert restored(
+        b'Aj.state.userId = "123";' + page(telegram_id="123", user_id=123)
+    ) == (123, payer.address)
+    for text, code in [
+        (page(user_id="0123"), "fragment_page_account"),
+        (page(telegram_id="123", user_id="124"), "fragment_page_account"),
+        (b"Aj.state.telegramId = '124';" + page(), "fragment_page_account"),
+        (b"Aj.state.userId = false;" + page(), "fragment_page_account"),
+        (b"Aj.state.userId = 124;" + page(user_id=123), "fragment_page_account"),
+        (page(user_id=True), "fragment_page_account"),
+        (page(address=False), "fragment_page_wallet"),
+        (page(version=1), "fragment_page_wallet"),
+        (page(logged_in=False), "fragment_logged_out"),
+        (page() + page(), "fragment_page_format"),
+    ]:
+        with pytest.raises(OAuthError) as exc:
+            restored(text)
+        assert exc.value.code == code
     wire.cookies["stel_token"] = "other"
     with pytest.raises(Unavailable):
         restored(page())
