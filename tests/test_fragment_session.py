@@ -15,7 +15,7 @@ from test_fragment_source import NOW, REF, SOURCE, STARS, TOKEN, Simulation, fix
 from app.fragment_source import Product
 from app.fragment_source.client import Payer, UnsignedClient
 from app.fragment_source.connection import Connection, Readiness, Unavailable
-from app.fragment_source.ownership import proof_digest
+from app.fragment_source.ownership import WalletError, proof_digest, proof_timestamp
 from app.fragment_source.session import (
     Answer,
     Challenge,
@@ -161,6 +161,7 @@ class Provider:
         self.posts.append(method)
         assert "stel_ssid=id" in cookie
         if method == "checkTonProofAuth":
+            assert type(json.loads(data["proof"][0])["timestamp"]) is int
             assert json.loads(data["proof"][0])["domain"] == {
                 "value": "fragment.com",
                 "lengthBytes": 12,
@@ -232,10 +233,82 @@ def test_wallet_item_must_match_before_login(change: str) -> None:
                 item = {"name": "ton_proof", "error": {"code": 400}}
             return Answer(json.dumps(account).encode(), json.dumps(item).encode())
 
-        with pytest.raises(Unavailable, match="^session$"):
+        with pytest.raises(WalletError, match="^session$") as err:
             await p.session.connect("login", wallet=wallet, telegram=p.telegram)
+        assert err.value.code == {
+            "payload": "proof_challenge",
+            "length": "proof_domain",
+            "extra": "proof_format",
+            "error": "proof_format",
+        }.get(change, "account_format")
         assert not p.posts and not p.store.saved and not p.wire.cookies
         assert p.store.challenges == {p.nonce}
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        True,
+        False,
+        None,
+        0,
+        -1,
+        1.25,
+        "",
+        "01",
+        " 1",
+        "+1",
+        "1.0",
+        "1e9",
+        "۱۲۳",
+        "1\n",
+        str(2**63),
+        2**63,
+        "9" * 1024,
+    ],
+)
+def test_only_exact_unix_seconds(bad: object) -> None:
+    with pytest.raises(WalletError) as err:
+        proof_timestamp(bad)
+    assert err.value.code == "proof_timestamp"
+
+
+@pytest.mark.parametrize(
+    "case", ["decimal", "milliseconds", "past", "future", "malformed", "signature"]
+)
+def test_signed_proof_timestamp_and_failure_state(case: str) -> None:
+    async def run() -> None:
+        p = Provider()
+
+        async def approve(challenge: Challenge) -> Answer:
+            answer = await p.prove(challenge)
+            item = json.loads(answer.item)
+            proof = item["proof"]
+            proof["timestamp"] = {
+                "milliseconds": str(challenge.issued * 1000),
+                "past": str(challenge.issued - 1),
+                "future": str(challenge.expires),
+                "malformed": "123.4",
+            }.get(case, str(proof["timestamp"]))
+            if case == "signature":
+                proof["signature"] = base64.b64encode(bytes(64)).decode()
+            return Answer(answer.account, json.dumps(item).encode())
+
+        if case == "decimal":
+            await p.session.connect("login", wallet=approve, telegram=p.telegram)
+            assert p.posts == ["checkTonProofAuth", "logIn"]
+            return
+        with pytest.raises(WalletError) as err:
+            await p.session.connect("login", wallet=approve, telegram=p.telegram)
+        assert err.value.code == {
+            "malformed": "proof_timestamp",
+            "signature": "proof_signature",
+        }.get(case, "proof_time_window")
+        assert p.connection.state == Readiness.AUTH_REQUIRED
+        assert p.store.challenges == {p.nonce}
+        assert not p.posts and not p.store.saved and not p.wire.cookies
 
     asyncio.run(run())
 

@@ -12,7 +12,7 @@ from typing import Literal
 from app.fragment_source import Product, decode_response
 from app.fragment_source.client import _FLOWS, Payer
 from app.fragment_source.connection import Connection, Readiness, Unavailable
-from app.fragment_source.ownership import verify_v2
+from app.fragment_source.ownership import WalletError, proof_timestamp, verify_v2
 from app.fragment_source.prices import display_price
 from app.fragment_source.transport import ROOT, Storage, Wire, wallet_challenge
 from app.fragment_source.vault import COOKIE_KEYS
@@ -57,40 +57,46 @@ def _wallet_proof(
     try:
         account = decode_response(answer.account)
         item = decode_response(answer.item)
-        proof = item["proof"]
-        if (
-            account != json.loads(payer.account())
-            or item.keys() != {"name", "proof"}
-            or item["name"] != "ton_proof"
-            or not isinstance(proof, dict)
-            or proof.keys() != {"domain", "signature", "payload", "timestamp"}
-            or proof["domain"]
-            != {
-                "value": challenge.domain,
-                "lengthBytes": len(challenge.domain.encode()),
-            }
-            or not isinstance(proof["signature"], str)
-            or len(proof["signature"]) != 88
-        ):
-            raise ValueError
-        signature = base64.b64decode(proof["signature"], validate=True)
-        if base64.b64encode(signature).decode() != proof["signature"]:
-            raise ValueError
-        verify_v2(
-            address=payer.address,
-            public_key=bytes.fromhex(payer.public_key),
-            domain=challenge.domain,
-            payload=proof["payload"],
-            expected_payload=challenge.payload,
-            issued=challenge.issued,
-            expires=challenge.expires,
-            timestamp=proof["timestamp"],
-            signature=signature,
-            now=int(time.time()),
-        )
-        return proof
-    except (ValueError, KeyError, TypeError):
-        raise Unavailable("session") from None
+    except (ValueError, TypeError):
+        raise WalletError("proof_format") from None
+    if account != json.loads(payer.account()) or payer.address != challenge.address:
+        raise WalletError("account_format")
+    proof = item.get("proof")
+    if (
+        item.keys() != {"name", "proof"}
+        or item["name"] != "ton_proof"
+        or not isinstance(proof, dict)
+        or proof.keys() != {"domain", "signature", "payload", "timestamp"}
+    ):
+        raise WalletError("proof_format")
+    if proof["domain"] != {
+        "value": challenge.domain,
+        "lengthBytes": len(challenge.domain.encode()),
+    }:
+        raise WalletError("proof_domain")
+    proof["timestamp"] = proof_timestamp(proof["timestamp"])
+    encoded = proof["signature"]
+    if not isinstance(encoded, str) or len(encoded) != 88:
+        raise WalletError("proof_signature")
+    try:
+        signature = base64.b64decode(encoded, validate=True)
+    except ValueError:
+        raise WalletError("proof_signature") from None
+    if base64.b64encode(signature).decode() != encoded:
+        raise WalletError("proof_signature")
+    verify_v2(
+        address=payer.address,
+        public_key=bytes.fromhex(payer.public_key),
+        domain=challenge.domain,
+        payload=proof["payload"],
+        expected_payload=challenge.payload,
+        issued=challenge.issued,
+        expires=challenge.expires,
+        timestamp=proof["timestamp"],
+        signature=signature,
+        now=int(time.time()),
+    )
+    return proof
 
 
 type ProofApproval = Callable[[Challenge], Awaitable[Answer]]
@@ -153,7 +159,7 @@ class ServerSession:
             or device["maxProtocolVersion"] != 2
             or not isinstance(device["features"], list)
         ):
-            raise Unavailable("session")
+            raise WalletError("wallet_device")
         return json.dumps(dict(device), allow_nan=False, separators=(",", ":"))
 
     @property
@@ -204,6 +210,12 @@ class ServerSession:
             or data.get("verified", True) is not True
             or not (data.get("ok") is True or data.get("verified") is True)
         ):
+            if method == "checkTonProofAuth":
+                raise WalletError(
+                    "fragment_proof_pending"
+                    if data.get("pending")
+                    else "fragment_proof_rejected"
+                )
             raise Unavailable("session")
 
     async def _wallet(self, approve: ProofApproval, *, refresh: bool = False) -> None:
@@ -230,7 +242,7 @@ class ServerSession:
             if answer.device is not None:
                 self._device = self._encode_device(answer.device)
             if not self._device:
-                raise Unavailable("session")
+                raise WalletError("wallet_device")
             wire.cookies.pop("stel_ton_token", None)
             await self._login_post(
                 "checkTonProofAuth",
@@ -240,7 +252,7 @@ class ServerSession:
                 proof=json.dumps(proof),
             )
         if not wire.cookies.get("stel_ton_token"):
-            raise Unavailable("session")
+            raise WalletError("fragment_wallet_cookie")
 
     async def _telegram(self, approve: TelegramApproval) -> None:
         # فقط نتیجه تاییدشده OAuth مخصوص Fragment از مرز خصوصی صاحب حساب.

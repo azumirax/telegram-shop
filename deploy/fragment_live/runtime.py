@@ -20,6 +20,7 @@ from app.fragment_source.connection import Connection, Readiness, Unavailable
 from app.fragment_source.live import LiveIdentity
 from app.fragment_source.monitor import Monitor
 from app.fragment_source.oauth import telegram
+from app.fragment_source.ownership import WalletError
 from app.fragment_source.service import Service
 from app.fragment_source.session import Answer, Challenge, Identity, ServerSession
 from app.fragment_source.transport import Wire
@@ -241,7 +242,9 @@ class Runtime:
                 action = (await asyncio.wait_for(reader.readline(), 5)).decode().strip()
                 await self.execute(console, action)
         except Exception as exc:  # noqa: BLE001 - فقط مرحله و دلیل ثابت مجازند
-            reason = exc.reason if isinstance(exc, Unavailable) else "unavailable"
+            reason: str = exc.reason if isinstance(exc, Unavailable) else "unavailable"
+            if isinstance(exc, WalletError):
+                reason = exc.code
             with suppress(ConnectionError):
                 await console.send(f"stopped {self.stage} {reason}", "failed")
         finally:

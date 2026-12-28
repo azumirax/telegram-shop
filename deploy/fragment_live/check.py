@@ -5,6 +5,7 @@ import json
 import secrets
 import time
 import unittest
+from collections.abc import Mapping
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, Mock
@@ -23,11 +24,11 @@ from ton_core import PublicKey as TonKey
 
 from app.fragment_source.client import Payer
 from app.fragment_source.connection import Connection, Unavailable
-from app.fragment_source.ownership import proof_digest
+from app.fragment_source.ownership import WalletError, proof_digest
 from app.fragment_source.session import Challenge, Identity, _wallet_proof
 from app.fragment_source.transport import Wire
 from app.fragment_source.vault import VaultError
-from deploy.fragment_live.bridge import connect
+from deploy.fragment_live.bridge import _answer, connect
 from deploy.fragment_live.profile import Profile, Profiles
 from deploy.fragment_review import _CODE, _encode
 
@@ -42,12 +43,59 @@ class LiveTests(unittest.IsolatedAsyncioTestCase):
         root = StateInit(code=_CODE, data=data.serialize()).serialize()
         self.payer = Payer("0:" + root.hash.hex(), pub.hex(), _encode(root))
         self.device = {
-            "platform": "test",
-            "appName": "demo",
-            "appVersion": "1",
+            "platform": "iphone",
+            "appName": "tonkeeper",
+            "appVersion": "2.3.367",
             "maxProtocolVersion": 2,
-            "features": [],
+            "features": [
+                "SendTransaction",
+                {"name": "SendTransaction", "maxMessages": 255},
+            ],
         }
+        # ساخت پاسخ خام مستقل از serializer حساب Fragment.
+        self.address: dict[str, object] = {
+            "name": "ton_addr",
+            "network": "-239",
+            "address": "0:" + root.hash.hex(),
+            "publicKey": pub.hex(),
+            "walletStateInit": base64.b64encode(root.to_boc()).decode(),
+        }
+        self.now = int(time.time())
+        self.challenge = Challenge(
+            "local-only", self.now, self.now + 90, self.payer.address
+        )
+        signature = self.key.sign(
+            proof_digest(self.payer.address, self.challenge.payload, self.now)
+        ).signature
+        self.proof: dict[str, object] = {
+            "timestamp": str(self.now),
+            "payload": self.challenge.payload,
+            "domain": {"value": "fragment.com", "lengthBytes": 12},
+            "signature": base64.b64encode(signature).decode(),
+        }
+
+    def _event(self, *items: Mapping[str, object]) -> dict[str, object]:
+        return {
+            "event": "connect",
+            "id": 1,
+            "payload": {"items": items, "device": self.device},
+        }
+
+    @staticmethod
+    def _packet(session: PublicKey, event: dict[str, object]) -> bytes:
+        peer = PrivateKey.generate()
+        enc = Box(peer, session).encrypt(json.dumps(event).encode())
+        return json.dumps(
+            {
+                "from": bytes(peer.public_key).hex(),
+                "message": base64.b64encode(enc).decode(),
+            }
+        ).encode()
+
+    def _verify(self, event: dict[str, object]) -> dict[str, object]:
+        key = PrivateKey.generate()
+        result = _answer(self._packet(key.public_key, event), key, self.payer)
+        return _wallet_proof(result, self.payer, self.challenge)
 
     async def test_profile_restart(self) -> None:
         with TemporaryDirectory() as tmp:
@@ -66,50 +114,26 @@ class LiveTests(unittest.IsolatedAsyncioTestCase):
                 await Profiles(folder, key, "different").read()
 
     async def test_bridge_to_proof(self) -> None:
-        now = int(time.time())
-        challenge = Challenge("local-only", now, now + 90, self.payer.address)
+        challenge = self.challenge
         display = AsyncMock()
         wire = Mock(spec=Wire)
         wire.connection = Connection(
             timeout=5, spacing=1, rate_floor=10, on_stop=lambda _: None
         )
-        signature = self.key.sign(
-            proof_digest(self.payer.address, challenge.payload, now)
-        ).signature
-        items = [
-            dict(name="ton_addr", **json.loads(self.payer.account())),
-            {
-                "name": "ton_proof",
-                "proof": {
-                    "timestamp": now,
-                    "payload": challenge.payload,
-                    "domain": {"value": "fragment.com", "lengthBytes": 12},
-                    "signature": base64.b64encode(signature).decode(),
-                },
-            },
+        items: list[dict[str, object]] = [
+            self.address,
+            {"name": "ton_proof", "proof": self.proof},
         ]
 
         def handle(req: httpx.Request) -> httpx.Response:
             self.assertEqual(req.method, "GET")
             self.assertEqual(req.url.host, "bridge.tonapi.io")
-            peer = PrivateKey.generate()
             session = PublicKey(bytes.fromhex(req.url.params["client_id"]))
-            message = json.dumps(
-                {"event": "connect", "payload": {"items": items, "device": self.device}}
-            ).encode()
-            enc = Box(peer, session).encrypt(message)
-            data = json.dumps(
-                {
-                    "from": bytes(peer.public_key).hex(),
-                    "message": base64.b64encode(enc).decode(),
-                }
-            )
+            data = self._packet(session, self._event(*items))
             return httpx.Response(
                 200,
                 headers={"Content-Type": "text/event-stream"},
-                stream=httpx.ByteStream(
-                    b": ping\n\ndata: " + data.encode() + b"\r\n\r\n"
-                ),
+                stream=httpx.ByteStream(b": ping\n\ndata: " + data + b"\r\n\r\n"),
             )
 
         result = await connect(
@@ -121,6 +145,12 @@ class LiveTests(unittest.IsolatedAsyncioTestCase):
             backend=httpx.MockTransport(handle),
         )
         self.assertEqual(result.device, self.device)
+        account = json.loads(result.account)
+        self.assertEqual(account["chain"], "-239")
+        self.assertNotIn("network", account)
+        self.assertEqual(
+            _wallet_proof(result, self.payer, challenge)["timestamp"], self.now
+        )
         self.assertEqual(
             _wallet_proof(result, self.payer, challenge)["payload"], challenge.payload
         )
@@ -134,6 +164,7 @@ class LiveTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             [r["name"] for r in request["items"]], ["ton_addr", "ton_proof"]
         )
+        self.assertEqual(request["items"][0], {"name": "ton_addr", "network": "-239"})
         items.append({"name": "unexpected"})
         with self.assertRaises(Unavailable):
             await connect(
@@ -143,6 +174,89 @@ class LiveTests(unittest.IsolatedAsyncioTestCase):
                 "tonkeeper",
                 display,
                 backend=httpx.MockTransport(handle),
+            )
+
+    def test_numeric_sdk_time_and_reversed_items(self) -> None:
+        proof = {"name": "ton_proof", "proof": {**self.proof, "timestamp": self.now}}
+        self.assertEqual(
+            self._verify(self._event(proof, self.address))["timestamp"], self.now
+        )
+
+    def test_bad_account(self) -> None:
+        proof = {"name": "ton_proof", "proof": self.proof}
+        for field, value, code in [
+            ("network", "-3", "account_network"),
+            ("network", -239, "account_network"),
+            ("chain", "-239", "account_network"),
+            ("chain", "-3", "account_network"),
+            ("address", "0:" + "42" * 32, "account_address"),
+            ("publicKey", "ab" * 32, "account_public_key"),
+            ("walletStateInit", "YQ==", "account_state_init"),
+            ("unexpected", True, "account_format"),
+        ]:
+            with (
+                self.subTest(field=field, value=value),
+                self.assertRaises(WalletError) as err,
+            ):
+                self._verify(self._event({**self.address, field: value}, proof))
+            self.assertEqual(err.exception.code, code)
+        legacy = self.address.copy()
+        legacy["chain"] = legacy.pop("network")
+        with self.assertRaises(WalletError) as err:
+            self._verify(self._event(legacy, proof))
+        self.assertEqual(err.exception.code, "account_network")
+
+    def test_errors_are_fixed_codes(self) -> None:
+        private = "sensitive-test-message"
+        item = {"name": "ton_proof", "error": {"code": 400, "message": private}}
+        for event, code in [
+            (
+                {
+                    "event": "connect_error",
+                    "id": 1,
+                    "payload": {"code": 300, "message": private},
+                },
+                "wallet_declined",
+            ),
+            (self._event(self.address, item), "wallet_unsupported"),
+            (self._event(self.address, self.address), "wallet_items"),
+            (
+                {**self._event(self.address, item), "response": {"result": private}},
+                "wallet_event",
+            ),
+        ]:
+            with self.subTest(code=code), self.assertRaises(WalletError) as err:
+                self._verify(event)
+            self.assertEqual(err.exception.code, code)
+            self.assertEqual(err.exception.reason, "session")
+            self.assertNotIn(private, str(err.exception))
+
+    def test_malformed_or_unreadable_packet(self) -> None:
+        key = PrivateKey.generate()
+        other = self._packet(PrivateKey.generate().public_key, self._event())
+        for data, code in [(b"{}", "bridge_packet"), (other, "bridge_decrypt")]:
+            with self.subTest(code=code), self.assertRaises(WalletError) as err:
+                _answer(data, key, self.payer)
+            self.assertEqual(err.exception.code, code)
+
+    async def test_console_does_not_forward_private_errors(self) -> None:
+        from deploy.fragment_live.runtime import Runtime
+
+        instance = Mock(spec=Runtime)
+        instance.stage = "wallet_approval"
+        for error, code in [
+            (WalletError("account_network"), "account_network"),
+            (ValueError("sensitive-test-message"), "unavailable"),
+        ]:
+            instance.execute = AsyncMock(side_effect=error)
+            reader = AsyncMock()
+            reader.readline.return_value = b"login\n"
+            writer = Mock(drain=AsyncMock(), wait_closed=AsyncMock())
+            await Runtime.handle(instance, reader, writer)
+            writer.write.assert_called_once()
+            self.assertEqual(
+                json.loads(writer.write.call_args.args[0]),
+                ["failed", f"stopped wallet_approval {code}"],
             )
 
 

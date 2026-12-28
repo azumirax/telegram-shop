@@ -3,15 +3,18 @@
 import asyncio
 import base64
 import json
+import re
 from urllib.parse import urlencode
 
 import httpx
+from nacl.exceptions import CryptoError
 from nacl.public import Box, PrivateKey, PublicKey
 
 from app.fragment_source import decode_response
 from app.fragment_source.client import Payer, check_http_status
 from app.fragment_source.connection import Unavailable
 from app.fragment_source.oauth import Display
+from app.fragment_source.ownership import WalletError
 from app.fragment_source.session import Answer, Challenge
 from app.fragment_source.transport import ROOT, Wire, _backoff
 from deploy.fragment_review import normalize_payer
@@ -24,38 +27,98 @@ BRIDGES = {
 }
 
 
-def _answer(data: bytes, key: PrivateKey, payer: Payer) -> Answer:
+def _decrypt(data: bytes, key: PrivateKey) -> dict[str, object]:
     try:
         packet = decode_response(data)
-        peer = PublicKey(bytes.fromhex(str(packet["from"])))
-        clear = Box(key, peer).decrypt(
-            base64.b64decode(str(packet["message"]), validate=True)
-        )
-        event = decode_response(clear)
-        payload = event["payload"]
-        if event["event"] != "connect" or not isinstance(payload, dict):
-            raise ValueError
-        items = payload["items"]
-        if not isinstance(items, list) or len(items) != 2:
-            raise ValueError
-        (account,) = [item.copy() for item in items if item["name"] == "ton_addr"]
-        (proof,) = [item for item in items if item["name"] == "ton_proof"]
-        account.pop("name")
+        sender, message = packet["from"], packet["message"]
         if (
-            set(account) != {"chain", "address", "publicKey", "walletStateInit"}
-            or account["chain"] != "-239"
+            not isinstance(sender, str)
+            or not re.fullmatch("[a-fA-F0-9]{64}", sender)
+            or not isinstance(message, str)
         ):
             raise ValueError
-        received = normalize_payer(
-            Payer(account["address"], account["publicKey"], account["walletStateInit"])
-        )
-        if payer != received or not isinstance(payload["device"], dict):
-            raise ValueError
-        return Answer(
-            payer.account().encode(), json.dumps(proof).encode(), payload["device"]
-        )
-    except Exception:  # noqa: BLE001 - خطای رمزگشایی و داده کیف محرمانه‌اند
-        raise Unavailable("session") from None
+        peer = PublicKey(bytes.fromhex(sender))
+        encrypted = base64.b64decode(message, validate=True)
+    except (ValueError, KeyError, TypeError):
+        raise WalletError("bridge_packet") from None
+    try:
+        clear = Box(key, peer).decrypt(encrypted)
+    except (CryptoError, ValueError, TypeError):
+        raise WalletError("bridge_decrypt") from None
+    try:
+        return decode_response(clear)
+    except ValueError:
+        raise WalletError("wallet_event") from None
+
+
+def _account(item: dict[str, object], expected: Payer) -> Payer:
+    """ورودی خام ton_addr فقط network دارد. chain در سمت Fragment ساخته می‌شود."""
+    if "chain" in item or item.get("network") != "-239":
+        raise WalletError("account_network")
+    if item.keys() != {"name", "address", "network", "publicKey", "walletStateInit"}:
+        raise WalletError("account_format")
+    address, public, state = item["address"], item["publicKey"], item["walletStateInit"]
+    if not isinstance(address, str) or address.lower() != expected.address:
+        raise WalletError("account_address")
+    if not isinstance(public, str) or public.lower() != expected.public_key.lower():
+        raise WalletError("account_public_key")
+    if not isinstance(state, str) or not re.fullmatch(
+        r"[A-Za-z0-9+/]{1,8192}={0,2}", state
+    ):
+        raise WalletError("account_state_init")
+    try:
+        received = normalize_payer(Payer(address.lower(), public.lower(), state))
+    except ValueError:
+        raise WalletError("account_state_init") from None
+    if received != expected:
+        raise WalletError("account_state_init")
+    return received
+
+
+def _failure(error: object) -> WalletError:
+    # فقط کدهای ثابت. متن و داده خطای کیف از این مرز بیرون نمی‌روند.
+    code = error.get("code") if isinstance(error, dict) else None
+    if type(code) is int:
+        if code == 300:
+            return WalletError("wallet_declined")
+        if code in (2, 3):
+            return WalletError("wallet_manifest")
+        if code == 400:
+            return WalletError("wallet_unsupported")
+    return WalletError("wallet_response_error")
+
+
+def _answer(data: bytes, key: PrivateKey, payer: Payer) -> Answer:
+    event = _decrypt(data, key)
+    payload = event.get("payload")
+    if event.get("event") == "connect_error":
+        raise _failure(payload)
+    if (
+        event.get("event") != "connect"
+        or not isinstance(payload, dict)
+        or "response" in event
+    ):
+        raise WalletError("wallet_event")
+    items = payload.get("items")
+    if (
+        not isinstance(items, list)
+        or len(items) != 2
+        or not all(isinstance(i, dict) for i in items)
+    ):
+        raise WalletError("wallet_items")
+    address, proof = items
+    if address.get("name") == "ton_proof":
+        address, proof = proof, address
+    if address.get("name") != "ton_addr" or proof.get("name") != "ton_proof":
+        raise WalletError("wallet_items")
+    for item in items:
+        if "error" in item:
+            raise _failure(item["error"])
+    received = _account(address, payer)
+    device = payload.get("device")
+    if not isinstance(device, dict):
+        raise WalletError("wallet_device")
+    return Answer(received.account().encode(), json.dumps(proof).encode(), device)
 
 
 async def connect(
@@ -78,7 +141,7 @@ async def connect(
     request = {
         "manifestUrl": ROOT + "tonconnect-manifest.json",
         "items": [
-            {"name": "ton_addr"},
+            {"name": "ton_addr", "network": "-239"},
             {"name": "ton_proof", "payload": challenge.payload},
         ],
     }
