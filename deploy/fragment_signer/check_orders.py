@@ -336,7 +336,9 @@ async def _recovery(worker: Dispatcher, sale: Sale, secret: SecretStr) -> None:
 
 async def exercise(engine: AsyncEngine, case: str = "stars") -> None:
     secret = SecretStr(secrets.token_hex(32))
-    item = CASES["stars" if case in ("crash", "send_lost", "unbound") else case][0]
+    item = CASES[
+        "stars" if case in ("crash", "send_lost", "unbound", "legacy_chain") else case
+    ][0]
     worker, sale = await _prepare(engine, item, secret)
     device = OfflineDevice()
     data = _witness(sale, device)
@@ -456,6 +458,30 @@ async def exercise(engine: AsyncEngine, case: str = "stars") -> None:
     assert await recovered.event(payment) == event
     await _reject(recovered, OfflineDevice(), payment, "reconcile_only")
     await _reject_send(recovered, OfflineDevice(), payment, "reconcile_only")
+    if case == "legacy_chain":
+        async with engine.begin() as db:
+            await audit(
+                db,
+                OWNER,
+                key,
+                "offline_chain",
+                {
+                    "attempt": str(event.attempt),
+                    "proof": chain.transaction.hex(),
+                    "fee": chain.fee,
+                },
+            )
+        assert await reconcile(recovered, payment, product) == Stage.UNKNOWN
+        assert await reconcile(recovered, payment, chain) == Stage.UNKNOWN
+        await _reject_send(recovered, OfflineDevice(), payment, "reconcile_only")
+        async with engine.begin() as db:
+            account = await worker.account(db, key)
+            funds = await statement(account, sandbox=True)
+            assert funds.matches and funds.purchase_hold == sale.order.total
+            assert (await inventory(db, PURCHASE_WALLET)).held == data.approval.reserved
+            assert not await db.scalar(text("SELECT count(*) FROM shop.order_results"))
+        print("مدرک قدیمی بدون اثر امضا برای تسویه کافی نبود و هر دو رزرو باقی ماندند.")
+        return
     await worker.simulate_once(key)
     await worker.simulate_delivery(key)
     assert await worker.process(key) == Stage.UNKNOWN

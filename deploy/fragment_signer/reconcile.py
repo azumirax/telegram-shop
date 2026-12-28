@@ -101,6 +101,7 @@ async def _remember(
     }
     if isinstance(result, ChainResult):
         detail["fee"] = result.fee
+        detail["signed_digest"] = result.signed_digest.hex()
     # قفل مشترک سیاست پیش از خواندن گرفته شده است. مدرک بین دو سفارش یا دو نقش مشترک نیست.
     prior = (
         await db.execute(
@@ -181,7 +182,7 @@ async def reconcile(
             return Stage.UNKNOWN
         rows = await db.execute(
             text("""
-            SELECT reason,detail FROM shop.fragment_audit
+            SELECT actor,reason,detail FROM shop.fragment_audit
             WHERE order_id=:key AND reason IN ('offline_chain','offline_product')
                 AND detail->>'attempt'=:attempt
             """),
@@ -189,7 +190,14 @@ async def reconcile(
         )
         records = rows.all()
         proofs = {row.reason: row.detail for row in records}
-        if len(records) != len(proofs):
+        if (
+            len(records) != len(proofs)
+            or any(row.actor != worker.actor for row in records)
+            or (
+                "offline_chain" in proofs
+                and proofs["offline_chain"].get("signed_digest") != claim.digest.hex()
+            )
+        ):
             await fault(db, worker.actor, key, security=True)
             return Stage.UNKNOWN
         if len(proofs) != 2:
