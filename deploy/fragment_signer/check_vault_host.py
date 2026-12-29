@@ -16,6 +16,7 @@ from tempfile import TemporaryDirectory
 from ton_core import NetworkGlobalID, ton_mnemonic_new
 from tonutils.contracts.wallet import WalletV5R1
 
+from .check_device import host_exercise
 from .vault_admin import command, configure
 
 
@@ -80,6 +81,8 @@ def exercise() -> None:
             )
             phase = "check"
             attempt(command("check", config, state), b"wallet_match")
+            phase = "device"
+            host_exercise(config, state, words)
             phase = "overwrite"
             attempt(command("enroll", config, state), b"vault_rejected")
             phase = "revoke"
@@ -107,7 +110,7 @@ def exercise() -> None:
         if os.path.lexists(link) or os.path.lexists(target):
             raise RuntimeError
     print(
-        "isolated_vault_pty_ok encrypted_credentials reopen no_overwrite revoke no_echo cleaned"
+        "isolated_vault_pty_ok encrypted_credentials reopen private_pipe_sdk rejection no_overwrite revoke no_echo cleaned"
     )
 
 

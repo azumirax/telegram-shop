@@ -196,6 +196,28 @@ class Wire:
             if method is not None:
                 await self.connection.before_request(retry=False)
             self.connection.check()
+        return await self._send(page, method, fields, html)
+
+    async def _report_stars(
+        self, fields: Mapping[str, str | int], html: bytes
+    ) -> bytes:
+        # مسیر خرید مستقل است. فهرست مجاز بازبینی بدون امضا گسترش نمی‌یابد.
+        if not all(fields.get(key) for key in ("account", "device", "boc")):
+            raise Unavailable("changed")
+        await self.connection.before_request(retry=False)
+        return await self._send(
+            ROOT + _FLOWS["stars"][0][1:], "confirmReq", fields, html
+        )
+
+    async def _send(
+        self,
+        page: str,
+        method: str | None,
+        fields: Mapping[str, str | int] | None,
+        html: bytes,
+    ) -> bytes:
+        if page != ROOT and page not in _METHODS:
+            raise Unavailable("changed")
         if self.expires <= time.time():
             raise Unavailable("expired")
         headers = {

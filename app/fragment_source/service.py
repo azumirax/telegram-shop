@@ -70,7 +70,8 @@ class Service:
     async def resolve_self(self, product: Product) -> str:
         return await self._client.resolve_self(product, self.identity.telegram_id)
 
-    async def review_once(self, item: Quote, estimate: Estimate) -> InvoiceReview:
+    async def prepare_once(self, item: Quote) -> tuple[Invoice, InvoiceExpectation]:
+        """دریافت یک بار با همان مرجع پایدار، پیش از کنترل مستقل شبکه و هزینه."""
         if (
             item.product.kind not in {"stars", "premium"}
             or item.product.kind == "stars"
@@ -95,7 +96,7 @@ class Service:
             recheck_price=self._session._price_locked if self._recheck_price else None,
         )
         saved = await self._intents.prior(item.payment, item.product)
-        if not saved:
+        if not saved or invoice.req_id != saved:
             raise Unavailable("unknown")
         expected = InvoiceExpectation(
             item.payment,
@@ -109,6 +110,10 @@ class Service:
             item.fee_limit,
             item.total_limit,
         )
+        return invoice, expected
+
+    async def review_once(self, item: Quote, estimate: Estimate) -> InvoiceReview:
+        invoice, expected = await self.prepare_once(item)
         # فقط پیاده‌سازی مشخص‌شده در پایش خصوصی می‌تواند شاهد مستقل شبکه بسازد.
         tx = invoice.raw["transaction"]
         unsigned_mainnet = (

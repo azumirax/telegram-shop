@@ -1,4 +1,4 @@
-"""بازبینی غیرمالی فاکتور با قرارداد عمومی V5R1 و برآورد TON Center."""
+"""برآورد TON Center و اعتبارسنجی عمومی V5R1 برای بازبینی و خرید، بدون امضا."""
 
 import asyncio
 import base64
@@ -32,8 +32,10 @@ from app.fragment_source.inspection import (
     FeeEstimate,
     InvoiceExpectation,
     MainnetEvidence,
+    PaymentEvidence,
     estimate_scope,
     mainnet_estimate_digest,
+    payment_scope,
 )
 from app.fragment_source.service import Quote
 from app.fragment_source.session import Identity
@@ -43,7 +45,7 @@ _CODE = Cell.one_from_boc(bytes.fromhex(CONTRACT_CODES[ContractVersion.WalletV5R
 
 
 def destinations() -> tuple[str, ...]:
-    """برچسب عمومی Fragment در tonkeeper/ton-assets@8a97801، فقط برای بازبینی."""
+    """برچسب عمومی Fragment در tonkeeper/ton-assets@8a97801. خرید به مقصد دقیق هم مقید است."""
     return (
         "0:408da3b28b6c065a593e10391269baaa9c5f8caebc0c69d9f0aabbab2a99256b",
         "0:852443f8599fe6a5da34fe43049ac4e0beb3071bb2bfb56635ea9421287c283a",
@@ -111,7 +113,7 @@ def _wallet(address: str, result: dict[str, object]) -> _Wallet:
                     type(result[name]) not in (str, int)
                     or result[name] not in ("-239", -239)
                 )
-                for name in ("network", "global_id", "network_id")
+                for name in ("network", "chain", "global_id", "network_id")
             )
             or result.get("state") != "active"
             or result.get("suspended", False) is not False
@@ -309,6 +311,58 @@ def signing_body(message: WalletMessage, seqno: int, expires: int) -> Cell:
     )
 
 
+def payment_evidence(
+    invoice: Invoice,
+    expected: InvoiceExpectation,
+    payer: Payer,
+    *,
+    seqno: int,
+    synced: int,
+    balance: int,
+) -> PaymentEvidence:
+    """بازسازی داده‌های قابل بررسی کیف از هویت مستقل، به همراه پیام دقیق V5R1."""
+    if (
+        normalize_payer(payer) != payer
+        or payer.address != expected.sender_address
+        or type(seqno) is not int
+        or not 0 <= seqno < 2**32 - 1
+    ):
+        raise ReviewError("estimate", "wallet", "changed")
+    return PaymentEvidence(
+        str(int(_NETWORK)),
+        payer.address,
+        payer.public_key,
+        _CODE.hash.hex(),
+        WalletV5SubwalletID(network=_NETWORK).pack(),
+        seqno,
+        synced,
+        balance,
+        signing_body(_message(invoice), seqno, invoice.valid_until).hash.hex(),
+    )
+
+
+def payment_fee(
+    invoice: Invoice,
+    expected: InvoiceExpectation,
+    payer: Payer,
+    *,
+    seqno: int,
+    synced: int,
+    balance: int,
+    fee: int,
+    checked: int,
+    expires: int,
+) -> FeeEstimate:
+    """فقط با پاسخ تازه قرارداد و هزینه شبکه برای همین سفارش فراخوانی شود."""
+    evidence = payment_evidence(
+        invoice, expected, payer, seqno=seqno, synced=synced, balance=balance
+    )
+    digest = evidence.digest(
+        invoice, expected, fee=fee, checked=checked, expires=expires
+    )
+    return FeeEstimate(digest, fee, checked, expires)
+
+
 def _unsigned(message: WalletMessage, seqno: int, expires: int) -> str:
     body = (
         begin_cell()
@@ -364,7 +418,20 @@ class ToncenterEstimate:
     async def evaluate(
         self, invoice: Invoice, digest: bytes
     ) -> tuple[FeeEstimate, _Wallet, object]:
-        """وضعیت همان پاسخ کیف برای کنترل جداگانه موجودی و شماره ترتیبی."""
+        """برآورد غیرمالی. حاصل این مسیر در مسیر امضا پذیرفته نمی‌شود."""
+        return await self._estimate(invoice, digest, purchase=False)
+
+    async def evaluate_payment(
+        self, invoice: Invoice, expected: InvoiceExpectation
+    ) -> tuple[FeeEstimate, _Wallet, object]:
+        """خرید از پاسخ‌های جدید و اثر مستقل از بازبینی استفاده می‌کند."""
+        return await self._estimate(
+            invoice, payment_scope(invoice, expected), purchase=True
+        )
+
+    async def _estimate(
+        self, invoice: Invoice, digest: bytes, *, purchase: bool
+    ) -> tuple[FeeEstimate, _Wallet, object]:
         q = self.quote
         payer = self.identity.payer
         expected = InvoiceExpectation(
@@ -379,7 +446,8 @@ class ToncenterEstimate:
             q.fee_limit,
             q.total_limit,
         )
-        if type(digest) is not bytes or digest != estimate_scope(invoice, expected):
+        binding = payment_scope if purchase else estimate_scope
+        if type(digest) is not bytes or digest != binding(invoice, expected):
             raise Unavailable("changed")
         tx = invoice.raw["transaction"]
         implicit = isinstance(tx, dict) and "network" not in tx
@@ -401,7 +469,7 @@ class ToncenterEstimate:
         if not checked <= time.time() < end:
             raise Unavailable("expired")
         evidence = None
-        if implicit:
+        if implicit and not purchase:
             # _wallet قرارداد فعال، شناسه کیف شبکه اصلی، کلید، نشانی و نبود افزونه را تایید کرده است.
             evidence = MainnetEvidence(
                 str(int(_NETWORK)),
@@ -424,6 +492,20 @@ class ToncenterEstimate:
             fee = _fee(result)
         except Unavailable:
             raise ReviewError("estimate", "fee", "unknown") from None
+        if purchase:
+            balance = _amount(info.get("balance"))
+            fees = payment_fee(
+                invoice,
+                expected,
+                payer,
+                seqno=wallet.seqno,
+                synced=wallet.synced,
+                balance=balance,
+                fee=fee,
+                checked=checked,
+                expires=end,
+            )
+            return fees, wallet, balance
         return (
             FeeEstimate(digest, fee, checked, end, evidence),
             wallet,

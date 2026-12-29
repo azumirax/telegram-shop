@@ -1,4 +1,4 @@
-"""بازبینی خصوصی پیش‌فاکتور بدون امضا، رزرو، ارسال یا مجوز تسویه."""
+"""تطبیق فاکتور و تفکیک شاهد برآورد غیرمالی از تعهد هزینه خرید."""
 
 import json
 import re
@@ -81,7 +81,7 @@ def _positive(value: int) -> bool:
 
 
 def _validate(
-    invoice: Invoice, expected: InvoiceExpectation, *, unsigned_scope: bool = False
+    invoice: Invoice, expected: InvoiceExpectation, *, allow_implicit: bool = False
 ) -> None:
     product = expected.product
     if (
@@ -144,7 +144,7 @@ def _validate(
     if transaction.get("network") != "-239":
         if "from" not in transaction:
             raise ReviewError("invoice", "network_sender", "changed")
-        if not unsigned_scope or "network" in transaction:
+        if not allow_implicit or "network" in transaction:
             raise ReviewError("invoice", "network", "changed")
     if "from" not in transaction:
         raise ReviewError("invoice", "sender", "changed")
@@ -154,7 +154,10 @@ def _validate(
     ):
         raise ReviewError("invoice", "reference", "changed")
     for obj in (raw, confirmation):
-        if any(field in obj and obj[field] != "-239" for field in ("network", "chain")):
+        if any(
+            field in obj and obj[field] != "-239"
+            for field in ("network", "chain", "network_id", "global_id")
+        ):
             raise ReviewError("invoice", "network", "changed")
         _check_echo(obj, product, expected.recipient)
         _check_recipient(obj, expected.telegram_id)
@@ -171,8 +174,132 @@ def estimate_scope(invoice: Invoice, expected: InvoiceExpectation) -> bytes:
     inner = invoice.raw["transaction"]
     if not isinstance(inner, dict) or "network" in inner:
         return invoice_digest(invoice, expected)
-    _validate(invoice, expected, unsigned_scope=True)
+    _validate(invoice, expected, allow_implicit=True)
     return _digest(invoice, expected, b"fragment:unsigned-estimate:v1:-239:")
+
+
+def network_source(invoice: Invoice) -> str:
+    """فقط مبنای انتخاب شبکه، بدون اعطای مجوز و بدون تغییر در داده اصلی."""
+    tx = invoice.raw["transaction"]
+    if not isinstance(tx, dict) or "from" not in tx:
+        raise ReviewError("invoice", "network_sender", "changed")
+    if "network" not in tx:
+        return "connected_v5r1_mainnet"
+    if tx["network"] != "-239":
+        raise ReviewError("invoice", "network", "changed")
+    return "transaction_mainnet"
+
+
+def payment_scope(invoice: Invoice, expected: InvoiceExpectation) -> bytes:
+    """تعهد اولیه خرید. پذیرش قطعی نیازمند شاهد کیف، کارمزد و زمان است."""
+    _validate(invoice, expected, allow_implicit=True)
+    return _digest(
+        invoice,
+        expected,
+        b"fragment:payment:v1:-239:" + network_source(invoice).encode() + b":",
+    )
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class PaymentEvidence:
+    """از همان استعلام مستقل قرارداد و همان پیام اصلی ورودی تخمین هزینه."""
+
+    network: str
+    sender: str
+    public_key: str
+    code_hash: str
+    wallet_id: int
+    seqno: int
+    synced: int
+    balance: int
+    body_hash: str
+
+    def digest(
+        self,
+        invoice: Invoice,
+        expected: InvoiceExpectation,
+        *,
+        fee: int,
+        checked: int,
+        expires: int,
+    ) -> bytes:
+        if (
+            self.network != "-239"
+            or self.sender != expected.sender_address
+            or type(self.wallet_id) is not int
+            or not 0 <= self.wallet_id < 2**32
+            or any(
+                not isinstance(value, str) or not re.fullmatch(r"[a-f0-9]{64}", value)
+                for value in (self.code_hash, self.public_key, self.body_hash)
+            )
+            or type(self.seqno) is not int
+            or not 0 <= self.seqno < 2**32 - 1
+            or not all(
+                _positive(value)
+                for value in (self.synced, self.balance, fee, checked, expires)
+            )
+            or not max(checked, self.synced)
+            < expires
+            <= min(checked + 60, self.synced + 60, invoice.valid_until)
+        ):
+            raise ReviewError("estimate", "network", "changed")
+        # دستگاه آفلاین بدون فاکتور خام نیز باید این بخش را مستقل بازسازی کند.
+        terms = {
+            "network_source": network_source(invoice),
+            "payment_id": str(expected.payment),
+            "username": expected.product.target,
+            "telegram_id": expected.telegram_id,
+            "req_id": expected.req_id,
+            "amount": expected.payment_nanoton,
+            "fee_cap": expected.fee_limit_nanoton,
+            "cap": expected.total_limit_nanoton,
+        }
+        body = json.dumps(
+            [asdict(self), terms, fee, checked, expires],
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode()
+        return sha256(
+            b"fragment:payment-v5r1:v1:" + payment_scope(invoice, expected) + body
+        ).digest()
+
+
+def inspect_payment(
+    invoice: Invoice,
+    expected: InvoiceExpectation,
+    estimate: FeeEstimate,
+    evidence: PaymentEvidence,
+    *,
+    now: int,
+) -> InvoiceReview:
+    """پیش از امضا و پس از بازیابی، اثر اصلی با وضعیت قرارداد و پیام بازسازی شود."""
+    if (
+        not isinstance(estimate, FeeEstimate)
+        or estimate.mainnet is not None
+        or not isinstance(evidence, PaymentEvidence)
+        or not _positive(now)
+        or not _positive(evidence.synced)
+        or evidence.synced > now
+    ):
+        raise ReviewError("estimate", "network", "changed")
+    binding = evidence.digest(
+        invoice,
+        expected,
+        fee=estimate.fee_nanoton,
+        checked=estimate.checked_at,
+        expires=estimate.valid_until,
+    )
+    result = _report(
+        invoice,
+        expected,
+        estimate,
+        binding,
+        now=now,
+        from_wallet=network_source(invoice) == "connected_v5r1_mainnet",
+    )
+    if result.maximum_total_nanoton > evidence.balance:
+        raise ReviewError("invoice", "total", "changed")
+    return result
 
 
 def _digest(invoice: Invoice, expected: InvoiceExpectation, prefix: bytes) -> bytes:
@@ -254,6 +381,27 @@ def inspect_invoice(
         digest = invoice_digest(invoice, expected)
         if isinstance(estimate, FeeEstimate) and estimate.mainnet is not None:
             raise ReviewError("estimate", "network", "changed")
+    return _report(
+        invoice,
+        expected,
+        estimate,
+        digest,
+        now=now,
+        from_wallet=unsigned_mainnet is True,
+        previous=previous,
+    )
+
+
+def _report(
+    invoice: Invoice,
+    expected: InvoiceExpectation,
+    estimate: FeeEstimate,
+    digest: bytes,
+    *,
+    now: int,
+    from_wallet: bool,
+    previous: InvoiceReview | None = None,
+) -> InvoiceReview:
     if (
         not isinstance(estimate, FeeEstimate)
         or type(estimate.digest) is not bytes
@@ -300,7 +448,7 @@ def inspect_invoice(
         invoice_expires=invoice.valid_until,
         review_expires=min(invoice.valid_until, estimate.valid_until),
         digest=digest,
-        network_from_wallet=unsigned_mainnet is True,
+        network_from_wallet=from_wallet,
     )
     if previous is not None and previous != result:
         raise ReviewError("invoice", "previous", "changed")

@@ -4,19 +4,29 @@ import json
 import time
 from dataclasses import asdict, dataclass
 from hashlib import sha256
+from typing import Any
 from uuid import UUID
 
 from ton_core import Cell, WalletMessage
 
 from app.fragment_intents import Intents
-from app.fragment_source import Invoice, Product, account_id, prepare_transaction
+from app.fragment_source import (
+    Invoice,
+    Product,
+    account_id,
+    decode_response,
+    prepare_transaction,
+)
 from app.fragment_source.client import Payer
+from app.fragment_source.confirmation import validate_confirmation
+from app.fragment_source.connection import Unavailable
 from app.fragment_source.inspection import (
     FeeEstimate,
     InvoiceExpectation,
     InvoiceReview,
-    inspect_invoice,
-    invoice_digest,
+    inspect_payment,
+    network_source,
+    payment_scope,
 )
 from app.fragment_source.service import Quote, Service
 from app.fragment_source.session import Identity, ServerSession
@@ -28,6 +38,7 @@ from deploy.fragment_review import (
     _wallet,
     destinations,
     normalize_payer,
+    payment_evidence,
     signing_body,
 )
 
@@ -96,12 +107,8 @@ class Scope:
 
 
 def strict_message(invoice: Invoice, expected: InvoiceExpectation) -> WalletMessage:
-    tx = invoice.raw["transaction"]
-    check(
-        isinstance(tx, dict) and tx.get("network") == "-239",
-        "network_explicit_required",
-    )
-    invoice_digest(invoice, expected)
+    payment_scope(invoice, expected)
+    validate_confirmation(invoice)
     message = _message(invoice)
     # بازسازی کامل BOC برای جلوگیری از پذیرش سلول یا داده الحاقی حتی در تک‌سلول.
     payload = invoice.messages[0].payload
@@ -120,7 +127,7 @@ def strict_message(invoice: Invoice, expected: InvoiceExpectation) -> WalletMess
 
 
 def strict_body(invoice: Invoice, expected: InvoiceExpectation, seqno: int) -> Cell:
-    check(type(seqno) is int and 0 < seqno < 2**32 - 1, "seqno")
+    check(type(seqno) is int and 0 <= seqno < 2**32 - 1, "seqno")
     return signing_body(strict_message(invoice, expected), seqno, invoice.valid_until)
 
 
@@ -135,6 +142,14 @@ class Plan:
     synced: int
     balance: int
 
+    @property
+    def network(self) -> str:
+        return "-239"
+
+    @property
+    def network_source(self) -> str:
+        return network_source(self.invoice)
+
     def validate(self, now: int) -> InvoiceReview:
         s, q = self.scope, self.expected
         s.match(self.identity, q.product)
@@ -148,24 +163,19 @@ class Plan:
             "scope",
         )
         strict_body(self.invoice, q, self.seqno)
-        result = inspect_invoice(self.invoice, q, self.estimate, now=now)
+        evidence = payment_evidence(
+            self.invoice,
+            q,
+            self.identity.payer,
+            seqno=self.seqno,
+            synced=self.synced,
+            balance=self.balance,
+        )
+        result = inspect_payment(self.invoice, q, self.estimate, evidence, now=now)
         check(
             sha256(account_id(result.messages[0].address)).digest()
             == s.destination_hash,
             "destination",
-        )
-        check(
-            type(self.balance) is int
-            and result.maximum_total_nanoton <= self.balance < 2**63,
-            "balance",
-        )
-        check(
-            type(self.synced) is int
-            and 0 < self.synced <= now
-            and self.estimate.valid_until
-            <= min(self.synced, self.estimate.checked_at) + 60
-            and self.estimate.valid_until <= self.invoice.valid_until,
-            "stale",
         )
         return result
 
@@ -176,6 +186,8 @@ class Plan:
                 str(self.scope.payment_id),
                 self.scope.actor,
                 str(WALLET),
+                self.network,
+                self.network_source,
                 self.estimate.digest.hex(),
                 self.estimate.fee_nanoton,
                 self.estimate.valid_until,
@@ -207,13 +219,21 @@ class Plan:
                 "seqno": self.seqno,
                 "synced": self.synced,
                 "balance": self.balance,
+                "network": self.network,
+                "network_source": self.network_source,
+                "payment_digest": self.estimate.digest.hex(),
             },
             separators=(",", ":"),
         )
 
     @classmethod
     def restore(cls, scope: Scope, data: str) -> "Plan":
-        fields = json.loads(data)
+        fields: dict[str, Any] = decode_response(data.encode())
+        check(
+            fields.get("network") == "-239"
+            and isinstance(fields.get("payment_digest"), str),
+            "network",
+        )
         identity = Identity(
             fields["identity"]["telegram_id"], Payer(**fields["identity"]["payer"])
         )
@@ -239,8 +259,9 @@ class Plan:
             scope.fee_cap,
             scope.cap,
         )
+        check(fields.get("network_source") == network_source(invoice), "network")
         fee = FeeEstimate(
-            invoice_digest(invoice, expected),
+            bytes.fromhex(str(fields["payment_digest"])),
             fields["fee"],
             fields["checked"],
             fields["expires"],
@@ -258,6 +279,54 @@ class Plan:
         plan.validate(max(plan.synced, fee.checked_at))
         return plan
 
+    async def reestimate(
+        self, *, ttl: int, interval: float, rpc_timeout: float
+    ) -> "Plan":
+        """فقط تمدید اطلاعات فنی فاکتور معتبر. سفارش یا مرجع تازه ایجاد نمی‌شود."""
+        self.validate(max(self.synced, self.estimate.checked_at))
+        if int(time.time()) >= self.invoice.valid_until:
+            raise Unavailable("expired")
+        q = self.expected
+        quote = Quote(
+            q.payment,
+            q.product,
+            q.telegram_id,
+            q.recipient,
+            q.allowed_destinations,
+            q.payment_nanoton,
+            q.fee_limit_nanoton,
+            q.total_limit_nanoton,
+        )
+        result = await _priced(
+            self.scope,
+            self.invoice,
+            q,
+            ToncenterEstimate(self.identity, quote, ttl, interval, rpc_timeout),
+        )
+        check(
+            result.synced >= self.synced
+            and result.seqno >= self.seqno
+            and result.estimate.checked_at >= self.estimate.checked_at,
+            "wallet_changed",
+        )
+        return result
+
+    def permits_update(self, other: "Plan") -> bool:
+        """فقط پیش از ثبت قصد ارسال. تمدید به خودی خود مجوز تازه ایجاد نمی‌کند."""
+        self.validate(max(self.synced, self.estimate.checked_at))
+        other.validate(int(time.time()))
+        return (
+            self.scope == other.scope
+            and self.identity == other.identity
+            and self.invoice == other.invoice
+            and self.expected == other.expected
+            and self.seqno == other.seqno
+            and self.balance == other.balance
+            and self.synced <= other.synced
+            and self.estimate.checked_at <= other.estimate.checked_at
+            and self.estimate.fee_nanoton >= other.estimate.fee_nanoton
+        )
+
     async def refresh(self, rpc_timeout: float) -> None:
         # قبل از قفل پایگاه. در زمان قفل، مهلت همان شاهد دوباره سنجیده می‌شود.
         self.validate(int(time.time()))
@@ -274,6 +343,33 @@ class Plan:
             "wallet_changed",
         )
         self.validate(now)
+
+
+async def _priced(
+    scope: Scope,
+    invoice: Invoice,
+    expected: InvoiceExpectation,
+    estimator: ToncenterEstimate,
+) -> Plan:
+    strict_message(invoice, expected)
+    check(
+        sha256(account_id(invoice.messages[0].address)).digest()
+        == scope.destination_hash,
+        "destination",
+    )
+    fees, wallet, balance = await estimator.evaluate_payment(invoice, expected)
+    plan = Plan(
+        scope,
+        estimator.identity,
+        invoice,
+        expected,
+        fees,
+        wallet.seqno,
+        wallet.synced,
+        _amount(balance),
+    )
+    plan.validate(int(time.time()))
+    return plan
 
 
 async def capture(
@@ -304,43 +400,9 @@ async def capture(
         scope.cap,
     )
     estimator = ToncenterEstimate(session.identity, quote, ttl, interval, rpc_timeout)
-    plan: Plan | None = None
-
-    async def evaluate(invoice: Invoice, binding: bytes) -> FeeEstimate:
-        nonlocal plan
-        expected = InvoiceExpectation(
-            scope.payment_id,
-            product,
-            quote.telegram_id,
-            recipient,
-            invoice.req_id,
-            session.payer.address,
-            quote.allowed_destinations,
-            price,
-            scope.fee_cap,
-            scope.cap,
-        )
-        check(invoice_digest(invoice, expected) == binding, "invoice")
-        strict_message(invoice, expected)
-        check(
-            sha256(account_id(invoice.messages[0].address)).digest()
-            == scope.destination_hash,
-            "destination",
-        )
-        fees, wallet, balance = await estimator.evaluate(invoice, binding)
-        plan = Plan(
-            scope,
-            session.identity,
-            invoice,
-            expected,
-            fees,
-            wallet.seqno,
-            wallet.synced,
-            _amount(balance),
-        )
-        return fees
-
-    report = await service.review_once(quote, evaluate)
-    if plan is None or plan.validate(int(time.time())) != report:
-        raise Stop("invoice")
+    invoice, expected = await service.prepare_once(quote)
+    session.connection.check()
+    plan = await _priced(scope, invoice, expected, estimator)
+    session.connection.check()
+    check(session.identity == plan.identity, "session")
     return plan

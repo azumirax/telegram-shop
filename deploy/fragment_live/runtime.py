@@ -333,6 +333,13 @@ class Runtime:
             if not self.monitor:
                 raise Unavailable("session")
             session = self.monitor.session
+            if action == "owner_session":
+                from deploy.fragment_live.owner_bridge import serve
+
+                self.stage = "owner_session"
+                async with self.notices.monitor(session.connection):
+                    await serve(console, session, self.intents)
+                return
             if action in ("login", "refresh"):
                 await self.login(console, action == "refresh")
             elif action == "revoke":
@@ -398,7 +405,7 @@ class Runtime:
                     if self.monitor.session.connection.state == Readiness.READY:
                         self.last = int(time.time())
             await asyncio.to_thread(SOCKET.unlink, missing_ok=True)
-            server = await asyncio.start_unix_server(self.handle, SOCKET, limit=512)
+            server = await asyncio.start_unix_server(self.handle, SOCKET, limit=65536)
             async with server:
                 while True:
                     async with self.shop.engine.connect() as db:

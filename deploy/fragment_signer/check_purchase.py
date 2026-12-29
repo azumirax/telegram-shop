@@ -5,7 +5,7 @@ import json
 import os
 import secrets
 import unittest
-from dataclasses import asdict, replace
+from dataclasses import replace
 from datetime import UTC, datetime
 from hashlib import sha256
 from unittest.mock import AsyncMock, Mock, patch
@@ -19,38 +19,42 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from ton_core import Cell, ExternalMessage, PublicKey, WalletV5Data, WalletV5Params
 from tonutils.contracts.wallet import WalletV5R1
 
-from app.auth import Session
 from app.config import Settings
 from app.fragment_dispatch import Dispatcher
 from app.fragment_intents import Intents
-from app.fragment_policy import PURCHASE_WALLET, current, save
-from app.fragment_sales import Offer, Sale, Sales
+from app.fragment_policy import PURCHASE_WALLET
+from app.fragment_sales import Sales
 from app.fragment_source import account_id
-from app.fragment_source.client import ReviewError, UnsignedClient
+from app.fragment_source.client import UnsignedClient
 from app.fragment_source.connection import Unavailable
-from app.fragment_source.inspection import FeeEstimate, InvoiceExpectation
+from app.fragment_source.inspection import InvoiceExpectation
 from app.fragment_source.session import Identity
 from app.orders import Order, Stage
-from app.owner_proof import OwnerProof, Proof
 from app.private_data import PrivateData
-from app.rules import Method, change_policy, load_policy
-from app.shop import ConflictError, Shop
+from app.shop import Shop
 from app.ton_sales import inventory
-from app.wallet import manual_credit, statement
-from deploy.fragment_review import _encode, _wallet, destinations
+from deploy.fragment_review import _encode, _wallet, destinations, payment_fee
 from deploy.fragment_review import check as examples
 
-from . import Stop, chain, check_key_vault, key_vault, owner_recovery, owner_sign
-from .check_orders import OWNER, _configure
-from .owner_recovery import Receipt, confirm_receipt, receipt_challenge, recover
+from . import Stop, chain, check_key_vault, owner_recovery, owner_sign
+from .check_orders import OWNER
+from .owner_recovery import (
+    confirm_receipt,
+    evidence,
+    follow_fragment,
+    notify_unknown,
+    receipt_binding,
+    reconcile,
+)
 from .owner_store import OwnerStore, Purchase
-from .purchase import WALLET, Plan, Scope, capture, digest, strict_body, strict_message
+from .purchase import WALLET, Plan, Scope, capture, digest, strict_message
 
 _SIGNED = b"s" * 32
 
 
 def sample(
     vault: check_key_vault.KeyVaultTest | None = None,
+    req_id: str = "sample-id",
 ) -> tuple[Plan, dict[str, object]]:
     case = examples.EstimateTest()
     case.setUp()
@@ -70,11 +74,25 @@ def sample(
         WALLET,
         sha256(account_id(case.address)).digest(),
         digest([19, q.product.target]),
-        sha256(account_id(destinations()[0])).digest(),
+        sha256(account_id(destinations()[1])).digest(),
         5400,
         300,
     )
+    case.row["address"] = destinations()[1]
     invoice = case.invoice()
+    if req_id != "sample-id":
+        raw = invoice.raw
+        raw["confirm_params"] = {"id": req_id}
+        from app.fragment_source import prepare_transaction
+
+        invoice = prepare_transaction(
+            raw,
+            product=q.product,
+            req_id=req_id,
+            sender_address=case.address,
+            payment_nanoton=5100,
+            now=case.now,
+        )
     expected = InvoiceExpectation(
         q.payment,
         q.product,
@@ -87,7 +105,17 @@ def sample(
         300,
         5400,
     )
-    fee = FeeEstimate(case.digest(invoice), 153, case.now, case.now + 40)
+    fee = payment_fee(
+        invoice,
+        expected,
+        case.payer,
+        seqno=37,
+        synced=case.now,
+        balance=10**9,
+        fee=153,
+        checked=case.now,
+        expires=case.now + 40,
+    )
     plan = Plan(
         s, Identity(19, case.payer), invoice, expected, fee, 37, case.now, 10**9
     )
@@ -184,7 +212,7 @@ class OwnerTest(unittest.IsolatedAsyncioTestCase):
                 )
             ),
         ):
-            with self.assertRaises((Stop, ReviewError)):
+            with self.assertRaises((Stop, Unavailable)):
                 changed.validate(plan.synced)
         with self.assertRaisesRegex(Unavailable, "expired"):
             plan.validate(plan.estimate.valid_until)
@@ -205,7 +233,7 @@ class OwnerTest(unittest.IsolatedAsyncioTestCase):
         plan, info = sample()
         with patch("deploy.fragment_signer.purchase._post", return_value=info):
             await plan.refresh(3)
-            with self.assertRaises(Stop):
+            with self.assertRaises((Stop, Unavailable)):
                 await replace(plan, seqno=38).refresh(3)
             info["balance"] = "999999"
             with self.assertRaises(Stop):
@@ -247,7 +275,9 @@ class OwnerTest(unittest.IsolatedAsyncioTestCase):
             self.assertIs(
                 create.await_args.kwargs["recheck_price"], session._price_locked
             )
-            self.assertEqual(result.estimate.digest, plan.estimate.digest)
+            self.assertEqual(
+                result.validate(result.estimate.checked_at).fee_nanoton, 153
+            )
             self.assertEqual(
                 (result.seqno, result.balance, result.estimate.fee_nanoton),
                 (37, 10**9, 153),
@@ -278,43 +308,23 @@ class OwnerTest(unittest.IsolatedAsyncioTestCase):
             expires,
             Stage.UNKNOWN,
         )
-        item = Purchase(
-            plan,
-            Sale(
-                order,
-                plan.invoice.product,
-                1,
-                Offer(5100, 153, 300, 1),
-                plan.invoice,
-                True,
-            ),
+        item = Purchase(plan, replace(order, total=0, service="fragment_owner_50"))
+        wallet, _, _, _ = WalletV5R1.from_mnemonic(
+            check_key_vault._PublicNetwork(), vault.words
         )
-        with (
-            patch.object(key_vault, "_STATE", vault.state),
-            patch.dict(os.environ, CREDENTIALS_DIRECTORY=str(vault.creds)),
-        ):
-            signed, packet = owner_sign._seal(item)
-            self.assertTrue(len(signed) == 32 and len(packet) > 64)
-            self.assertNotEqual(
-                signed, strict_body(plan.invoice, plan.expected, 37).hash
-            )
-            root = Cell.one_from_boc(packet)
-            self.assertTrue(root.to_boc() == packet)
-            wallet, _, _, _ = WalletV5R1.from_mnemonic(
-                check_key_vault._PublicNetwork(), vault.words
-            )
-            reference = await wallet._build_signed_msg_cell(
-                [strict_message(plan.invoice, plan.expected)],
-                WalletV5Params(seqno=plan.seqno, valid_until=plan.invoice.valid_until),
-            )
-            self.assertTrue(
-                signed == reference.hash
-                and root.hash
-                == ExternalMessage(dest=wallet.address, body=reference).serialize().hash
-            )
-            vault.action("revoke")
-            with self.assertRaises(Stop):
-                owner_sign._seal(item)
+        reference = await wallet._build_signed_msg_cell(
+            [strict_message(plan.invoice, plan.expected)],
+            WalletV5Params(seqno=plan.seqno, valid_until=plan.invoice.valid_until),
+        )
+        packet = (
+            ExternalMessage(dest=wallet.address, body=reference).serialize().to_boc()
+        )
+        self.assertTrue(owner_sign.checked_packet(item, packet) == reference.hash)
+        with self.assertRaises((ValueError, Stop)):
+            owner_sign.checked_packet(item, packet + b"trailing")
+        from .device import validate
+
+        validate(owner_sign.device_request(item))
 
     async def test_chain_requires_both_finalized_transactions(self) -> None:
         plan, _ = sample()
@@ -355,213 +365,162 @@ class OwnerTest(unittest.IsolatedAsyncioTestCase):
             chain.verify(plan, b"x" * 32, source, target)
 
 
-async def seed(engine: AsyncEngine, plan: Plan) -> tuple[OwnerStore, Intents]:
+async def exercise(engine: AsyncEngine) -> None:
+    tests = unittest.TestCase()
     shop = Shop(engine, OWNER, None, "مالک", "همکار", trial_owner_id=OWNER)
     data = PrivateData(SecretStr(secrets.token_hex(32)))
     store = OwnerStore(shop, data, OWNER)
+    intents = Intents(shop, data, OWNER)
     async with engine.begin() as db:
         if await db.scalar(
-            text("""
-            SELECT EXISTS(SELECT FROM shop.customers) OR EXISTS(SELECT FROM shop.fragment_policy)
-            OR EXISTS(SELECT FROM shop.ton_stock) OR EXISTS(SELECT FROM shop.fragment_owner_scope)
-            OR EXISTS(SELECT FROM shop.orders)
-        """)
+            text("""SELECT EXISTS(SELECT FROM shop.orders) OR EXISTS(SELECT FROM shop.fragment_intents)
+            OR EXISTS(SELECT FROM shop.ton_stock) OR (SELECT COUNT(*) FROM shop.customers)<>1""")
         ):
             raise PermissionError
-        prior = await load_policy(db)
-        await db.execute(
-            text("""INSERT INTO shop.customers(user_id,phone_digest,phone_encrypted,phone_suffix,verified_at)
-                VALUES(:uid,:digest,:encrypted,'7001',clock_timestamp())"""),
-            {
-                "uid": OWNER,
-                "digest": secrets.token_bytes(32),
-                "encrypted": data.encrypt(
-                    "09000007001", purpose="phone", user_id=OWNER
-                ),
-            },
-        )
-    rules = prior.rules.model_copy(
-        update={"methods": (Method.MANUAL,), "minimum": 1, "maximum": 650000}
-    )
-    await change_policy(shop, OWNER, prior.revision, rules, "آزمون مجزا")
-    await manual_credit(shop, OWNER, OWNER, uuid4(), 600000, uuid4().hex, "آزمون")
-    await _configure(shop, plan.invoice.product)
-    tests = unittest.TestCase()
-    async with engine.begin() as db:
-        await save(db, OWNER, await current(db), "resume", "آزمون")
-        with tests.assertRaises(PermissionError):
-            await store.scope(db)
-        stock = text("""INSERT INTO shop.ton_stock(source,wallet,sandbox,nano,cost,actor_id,reason)
-            VALUES(:source,:wallet,false,1000000000,100000,:actor,'test only')""")
-        record = {"source": secrets.token_bytes(32), "wallet": WALLET, "actor": OWNER}
+        with tests.assertRaises((PermissionError, Stop)):
+            await OwnerStore(shop, data, OWNER + 1).lock(db)
+        assert await store.lock(db, spending=True) == 300
         with tests.assertRaises(DBAPIError):
             async with db.begin_nested():
-                await db.execute(stock, record)
-        await db.execute(
-            text("""INSERT INTO shop.fragment_owner_scope(actor,order_id,payment_id,wallet,
-                    sender_hash,identity_hash,destination_hash,cap,fee_cap)
-                VALUES(:actor,:order_id,:payment_id,:wallet,:sender_hash,:identity_hash,:destination_hash,:cap,:fee_cap)
-            """),
-            asdict(plan.scope),
-        )
-        with tests.assertRaises(DBAPIError):
-            async with db.begin_nested():
-                await db.execute(text("UPDATE shop.fragment_owner_scope SET cap=cap+1"))
-        with tests.assertRaises(DBAPIError):
-            async with db.begin_nested():
-                await db.execute(stock, {**record, "wallet": PURCHASE_WALLET})
-        await db.execute(stock, record)
-        terms = {
-            "method": "ton",
-            "purchase_toman": "100000",
-            "trade_toman": "0",
-            "withdrawal_toman": "0",
-            "conversion_toman": "0",
-            "reference_toman": "0",
-            "usdt_micro": "0",
-        }
-        await db.execute(
-            text(
-                "INSERT INTO shop.ton_supply(source,terms) VALUES(:source,CAST(:terms AS jsonb))"
-            ),
-            {"source": record["source"], "terms": json.dumps(terms)},
-        )
-        assert (await inventory(db, PURCHASE_WALLET)).nano == 0
-    intents = Intents(shop, data, OWNER)
-    with tests.assertRaises(ConflictError):
-        await store.issue(plan, intents)
-    assert await intents.claim(plan.scope.payment_id, plan.invoice.product)
-    await intents.remember(plan.scope.payment_id, plan.invoice.req_id)
-    return store, intents
+                await db.execute(
+                    text("UPDATE shop.fragment_owner_scope SET fee_cap=fee_cap+1")
+                )
 
+    async def make() -> tuple[Purchase, dict[str, object]]:
+        plan, info = sample(req_id=uuid4().hex)
+        assert await intents.claim(plan.scope.payment_id, plan.invoice.product)
+        await intents.remember(plan.scope.payment_id, plan.invoice.req_id)
+        return await store.issue(plan), info
 
-async def exercise(engine: AsyncEngine) -> None:
-    tests = unittest.TestCase()
-    plan, info = sample()
-    store, intents = await seed(engine, plan)
-    item = await store.issue(plan, intents)
-    user = Session(OWNER, "opaque")
-    auth = AsyncMock(spec=OwnerProof)
-    auth.begin.return_value = {"publicKey": {"challenge": "test"}, "fallback": True}
-    proof = Proof(challenge="A" * 43, assertion={"type": "public-key"})
-    empty = Proof(challenge="B" * 43)
-    payment = plan.scope.payment_id
+    item, info = await make()
     with tests.assertRaises(Stop):
-        await store.challenge(Session(OWNER + 1, "opaque"), auth)
-    assert (await store.challenge(user, auth))["fallback"] is False
+        await store.authorize(item, item.plan, "wrong")
     with tests.assertRaises(Stop):
-        await store.authorize(user, auth, empty, rpc_timeout=2)
-    auth.verify.assert_not_awaited()
+        await store.issue(item.plan)
+    with patch(
+        "deploy.fragment_signer.owner_store._now", return_value=item.order.expires_at
+    ):
+        assert await store.abandon(item.payment) == Stage.EXPIRED
+    first = item
+    # هر تلاش از شناسه منحصربه‌فرد فرگمنت برخوردار است.
+    item, info = await make()
+    assert first.payment != item.payment
+    with tests.assertRaises(Stop):
+        await store.authorize(item, item.plan, first.decision)
+    await store.authorize(item, item.plan, item.decision)
+    with tests.assertRaises(Stop):
+        await store.authorize(item, item.plan, item.decision)
     offline = AsyncMock(side_effect=TimeoutError)
     with (
         patch("deploy.fragment_signer.purchase._post", return_value=info),
-        patch.object(
-            owner_sign, "_seal", return_value=(_SIGNED, b"not-a-packet")
-        ) as signing,
+        tests.assertRaises(TimeoutError),
     ):
-        with tests.assertRaises(Stop):
-            await store.claim(payment, rpc_timeout=2)
-        assert await store.authorize(user, auth, proof, rpc_timeout=2) == payment
-        auth.verify.assert_awaited_once_with(user, item.intent(), proof)
-        async with engine.begin() as db:
-            with tests.assertRaises(DBAPIError):
-                async with db.begin_nested():
-                    await db.execute(
-                        text("UPDATE shop.orders SET state='delivered' WHERE id=:key"),
-                        {"key": plan.scope.order_id},
-                    )
-        with tests.assertRaisesRegex(Stop, "reconcile_only"):
-            await store.prepare(
-                user,
-                Mock(identity=plan.identity),
-                plan.invoice.product,
-                ttl=30,
-                interval=1,
-                rpc_timeout=2,
-            )
-        assert await Dispatcher(store.shop, Sales(store.data)).pending(None) is None
-        attempts = await asyncio.gather(
+        await owner_sign.dispatch_once(
+            store,
+            item.payment,
+            rpc_timeout=2,
+            sign=AsyncMock(side_effect=TimeoutError),
+            submit=offline,
+        )
+    offline.assert_not_awaited()
+    assert await store.abandon(item.payment, cancel=True) == Stage.FAILED
+    item, info = await make()
+    item = await store.authorize(item, item.plan, item.decision)
+    assert await Dispatcher(shop, Sales(data)).pending(None) is None
+    dummy = b"offline-test-only"
+    with (
+        patch("deploy.fragment_signer.purchase._post", return_value=info),
+        patch.object(owner_sign, "checked_packet", return_value=_SIGNED),
+    ):
+        signing = AsyncMock(return_value=dummy)
+        results = await asyncio.gather(
             *(
-                owner_sign.dispatch_once(store, payment, rpc_timeout=2, submit=offline)
+                owner_sign.dispatch_once(
+                    store, item.payment, rpc_timeout=2, sign=signing, submit=offline
+                )
                 for _ in range(2)
             ),
             return_exceptions=True,
         )
-        for attempt in attempts:
-            if isinstance(attempt, BaseException) and not isinstance(attempt, Stop):
-                raise attempt
-        assert all(isinstance(a, Stop) for a in attempts)
-        signing.assert_called_once()
-        offline.assert_awaited_once_with(b"not-a-packet")
-    store = OwnerStore(store.shop, store.data, OWNER)
-    receipt = Receipt(payment, 19, 50, "credit-test-01", plan.synced, True)
-    with patch.object(owner_recovery, "observe", side_effect=Stop("chain_ambiguous")):
-        assert await recover(store, payment, rpc_timeout=2, interval=1) == Stage.UNKNOWN
-    with tests.assertRaisesRegex(Stop, "awaiting_chain"):
-        await receipt_challenge(store, user, auth, receipt)
+        for error in results:
+            if isinstance(error, BaseException) and not isinstance(error, Stop):
+                raise error
+        assert all(isinstance(e, Stop) for e in results)
+        signing.assert_awaited_once()
+        offline.assert_awaited_once()
+    await engine.dispose()
+    store = OwnerStore(shop, data, OWNER)
+    assert await store.abandon(item.payment, cancel=True) == Stage.UNKNOWN
     async with engine.begin() as db:
+        await store.lock(db)
+        item = await store.read(db, item.payment)
         assert (await inventory(db, WALLET)).held == 5400
-        assert (
-            await statement(await store.account(db))
-        ).purchase_hold == item.sale.order.total
         with tests.assertRaises(DBAPIError):
             async with db.begin_nested():
                 await db.execute(
                     text("UPDATE shop.orders SET state='failed' WHERE id=:key"),
-                    {"key": plan.scope.order_id},
+                    {"key": item.order.id},
                 )
+                await db.execute(text("SET CONSTRAINTS ALL IMMEDIATE"))
+    with tests.assertRaises(Stop):
+        await confirm_receipt(store, item, item.decision)
+    with tests.assertRaises(Stop):
+        await follow_fragment(store, item, AsyncMock())
+    await notify_unknown(store, item)
+    await notify_unknown(store, item)
     with patch.object(
         owner_recovery,
         "observe",
-        return_value=chain.verify(plan, _SIGNED, *trace(plan)),
+        return_value=chain.verify(item.plan, _SIGNED, *trace(item.plan)),
     ) as lookup:
         for _ in range(2):
-            assert (
-                await recover(store, payment, rpc_timeout=2, interval=1)
-                == Stage.UNKNOWN
-            )
+            assert await reconcile(store, item, rpc_timeout=1, interval=1)
         lookup.assert_awaited_once()
-    for change in (
-        {"payment": uuid4()},
-        {"stars": 49},
-        {"recipient": 18},
-        {"confirmed": False},
-        {"credited_at": plan.synced - 1},
-        {"transaction": plan.invoice.req_id},
-    ):
-        with tests.assertRaises(Stop):
-            await receipt_challenge(store, user, auth, replace(receipt, **change))
-    with tests.assertRaises(Stop):
-        await confirm_receipt(store, user, auth, receipt, empty)
-    assert (await receipt_challenge(store, user, auth, receipt))["fallback"] is False
-    confirmation = auth.begin.await_args.args[1]
-    assert (
-        confirmation["action"] == "confirm_telegram_stars_receipt"
-        and confirmation["decision"] == item.decision
+    reporter = AsyncMock(
+        side_effect=[TimeoutError, "pending", "pending", "accepted", "page_done"]
     )
-    other = Proof(challenge="C" * 43, assertion={"type": "public-key"})
-    assert await confirm_receipt(store, user, auth, receipt, other) == Stage.DELIVERED
-    auth.verify.assert_awaited_with(user, confirmation, other)
+    with patch.object(owner_recovery, "checked_packet", return_value=_SIGNED):
+        with tests.assertRaises(TimeoutError):
+            await follow_fragment(store, item, reporter)
+        assert await follow_fragment(store, item, reporter) == "pending"
+        assert await follow_fragment(store, item, reporter, retry=True) == "page_done"
+        assert await follow_fragment(store, item, reporter, retry=True) == "page_done"
+    assert [c.args[0] for c in reporter.await_args_list] == [
+        "report",
+        "lookup",
+        "lookup",
+        "report",
+        "lookup",
+    ]
+    offline.assert_awaited_once()
+    async with engine.begin() as db:
+        proof = await evidence(db, item)
+        assert proof["owner_submit"]["packet"] != dummy.hex()
+        binding = receipt_binding(item, proof["owner_chain"])
+        assert proof["owner_chain"]["total"] == 5250
     with tests.assertRaises(Stop):
-        await confirm_receipt(store, user, auth, receipt, other)
-    assert await recover(store, payment, rpc_timeout=2, interval=1) == Stage.DELIVERED
+        await confirm_receipt(store, item, item.decision)
+    assert await confirm_receipt(store, item, binding) == Stage.DELIVERED
+    with tests.assertRaises(Stop):
+        await confirm_receipt(store, item, binding)
+    with tests.assertRaises(Stop):
+        await store.issue(first.plan)
     async with engine.begin() as db:
         stock = await inventory(db, WALLET)
-        account = await statement(await store.account(db))
         assert stock.held == 0 and stock.nano == 10**9 - 5250
         assert (
-            account.matches
-            and account.purchase_hold == 0
-            and account.balance == 600000 - item.sale.order.total
-        )
-        assert (
             await db.scalar(
-                text("SELECT count(*) FROM shop.order_results WHERE fee_units=150")
+                text(
+                    "SELECT count(*) FROM shop.order_results WHERE fee_units=150 AND profit=0 AND cost=0 AND fee=0"
+                )
             )
             == 1
         )
+        assert await db.scalar(text("SELECT count(*) FROM shop.journal")) == 0
+        assert await db.scalar(text("SELECT count(*) FROM shop.fragment_intents")) == 6
+        assert await db.scalar(text("SELECT count(*) FROM shop.ton_notices")) == 1
     print(
-        "owner_db_ok scope ledger limits passkey_binding race unknown dual_proof once"
+        "owner_db_ok expiry fresh_order no_replay no_passkey one_send unknown restart report_only receipt expense_no_revenue"
     )
 
 

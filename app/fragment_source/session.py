@@ -419,6 +419,20 @@ class ServerSession:
     async def call(
         self, page: str, method: str, fields: Mapping[str, str | int]
     ) -> tuple[int, bytes]:
+        if method == "confirmReq" or "boc" in fields:
+            raise Unavailable("changed")
+        return await self._post_page(page, method, fields)
+
+    async def _report_stars(self, fields: Mapping[str, str | int]) -> bytes:
+        """فقط پس از کنترل پیوند پرداخت در confirmation و زیر قفل نشست."""
+        _, body = await self._post_page(
+            ROOT + _FLOWS["stars"][0][1:], "confirmReq", fields
+        )
+        return body
+
+    async def _post_page(
+        self, page: str, method: str, fields: Mapping[str, str | int]
+    ) -> tuple[int, bytes]:
         wire = self._wire
         wire.connection.check()
         if not self._ready:
@@ -436,9 +450,12 @@ class ServerSession:
             self._identity(html)
             await self._persist_rotation(before)
             before = wire.cookies.copy(), wire.expires
-            raw = await wire.request(
-                page, login=False, method=method, fields=data, html=html
-            )
+            if method == "confirmReq":
+                raw = await wire._report_stars(data, html)
+            else:
+                raw = await wire.request(
+                    page, login=False, method=method, fields=data, html=html
+                )
             _check_json(raw)
             if self._ready:
                 await self._persist_rotation(before)
