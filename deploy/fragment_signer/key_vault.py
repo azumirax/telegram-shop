@@ -167,12 +167,52 @@ def _match(seed: bytes, approved: bytes) -> None:
         raise _EnrollmentStop(_Reason.MISMATCH)
 
 
-def _enroll(fd: int, cipher: Aead, context: bytes, approved: bytes) -> None:
-    _require(not os.listdir(fd))
+def _file_words(payload: bytes) -> list[str]:
+    """فقط یکدست‌سازی قالب. شماره‌ها باید از قبل به ترتیب باشند."""
+    if not 0 < len(payload) <= 4096:
+        raise _EnrollmentStop(_Reason.FORMAT)
     try:
-        words = _prompt()
-    except (OSError, termios.error, ValueError):
-        raise _EnrollmentStop(_Reason.TERMINAL) from None
+        text = payload.decode("utf-8-sig")
+    except UnicodeError:
+        raise _EnrollmentStop(_Reason.FORMAT) from None
+    text = re.sub(r"[\s,،;؛\u200e\u200f]+", " ", text).strip()
+    words: list[str] = []
+    position = 0
+    numbered = bool(re.match(r"\d", text))
+    for entry in re.finditer(r"(?:(\d{1,2})(?:[.):\-] *| +))?([a-zA-Z]+)(?: |$)", text):
+        if entry.start() != position:
+            raise _EnrollmentStop(_Reason.FORMAT)
+        index, word = entry.groups()
+        if (index is not None) != numbered or (index and int(index) != len(words) + 1):
+            raise _EnrollmentStop(_Reason.FORMAT)
+        words.append(word.lower())
+        position = entry.end()
+    if position != len(text):
+        raise _EnrollmentStop(_Reason.FORMAT)
+    return words
+
+
+def _enroll(
+    fd: int,
+    cipher: Aead,
+    context: bytes,
+    approved: bytes,
+    *,
+    source: Path | None = None,
+) -> None:
+    _require(not os.listdir(fd))
+    if source is None:
+        try:
+            words = _prompt()
+        except (OSError, termios.error, ValueError):
+            raise _EnrollmentStop(_Reason.TERMINAL) from None
+    else:
+        with _open_dir(source, credentials=True) as creds:
+            size = os.stat(
+                "purchase.words", dir_fd=creds, follow_symlinks=False
+            ).st_size
+            _require(0 < size <= 4096)
+            words = _file_words(_read(creds, "purchase.words", size))
     if len(words) != 24:
         raise _EnrollmentStop(_Reason.COUNT)
     if any(not re.fullmatch("[a-z]+", word) for word in words):
@@ -205,14 +245,21 @@ def _run(action: str, state: Path, credentials: Path) -> None:
             if _REVOKED not in files:
                 _publish(fd, _REVOKED, b"")
             return
-        _require(action in ("enroll", "check") and files <= {_FILE})
+        enrolling = action in ("enroll", "enroll-file")
+        _require((enrolling or action == "check") and files <= {_FILE})
         cipher, context, approved = _credentials(credentials)
-        if action == "enroll":
-            _enroll(fd, cipher, context, approved)
+        if enrolling:
+            _enroll(
+                fd,
+                cipher,
+                context,
+                approved,
+                source=credentials if action == "enroll-file" else None,
+            )
         try:
             _match(cipher.decrypt(_read(fd, _FILE, _LENGTH), aad=context), approved)
         except Exception:
-            if action == "enroll":
+            if enrolling:
                 raise _EnrollmentStop(_Reason.VERIFY) from None
             raise
 

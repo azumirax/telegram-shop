@@ -17,14 +17,20 @@ from ton_core import NetworkGlobalID, ton_mnemonic_new
 from tonutils.contracts.wallet import WalletV5R1
 
 from .check_device import host_exercise
-from .vault_admin import command, configure
+from .vault_admin import _input_path, command, configure, prepare_file
 
 
 class PublicNetwork:
     network = NetworkGlobalID.MAINNET
 
 
-def attempt(args: list[str], expected: bytes, words: bytes | None = None) -> None:
+def attempt(
+    args: list[str],
+    expected: bytes,
+    words: bytes | None = None,
+    *,
+    multiline: bool = False,
+) -> None:
     pid, fd = pty.fork()
     if not pid:
         os.execv(args[0], args)
@@ -42,8 +48,9 @@ def attempt(args: list[str], expected: bytes, words: bytes | None = None) -> Non
             if not block:
                 break
             output += block
-            if words and not sent and b"one hidden line" in output:
-                os.write(fd, words + b"\n")
+            marker = b"Ctrl+C cancels." if multiline else b"one hidden line"
+            if words and not sent and marker in output:
+                os.write(fd, words + (b"\n\x04" if multiline else b"\n"))
                 sent = True
         else:
             os.kill(pid, signal.SIGKILL)
@@ -54,7 +61,11 @@ def attempt(args: list[str], expected: bytes, words: bytes | None = None) -> Non
         b"vault_rejected"
     ):
         raise RuntimeError
-    if words and (not sent or words in output):
+    if multiline and b"input_file_removed" not in output:
+        raise RuntimeError
+    if words and (
+        not sent or words in output or (multiline and words.splitlines()[0] in output)
+    ):
         raise PermissionError
 
 
@@ -81,12 +92,42 @@ def exercise() -> None:
                 b"vault_rejected word_count",
                 " ".join(words[:-1]).encode(),
             )
-            phase = "enroll"
+            phase = "file"
+            prepare_file(state)
+            path = _input_path(state)
+            if path.stat().st_size or stat.S_IMODE(path.stat().st_mode) != 0o600:
+                raise PermissionError
+            launcher = [
+                sys.executable,
+                "-I",
+                "-B",
+                "-c",
+                "from pathlib import Path; import sys; from deploy.fragment_signer.vault_admin import import_file; raise SystemExit(import_file(Path(sys.argv[1]),sys.argv[2]))",
+                str(config),
+                state,
+            ]
             attempt(
-                command("enroll", config, state),
-                b"wallet_match",
-                " ".join(words).encode(),
+                launcher, b"vault_rejected word_count", b"1. incomplete", multiline=True
             )
+            if os.path.lexists(path.parent):
+                raise PermissionError
+            phase = "prefilled"
+            prepare_file(state)
+            path.write_bytes(b"2. incorrect\n1. order\n")
+            attempt(launcher, b"vault_rejected input_format", multiline=True)
+            if os.path.lexists(path.parent):
+                raise PermissionError
+            phase = "file_enroll"
+            attempt(
+                launcher,
+                b"wallet_match",
+                "\n".join(
+                    f"{i}. {word.upper()}" for i, word in enumerate(words, 1)
+                ).encode(),
+                multiline=True,
+            )
+            if os.path.lexists(path.parent):
+                raise PermissionError
             phase = "check"
             attempt(command("check", config, state), b"wallet_match")
             phase = "device"
@@ -118,7 +159,7 @@ def exercise() -> None:
         if os.path.lexists(link) or os.path.lexists(target):
             raise RuntimeError
     print(
-        "isolated_vault_pty_ok encrypted_credentials reopen private_pipe_sdk rejection no_overwrite revoke no_echo cleaned"
+        "isolated_vault_pty_ok file_retry numbered_multiline auto_cleanup reopen private_pipe_sdk rejection no_overwrite revoke no_echo cleaned"
     )
 
 

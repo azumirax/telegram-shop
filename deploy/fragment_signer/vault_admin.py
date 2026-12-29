@@ -1,5 +1,6 @@
 """راه‌انداز محلی خزانه با اعتبارنامه رمز‌شده و پایانه اختصاصی systemd."""
 
+import fcntl
 import getpass
 import os
 import re
@@ -8,6 +9,7 @@ import secrets
 import stat
 import subprocess
 import sys
+import termios
 import warnings
 from pathlib import Path
 
@@ -64,8 +66,123 @@ def configure(directory: Path, address: bytes) -> None:
         os.close(fd)
 
 
+def _input_path(state: str) -> Path:
+    if state != STATE and not re.fullmatch("starino-rehearsal-[a-f0-9]{12}", state):
+        raise PermissionError
+    return Path("/run") / (state + "-input") / "words.txt"
+
+
+def _system(*args: str) -> bytes:
+    return subprocess.run(
+        args,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        timeout=15,
+        check=True,
+    ).stdout
+
+
+def prepare_file(state: str) -> None:
+    path = _input_path(state)
+    if (
+        os.path.lexists(path.parent)
+        or _system("/usr/bin/findmnt", "-n", "-o", "FSTYPE", "-T", "/run").strip()
+        != b"tmpfs"
+    ):
+        raise PermissionError
+    # systemd خود پوشه را در پایان مهلت یا توقف خدمت پاک می‌کند.
+    _system(
+        "/usr/bin/systemd-run",
+        "--quiet",
+        "--collect",
+        "--service-type=exec",
+        "--unit=" + path.parent.name,
+        "--property=RuntimeDirectory=" + path.parent.name,
+        "--property=RuntimeDirectoryMode=0700",
+        "--property=RuntimeDirectoryPreserve=no",
+        "--property=NoNewPrivileges=yes",
+        "--property=PrivateNetwork=yes",
+        "--property=LimitCORE=0",
+        "--property=StandardOutput=null",
+        "--property=StandardError=null",
+        "/usr/bin/sleep",
+        "1800",
+    )
+    _private(path.parent)
+    os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_WRONLY, 0o600))
+
+
+def _fill(fd: int) -> None:
+    old = termios.tcgetattr(0)
+    hidden = old.copy()
+    hidden[3] |= termios.ICANON
+    hidden[3] &= ~(termios.ECHO | termios.ECHONL)
+    try:
+        termios.tcsetattr(0, termios.TCSAFLUSH, hidden)
+        if termios.tcgetattr(0)[3] & (termios.ECHO | termios.ECHONL):
+            raise PermissionError
+        print("Private words.txt | Hidden input | One or more lines", flush=True)
+        print(
+            "Finish with Enter then Ctrl+D on an empty line. Ctrl+C cancels.",
+            flush=True,
+        )
+        size = 0
+        while block := os.read(0, 4097):
+            size += len(block)
+            if size <= 4096 and os.write(fd, block) != len(block):
+                raise ValueError
+        if size > 4096:
+            raise ValueError
+    finally:
+        termios.tcsetattr(0, termios.TCSAFLUSH, old)
+
+
+def import_file(config: Path, state: str) -> int:
+    path = _input_path(state)
+    if not os.path.lexists(path.parent):
+        prepare_file(state)
+    _private(path.parent)
+    directory = path.parent.lstat()
+    _system("/usr/bin/systemctl", "is-active", "--quiet", path.parent.name + ".service")
+    with os.fdopen(
+        os.open(path, os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW), "wb"
+    ) as file:
+        fd = file.fileno()
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            info = os.fstat(fd)
+            if not (
+                stat.S_ISREG(info.st_mode)
+                and info.st_uid == 0
+                and info.st_nlink == 1
+                and stat.S_IMODE(info.st_mode) == 0o600
+            ):
+                raise PermissionError
+            private = Path("/var/lib/private") / state
+            if os.path.lexists(private) and os.listdir(private):
+                raise PermissionError
+            if not info.st_size:
+                _fill(fd)
+            if not 0 < os.fstat(fd).st_size <= 4096 or not os.path.samestat(
+                info, path.lstat()
+            ):
+                raise PermissionError
+            return subprocess.run(
+                command("enroll-file", config, state), check=False
+            ).returncode
+        finally:
+            if os.path.lexists(path.parent):
+                if not os.path.samestat(directory, path.parent.lstat()):
+                    raise PermissionError
+                _system("/usr/bin/systemctl", "stop", path.parent.name + ".service")
+                if os.path.lexists(path.parent):
+                    raise PermissionError
+            print("input_file_removed", flush=True)
+
+
 def command(action: str, config: Path, state: str) -> list[str]:
-    if action not in ("check", "enroll", "revoke"):
+    if action not in ("check", "enroll", "enroll-file", "revoke"):
         raise PermissionError
     settings = [
         "DynamicUser=yes",
@@ -108,6 +225,8 @@ def command(action: str, config: Path, state: str) -> list[str]:
             ):
                 raise PermissionError
             settings.append(f"LoadCredentialEncrypted={name}:{path}")
+    if action == "enroll-file":
+        settings.append("LoadCredential=purchase.words:" + str(_input_path(state)))
     return [
         "/usr/bin/systemd-run",
         "--quiet",
@@ -140,6 +259,10 @@ def main() -> None:
     os.environ.clear()
     os.environ.update(PATH="/usr/bin:/bin", LANG="C.UTF-8", TERM="xterm")
     action = sys.argv[1]
+    if action == "file":
+        raise SystemExit(import_file(CONFIG, STATE))
+    if action == "enroll-file":
+        raise PermissionError
     if action == "configure":
         if os.path.lexists("/var/lib/" + STATE) or os.path.lexists(
             "/var/lib/private/" + STATE

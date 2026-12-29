@@ -213,6 +213,41 @@ class KeyVaultTest(unittest.TestCase):
         self.enroll()
         self.action("check")
 
+    def test_file_formats_keep_word_order(self) -> None:
+        for value in [
+            " ".join(self.words),
+            "\ufeff"
+            + "\r\n".join(f"{i:02}. {w.upper()}" for i, w in enumerate(self.words, 1)),
+            "، ".join(self.words),
+            "\t".join(f"{i}){w}" for i, w in enumerate(self.words, 1)).translate(
+                str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")
+            ),
+            "\n".join(f"{i} {w}" for i, w in enumerate(self.words, 1)),
+        ]:
+            self.assertTrue(vault._file_words(value.encode()) == self.words)
+        path = self.creds / "purchase.words"
+        for invalid in [
+            b"2. alpha 1. beta",
+            b"1)alpha 1)beta",
+            b"alpha 2 beta",
+            b"1 alpha beta",
+            b"alpha!beta",
+            b"\x00",
+            b"\xff",
+            b"a" * 4097,
+        ]:
+            with self.assertRaises(Stop):
+                vault._file_words(invalid)
+        self.credential(path.name, " ".join(self.words[:-1]).encode())
+        with self.assertRaises(Stop):
+            self.action("enroll-file")
+        self.assertFalse(self.blob.exists())
+        self.credential(path.name, value.encode())
+        self.action("enroll-file")
+        self.action("check")
+        with self.assertRaises(Stop):
+            self.action("enroll-file")
+
     def test_verification_failure_never_invites_overwrite(self) -> None:
         with (
             patch.object(
