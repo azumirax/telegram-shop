@@ -423,10 +423,14 @@ class ServerSession:
             raise Unavailable("changed")
         return await self._post_page(page, method, fields)
 
-    async def _report_stars(self, fields: Mapping[str, str | int]) -> bytes:
+    async def _report_purchase(
+        self, product: Product, fields: Mapping[str, str | int]
+    ) -> bytes:
         """فقط پس از کنترل پیوند پرداخت در confirmation و زیر قفل نشست."""
+        if product.kind not in ("stars", "premium"):
+            raise Unavailable("changed")
         _, body = await self._post_page(
-            ROOT + _FLOWS["stars"][0][1:], "confirmReq", fields
+            ROOT + _FLOWS[product.kind][0][1:], "confirmReq", fields
         )
         return body
 
@@ -451,7 +455,7 @@ class ServerSession:
             await self._persist_rotation(before)
             before = wire.cookies.copy(), wire.expires
             if method == "confirmReq":
-                raw = await wire._report_stars(data, html)
+                raw = await wire._report_purchase(page, data, html)
             else:
                 raw = await wire.request(
                     page, login=False, method=method, fields=data, html=html

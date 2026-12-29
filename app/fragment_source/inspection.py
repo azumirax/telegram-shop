@@ -81,7 +81,11 @@ def _positive(value: int) -> bool:
 
 
 def _validate(
-    invoice: Invoice, expected: InvoiceExpectation, *, allow_implicit: bool = False
+    invoice: Invoice,
+    expected: InvoiceExpectation,
+    *,
+    allow_implicit: bool = False,
+    purchase: bool = False,
 ) -> None:
     product = expected.product
     if (
@@ -92,7 +96,7 @@ def _validate(
         or not re.fullmatch("[!-~]{1,512}", expected.recipient)
         or not isinstance(product, Product)
         or product.kind not in ("stars", "premium")
-        or (product.kind == "stars" and product.amount != 50)
+        or (not purchase and product.kind == "stars" and product.amount != 50)
         or invoice.product != product
         or invoice.req_id != expected.req_id
         or invoice.payment_nanoton != expected.payment_nanoton
@@ -192,7 +196,7 @@ def network_source(invoice: Invoice) -> str:
 
 def payment_scope(invoice: Invoice, expected: InvoiceExpectation) -> bytes:
     """تعهد اولیه خرید. پذیرش قطعی نیازمند شاهد کیف، کارمزد و زمان است."""
-    _validate(invoice, expected, allow_implicit=True)
+    _validate(invoice, expected, allow_implicit=True, purchase=True)
     return _digest(
         invoice,
         expected,

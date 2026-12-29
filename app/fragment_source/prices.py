@@ -17,6 +17,8 @@ class _Prices(HTMLParser):
         self.values: list[str] = []
         self.reading = False
         self.current = ""
+        self.tag = ""
+        self.nested = False
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         values = dict(attrs)
@@ -33,9 +35,12 @@ class _Prices(HTMLParser):
                     raise Unavailable("changed")
                 self.options += 1
                 self.selected = True
-        elif self.reading and (tag != "span" or classes != ["mini-frac"]):
-            raise Unavailable("response")
-        elif self.selected and tag == "div" and "icon-ton" in classes:
+        elif self.reading:
+            if tag != "span" or classes != ["mini-frac"] or self.nested:
+                raise Unavailable("response")
+            self.nested = True
+        elif self.selected and tag in {"div", "span"} and "icon-ton" in classes:
+            self.tag = tag
             self.reading = True
             self.current = ""
 
@@ -44,7 +49,12 @@ class _Prices(HTMLParser):
             self.current += data
 
     def handle_endtag(self, tag: str) -> None:
-        if tag == "div" and self.reading:
+        if self.reading and self.nested:
+            if tag != "span":
+                raise Unavailable("response")
+            self.nested = False
+            return
+        if tag == self.tag and self.reading:
             self.reading = False
             self.values.append(self.current.strip())
         if tag == "label":
@@ -65,5 +75,19 @@ def display_price(html: bytes, kind: str, amount: int) -> int:
     prices.feed(html.decode("utf-8"))
     prices.close()
     if prices.inside or prices.options != 1 or len(prices.values) != 1:
+        raise Unavailable("response")
+    return _principal(prices.values[0])
+
+
+def quantity_price(response: dict[str, object], quantity: int) -> int:
+    html = response.get("cur_price")
+    echoed = response.get("quantity", quantity)
+    if type(echoed) is not int or echoed != quantity or not isinstance(html, str):
+        raise Unavailable("response")
+    prices = _Prices("stars", quantity)
+    prices.selected = True
+    prices.feed(html)
+    prices.close()
+    if prices.reading or len(prices.values) != 1:
         raise Unavailable("response")
     return _principal(prices.values[0])

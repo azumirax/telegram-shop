@@ -9,7 +9,7 @@ from dataclasses import dataclass
 import httpx
 from ton_core import Cell
 
-from app.fragment_source import account_id, decode_response
+from app.fragment_source import Invoice, account_id, decode_response
 from deploy.fragment_review import _CODE, _amount
 
 from . import Stop
@@ -107,8 +107,30 @@ def verify(
     plan: Plan, signed: bytes, source: dict[str, object], target: dict[str, object]
 ) -> ChainPayment:
     """همان بدنه امضا شده، خروجی دقیق و ورود نهایی همان پیام به مقصد."""
-    (message,) = plan.invoice.messages
-    sender = plan.expected.sender_address
+    return _verify(
+        plan.invoice,
+        signed,
+        source,
+        target,
+        sender=plan.expected.sender_address,
+        checked=plan.estimate.checked_at,
+        balance=plan.balance,
+        fee_cap=plan.scope.fee_cap,
+    )
+
+
+def _verify(
+    invoice: Invoice,
+    signed: bytes,
+    source: dict[str, object],
+    target: dict[str, object],
+    *,
+    sender: str,
+    checked: int,
+    balance: int,
+    fee_cap: int,
+) -> ChainPayment:
+    (message,) = invoice.messages
     first = _final(source, sender)
     last = _final(target, message.address)
     check(
@@ -146,7 +168,7 @@ def verify(
     at = _amount(source["now"])
     delivered_at = _amount(target["now"])
     check(
-        plan.estimate.checked_at <= at < plan.invoice.valid_until
+        checked <= at < invoice.valid_until
         and at <= delivered_at
         and _amount(source["mc_block_seqno"]) <= _amount(target["mc_block_seqno"]),
         "chain_time",
@@ -162,8 +184,8 @@ def verify(
     after = _amount(new["balance"])
     fee = before - after - message.amount
     check(
-        before == plan.balance
-        and 0 < fee <= plan.scope.fee_cap
+        before == balance
+        and 0 < fee <= fee_cap
         and (
             "fwd_fee" not in received
             or _amount(received["fwd_fee"]) == _amount(out["fwd_fee"])

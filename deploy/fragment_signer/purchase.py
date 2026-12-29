@@ -7,7 +7,15 @@ from hashlib import sha256
 from typing import Any
 from uuid import UUID
 
-from ton_core import Cell, WalletMessage
+from nacl.signing import VerifyKey
+from ton_core import (
+    Cell,
+    ExternalMessage,
+    NetworkGlobalID,
+    SignatureDomain,
+    WalletMessage,
+    begin_cell,
+)
 
 from app.fragment_intents import Intents
 from app.fragment_source import (
@@ -25,7 +33,6 @@ from app.fragment_source.inspection import (
     InvoiceReview,
     inspect_payment,
     network_source,
-    payment_scope,
 )
 from app.fragment_source.service import Quote, Service
 from app.fragment_source.session import Identity, ServerSession
@@ -107,8 +114,7 @@ class Scope:
 
 
 def strict_message(invoice: Invoice, expected: InvoiceExpectation) -> WalletMessage:
-    payment_scope(invoice, expected)
-    validate_confirmation(invoice)
+    validate_confirmation(invoice, expected=expected)
     message = _message(invoice)
     # بازسازی کامل BOC برای جلوگیری از پذیرش سلول یا داده الحاقی حتی در تک‌سلول.
     payload = invoice.messages[0].payload
@@ -129,6 +135,26 @@ def strict_message(invoice: Invoice, expected: InvoiceExpectation) -> WalletMess
 def strict_body(invoice: Invoice, expected: InvoiceExpectation, seqno: int) -> Cell:
     check(type(seqno) is int and 0 <= seqno < 2**32 - 1, "seqno")
     return signing_body(strict_message(invoice, expected), seqno, invoice.valid_until)
+
+
+def verified_body_hash(body: Cell, payer: Payer, packet: bytes) -> bytes:
+    """بازسازی پاکت V5R1 و تطبیق امضا روی بدنهٔ مورد انتظار کارگزار."""
+    check(type(packet) is bytes and 96 <= len(packet) <= 4096, "packet")
+    root = Cell.one_from_boc(packet)
+    header = root.begin_parse()
+    check(header.load_uint(4) == 8, "packet")
+    check(header.load_address() is not None and header.load_uint(6) == 0, "packet")
+    signed = header.to_cell()
+    check(len(signed.bits) == 642 and len(signed.refs) == 1, "packet")
+    reader = signed.begin_parse()
+    reader.load_uint(130)
+    signature = reader.load_bytes(64)
+    data = SignatureDomain(NetworkGlobalID.MAINNET).data_to_sign(body.hash)
+    VerifyKey(bytes.fromhex(payer.public_key)).verify(data, signature)
+    canonical = begin_cell().store_cell(body).store_bytes(signature).end_cell()
+    wire = ExternalMessage(dest=payer.address, body=canonical).serialize()
+    check(wire.to_boc() == packet and signed.hash == canonical.hash, "packet")
+    return bytes(signed.hash)
 
 
 @dataclass(frozen=True, slots=True, repr=False)

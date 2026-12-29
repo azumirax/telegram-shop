@@ -19,6 +19,7 @@ from app.fragment_source.inspection import (
     invoice_digest,
 )
 from app.fragment_source.monitor import Monitor
+from app.fragment_source.prices import quantity_price
 from app.fragment_source.session import Identity, ServerSession
 from app.fragment_source.vault import Vault
 
@@ -60,6 +61,10 @@ class Service:
         )
 
     @property
+    def session(self) -> ServerSession:
+        return self._session
+
+    @property
     def identity(self) -> Identity:
         return self._session.identity
 
@@ -70,11 +75,34 @@ class Service:
     async def resolve_self(self, product: Product) -> str:
         return await self._client.resolve_self(product, self.identity.telegram_id)
 
-    async def prepare_once(self, item: Quote) -> tuple[Invoice, InvoiceExpectation]:
+    async def customer_price_locked(self, product: Product) -> int:
+        if product.kind == "stars":
+            data = await self._client._call(
+                "/stars/buy", "updateStarsPrices", stars="0", quantity=product.amount
+            )
+            return quantity_price(data, product.amount)
+        if product.kind != "premium":
+            raise Unavailable("changed")
+        return await self._session._price_locked(product)
+
+    async def customer_quote(self, product: Product) -> tuple[str, int, int]:
+        token, target = await self._client.resolve_customer(product)
+        async with self._session.connection.operation():
+            return token, target, await self.customer_price_locked(product)
+
+    async def prepare_once(
+        self, item: Quote, *, customer: bool = False
+    ) -> tuple[Invoice, InvoiceExpectation]:
         """دریافت یک بار با همان مرجع پایدار، پیش از کنترل مستقل شبکه و هزینه."""
         if (
-            item.product.kind not in {"stars", "premium"}
-            or item.product.kind == "stars"
+            type(customer) is not bool
+            or (
+                customer
+                and getattr(self._intents, "customer_orders", False) is not True
+            )
+            or item.product.kind not in {"stars", "premium"}
+            or not customer
+            and item.product.kind == "stars"
             and item.product.amount != 50
             or type(item.telegram_id) is not int
             or item.telegram_id <= 0
@@ -93,7 +121,11 @@ class Service:
             recipient=item.recipient,
             telegram_id=item.telegram_id,
             expected_price=item.price,
-            recheck_price=self._session._price_locked if self._recheck_price else None,
+            recheck_price=self.customer_price_locked
+            if customer
+            else self._session._price_locked
+            if self._recheck_price
+            else None,
         )
         saved = await self._intents.prior(item.payment, item.product)
         if not saved or invoice.req_id != saved:

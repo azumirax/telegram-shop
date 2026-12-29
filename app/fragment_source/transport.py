@@ -18,6 +18,7 @@ from app.fragment_source.vault import COOKIE_KEYS, Session
 
 ROOT = "https://fragment.com/"
 _METHODS = {ROOT + path[1:]: set(names) for path, *names in _FLOWS.values()}
+_METHODS[ROOT + "stars/buy"].add("updateStarsPrices")
 _METHODS[ROOT + "stars/giveaway"].add("updateStarsGiveawayPrices")
 _METHODS[ROOT + "premium/giveaway"].add("updatePremiumGiveawayPrices")
 _AUTH = {"checkTonProofAuth", "logIn"}
@@ -198,16 +199,17 @@ class Wire:
             self.connection.check()
         return await self._send(page, method, fields, html)
 
-    async def _report_stars(
-        self, fields: Mapping[str, str | int], html: bytes
+    async def _report_purchase(
+        self, page: str, fields: Mapping[str, str | int], html: bytes
     ) -> bytes:
         # مسیر خرید مستقل است. فهرست مجاز بازبینی بدون امضا گسترش نمی‌یابد.
-        if not all(fields.get(key) for key in ("account", "device", "boc")):
+        if page not in (
+            ROOT + _FLOWS["stars"][0][1:],
+            ROOT + _FLOWS["premium"][0][1:],
+        ) or not all(fields.get(key) for key in ("account", "device", "boc")):
             raise Unavailable("changed")
         await self.connection.before_request(retry=False)
-        return await self._send(
-            ROOT + _FLOWS["stars"][0][1:], "confirmReq", fields, html
-        )
+        return await self._send(page, "confirmReq", fields, html)
 
     async def _send(
         self,

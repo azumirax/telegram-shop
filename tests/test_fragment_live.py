@@ -11,7 +11,7 @@ from app.fragment_source.client import Payer
 from app.fragment_source.connection import Unavailable
 from app.fragment_source.live import LiveIdentity
 from app.fragment_source.oauth import OAuthError, _result
-from app.fragment_source.prices import display_price
+from app.fragment_source.prices import display_price, quantity_price
 from app.fragment_source.session import Identity
 from app.fragment_source.transport import Wire
 
@@ -31,6 +31,20 @@ def test_exact_price_of_selected_product(months: int) -> None:
     ):
         with pytest.raises(Unavailable):
             display_price(wrong, "premium", months)
+
+
+def test_quantity_price() -> None:
+    html = '<span class="icon-ton">5<span class="mini-frac">.125</span></span>'
+    assert quantity_price({"cur_price": html}, 250) == 5125000000
+    invalid: tuple[dict[str, object], ...] = (
+        {"quantity": 251, "cur_price": html},
+        {"cur_price": html + html},
+        {"cur_price": html[:-7]},
+        {"cur_price": html.replace("ton", "usd")},
+    )
+    for value in invalid:
+        with pytest.raises(Unavailable):
+            quantity_price(value, 250)
 
 
 def _encode(b: bytes) -> str:

@@ -198,7 +198,10 @@ async def follow(
     async with store.shop.engine.begin() as db:
         proofs = await evidence(db, item)
     output(
-        "network", **cost(chain), fragment=status, reported="owner_reported" in proofs
+        "network",
+        **cost(chain),
+        fragment=status,
+        reported=proofs.get("owner_reported", {}).get("status") == "accepted",
     )
     if item.order.state == Stage.DELIVERED:
         output("end", code="delivered")

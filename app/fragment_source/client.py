@@ -361,9 +361,9 @@ class UnsignedClient:
             raise ReviewError(step, "ack")
         return data
 
-    async def _resolve(
+    async def _recipient(
         self, product: Product, telegram_id: int | None = None, *, myself: bool = False
-    ) -> str:
+    ) -> tuple[str, dict[str, object]]:
         page, search, state, _, _ = _FLOWS[product.kind]
         status = await self._call(
             page, state, mode="new", lv="false", dh=str(time.time_ns())
@@ -391,7 +391,27 @@ class UnsignedClient:
         token = found.get("recipient")
         if not isinstance(token, str) or not re.fullmatch("[!-~]{1,512}", token):
             raise ReviewError("search", "token")
+        return token, found
+
+    async def _resolve(
+        self, product: Product, telegram_id: int | None = None, *, myself: bool = False
+    ) -> str:
+        token, _ = await self._recipient(product, telegram_id, myself=myself)
         return token
+
+    async def resolve_customer(self, product: Product) -> tuple[str, int]:
+        if product.kind not in {"stars", "premium"}:
+            raise Unavailable("recipient")
+        async with self._connection.operation():
+            token, found = await self._recipient(product)
+            try:
+                target = telegram_user_id(
+                    found.get("recipient_id", found.get("telegram_id"))
+                )
+            except ValueError:
+                raise Unavailable("recipient") from None
+            _check_recipient(found, target, step="search")
+            return token, target
 
     async def resolve_self(self, product: Product, telegram_id: int) -> str:
         if (
@@ -559,6 +579,7 @@ class UnsignedClient:
             ("id" in data or "req_id" in data)
             and data.get("mode") == "done"
             and data.get("need_update") is False
+            and data.get("pending", False) is False
         ):
             return "page_done"
         return "pending"

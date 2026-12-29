@@ -200,7 +200,6 @@ async def resolve_payer(
 
 
 _TITLES = {
-    ("stars", 50): b"50 Telegram Stars",
     ("premium", 3): b"Telegram Premium for 3 months",
     ("premium", 6): b"Telegram Premium for 6 months",
     ("premium", 12): b"Telegram Premium for 1 year",
@@ -211,7 +210,11 @@ def _check_comment(product: Product, data: bytes) -> None:
     """فقط قالب‌های مشاهده‌شده، بدون بازنویسی حتی یک بایت از شرح اصلی."""
     if not data.startswith(bytes(4)):
         raise ReviewError("estimate_message", "opcode", "unknown")
-    title = _TITLES.get((product.kind, product.amount))
+    title = (
+        f"{product.amount} Telegram Stars".encode("ascii")
+        if product.kind == "stars"
+        else _TITLES.get((product.kind, product.amount))
+    )
     if not title or not data.startswith(title, 4):
         raise ReviewError("estimate_message", "title", "unknown")
     tail = data[4 + len(title) :]

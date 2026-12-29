@@ -4,6 +4,7 @@ import asyncio
 import base64
 import re
 import time
+from collections.abc import Awaitable, Callable
 from hashlib import sha256
 from hmac import compare_digest
 from typing import Literal
@@ -14,14 +15,15 @@ from app.fragment_source.client import (
     _FLOWS,
     IntentStore,
     UnsignedClient,
+    _check_echo,
     _check_recipient,
 )
 from app.fragment_source.connection import Unavailable
+from app.fragment_source.inspection import InvoiceExpectation, payment_scope
 from app.fragment_source.session import Identity, ServerSession
 from app.fragment_source.transport import ROOT
 
-_PAGE = ROOT + _FLOWS["stars"][0][1:]
-_STATE = _FLOWS["stars"][2]
+_MODE = re.compile(r"[a-zA-Z0-9_-]{1,64}")
 # از بازنویسی داده‌های محلی و تغییر مقصد درخواست یا روش پرداخت جلوگیری می‌شود.
 _RESERVED = {
     "account",
@@ -39,15 +41,22 @@ _RESERVED = {
 }
 
 
-def _parameters(invoice: Invoice) -> dict[str, str | int]:
+def _parameters(
+    invoice: Invoice, expected: InvoiceExpectation | None
+) -> dict[str, str | int]:
+    if expected is not None:
+        payment_scope(invoice, expected)
+    elif invoice.product.kind != "stars" or invoice.product.amount != 50:
+        raise Unavailable("changed")
+    page = ROOT + _FLOWS[invoice.product.kind][0][1:]
     raw = invoice.raw
     reference = request_id(invoice.req_id)
     params = raw.get("confirm_params", {})
     if (
-        invoice.product.kind != "stars"
+        invoice.product.kind not in ("stars", "premium")
         or invoice.product.winners is not None
         or raw.get("confirm_method", "confirmReq") != "confirmReq"
-        or raw.get("confirm_url", _PAGE) != _PAGE
+        or raw.get("confirm_url", page) != page
         or not isinstance(params, dict)
         or len(params) > 16
         or not any(k in obj for obj in (raw, params) for k in ("id", "req_id"))
@@ -95,9 +104,11 @@ def _parameters(invoice: Invoice) -> dict[str, str | int]:
     return fields
 
 
-def validate_confirmation(invoice: Invoice) -> None:
+def validate_confirmation(
+    invoice: Invoice, *, expected: InvoiceExpectation | None = None
+) -> None:
     """پیش از امضا از امکان اعلام همان درخواست مطمئن شوید."""
-    _parameters(invoice)
+    _parameters(invoice, expected)
 
 
 async def _bound(
@@ -106,26 +117,30 @@ async def _bound(
     payment: UUID,
     identity: Identity,
     invoice: Invoice,
-) -> None:
+    expected: InvoiceExpectation | None,
+) -> int:
     if (
         not isinstance(payment, UUID)
         or not payment.int
+        or (expected is not None and expected.payment != payment)
         or session.identity != identity
         or session.payer != identity.payer
         or account_id(invoice.sender_address) != account_id(identity.payer.address)
     ):
         raise Unavailable("changed")
+    recipient_id = expected.telegram_id if expected else identity.telegram_id
     raw = invoice.raw
     for obj in (raw, raw.get("confirm_params", {})):
         if not isinstance(obj, dict):
             raise Unavailable("changed")
-        _check_recipient(obj, identity.telegram_id)
+        _check_recipient(obj, recipient_id)
     try:
         prior = await intents.prior(payment, invoice.product)
     except Exception:  # noqa: BLE001 - خطای پایگاه می‌تواند حاوی داده خصوصی باشد.
         raise Unavailable("unknown") from None
     if prior != invoice.req_id:
         raise Unavailable("changed")
+    return recipient_id
 
 
 async def report(
@@ -136,12 +151,14 @@ async def report(
     invoice: Invoice,
     packet: bytes,
     packet_digest: bytes,
+    *,
+    expected: InvoiceExpectation | None = None,
 ) -> Literal["accepted", "reported"]:
     """فقط یک تلاش، پس از اثبات مستقل زنجیره و کنترل تعهد سفارش در فراخواننده.
 
     اثر بسته از سند ثبت‌شده پیش از ارسال می‌آید. پذیرش اعلام معادل تحویل نیست.
     """
-    fields = _parameters(invoice)
+    fields = _parameters(invoice, expected)
     if (
         type(packet) is not bytes
         or not 96 <= len(packet) <= 4096
@@ -150,14 +167,16 @@ async def report(
         or not compare_digest(sha256(packet).digest(), packet_digest)
     ):
         raise Unavailable("changed")
-    await _bound(session, intents, payment, identity, invoice)
+    recipient_id = await _bound(session, intents, payment, identity, invoice, expected)
     fields["account"] = identity.payer.account()
     fields["boc"] = base64.b64encode(packet).decode("ascii")
     async with session.connection.operation():
         await session.connection.before_request(retry=False)
         try:
             async with asyncio.timeout(session.connection.timeout):
-                data = decode_response(await session._report_stars(fields))
+                data = decode_response(
+                    await session._report_purchase(invoice.product, fields)
+                )
         except OSError:
             raise Unavailable("offline") from None
         if data.get("error") or data.get("ok", True) is not True:
@@ -170,8 +189,10 @@ async def report(
             )
         ):
             raise Unavailable("changed")
-        _check_recipient(data, identity.telegram_id)
-        if data.get("ok") is True and not data.get("pending"):
+        _check_recipient(data, recipient_id)
+        if expected is not None:
+            _check_echo(data, invoice.product, expected.recipient)
+        if data.get("ok") is True and data.get("pending", False) is False:
             return "accepted"
         return "reported"
 
@@ -184,45 +205,57 @@ async def status(
     invoice: Invoice,
     *,
     polls: int = 1,
+    expected: InvoiceExpectation | None = None,
+    mode: str = "new",
+    save_mode: Callable[[str], Awaitable[None]] | None = None,
 ) -> Literal["pending", "page_done"]:
-    """وضعیت صرفاً خواندنی همان درخواست. بازیابی از حالت اولیه شروع می‌شود."""
+    """فقط پیگیری همان مرجع، با حالت آخرین پاسخ معتبر همان پرداخت."""
     if (
         type(polls) is not int
         or not 1 <= polls <= 10
-        or invoice.product.kind != "stars"
+        or not isinstance(mode, str)
+        or not _MODE.fullmatch(mode)
     ):
         raise Unavailable("changed")
-    await _bound(session, intents, payment, identity, invoice)
+    _parameters(invoice, expected)
+    page, _, state, _, _ = _FLOWS[invoice.product.kind]
     client = UnsignedClient(
         session, intents, identity.payer, connection=session.connection
     )
-    mode = "new"
-    async with session.connection.operation():
-        for _ in range(polls):
+    for _ in range(polls):
+        recipient_id = await _bound(
+            session, intents, payment, identity, invoice, expected
+        )
+        async with session.connection.operation():
             data = await client._call(
-                _FLOWS["stars"][0],
-                _STATE,
+                page,
+                state,
                 id=invoice.req_id,
                 mode=mode,
                 lv="false",
                 dh=str(time.time_ns()),
             )
-            _check_recipient(data, identity.telegram_id, step="lookup")
+            _check_recipient(data, recipient_id, step="lookup")
+            if expected is not None:
+                _check_echo(data, invoice.product, expected.recipient, step="lookup")
             updated = data.get("mode", mode)
-            if not isinstance(updated, str) or not re.fullmatch(
-                r"[a-zA-Z0-9_-]{1,64}", updated
-            ):
+            if not isinstance(updated, str) or not _MODE.fullmatch(updated):
                 raise Unavailable("response")
+            result = client._result(
+                {"mode": updated, "need_update": True, **data},
+                invoice.req_id,
+                invoice.product,
+            )
+        # پایان صفحه بدون شناسه برای پاسخ بعدی هم مدرک نمی‌سازد.
+        if updated == "done" and not ({"id", "req_id"} & data.keys()):
+            continue
+        if updated != mode:
             mode = updated
-            # نبود هر نشانه صریح پایان صرفاً به معنی ادامه انتظار است.
-            if (
-                client._result(
-                    {"mode": mode, "need_update": True, **data},
-                    invoice.req_id,
-                    invoice.product,
-                )
-                == "page_done"
-                and data.get("mode") == "done"
-            ):
-                return "page_done"
+            if save_mode is not None:
+                try:
+                    await save_mode(mode)
+                except Exception:  # noqa: BLE001 - خطای ذخیره نباید داده خصوصی را افشا کند.
+                    raise Unavailable("unknown") from None
+        if result == "page_done":
+            return result
     return "pending"

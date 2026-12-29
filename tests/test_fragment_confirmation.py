@@ -11,11 +11,12 @@ from uuid import UUID, uuid4
 import httpx
 import pytest
 from test_fragment_session import DEVICE, Provider
-from test_fragment_source import REF, STARS, fixture, one
+from test_fragment_source import DEST, DEST2, REF, SOURCE, STARS, TOKEN, fixture, one
 
-from app.fragment_source import Invoice
+from app.fragment_source import Invoice, Product
 from app.fragment_source.confirmation import report, status, validate_confirmation
 from app.fragment_source.connection import Unavailable
+from app.fragment_source.inspection import InvoiceExpectation
 from app.fragment_source.transport import ROOT
 
 # قاب ساختگی فاقد هرگونه امضا یا تراکنش قابل اجرا
@@ -26,7 +27,8 @@ PAGE = ROOT + "stars/buy"
 
 
 class Receiver(Provider):
-    def __init__(self) -> None:
+    def __init__(self, product: Product = STARS) -> None:
+        self.product = product
         super().__init__()
         self.seen: list[dict[str, str]] = []
         self.confirm_reply: object = {"ok": True, "id": REF}
@@ -38,12 +40,15 @@ class Receiver(Provider):
     def handle(self, request: httpx.Request) -> httpx.Response:
         if request.method == "POST":
             params = parse_qs(request.content.decode())
-            if params.get("method") in (["confirmReq"], ["updateStarsBuyState"]):
+            premium = self.product.kind == "premium"
+            page = ROOT + "premium/gift" if premium else PAGE
+            state = "updatePremiumState" if premium else "updateStarsBuyState"
+            if params.get("method") in (["confirmReq"], [state]):
                 assert request.url.host == "fragment.com" and request.url.path == "/api"
                 assert request.url.query == b"hash=deadbeef"
                 assert (
                     request.headers["referer"]
-                    == PAGE
+                    == page
                     == request.headers["x-aj-referer"]
                 )
                 assert all(len(val) == 1 for val in params.values())
@@ -62,7 +67,7 @@ class Receiver(Provider):
             (self.payment, REF),
             (self.independent_id, "other-invoice"),
         ):
-            assert await self.records.claim(payment, STARS)
+            assert await self.records.claim(payment, self.product)
             await self.records.remember(payment, ref)
 
     async def notify(
@@ -261,6 +266,8 @@ def test_negative_ack_cannot_mark_confirmation(response: dict[str, object]) -> N
         {"mode": "done", "id": REF},
         {"ok": True, "id": REF},
         {"need_update": False, "id": REF},
+        {**DONE, "pending": True},
+        {**DONE, "pending": 0},
     ],
 )
 def test_uncorrelated_or_partial_state_never_means_delivery(
@@ -298,5 +305,119 @@ def test_status_is_invoice_specific(changed: dict[str, object]) -> None:
         with pytest.raises(Unavailable):
             await p.poll(example(), polls=2)
         assert len(p.seen) == 1 and "boc" not in p.seen[0]
+
+    asyncio.run(run())
+
+
+def test_done_mode_carries_only_for_the_identified_request() -> None:
+    async def run() -> None:
+        p = Receiver()
+        await p.start()
+        invoice = example()
+        end = {"need_update": False, "req_id": REF}
+        p.state_replies = [{"mode": "done", "need_update": True}, end]
+        assert await p.poll(invoice, polls=2) == "pending"
+        p.state_replies = [{"mode": "done", "need_update": True, "id": REF}, end]
+        assert await p.poll(invoice, polls=2) == "page_done"
+        assert [r["mode"] for r in p.seen] == ["new", "new", "new", "done"]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "product",
+    [
+        replace(STARS, amount=250),
+        *(Product("premium", STARS.target, m) for m in (3, 6, 12)),
+    ],
+)
+def test_customer_confirmation_recovers_only_the_bound_mode(
+    product: Product,
+) -> None:
+    async def run() -> None:
+        p = Receiver(product)
+        await p.start()
+        premium = product.kind == "premium"
+        key = "months" if premium else "quantity"
+        state = "updatePremiumState" if premium else "updateStarsBuyState"
+        echo = {"recipient": TOKEN, "recipient_id": 222, key: product.amount, "id": REF}
+        invoice = replace(example(**echo), product=product)
+        expected = InvoiceExpectation(
+            p.payment,
+            product,
+            222,
+            TOKEN,
+            REF,
+            SOURCE,
+            (DEST, DEST2),
+            invoice.payment_nanoton,
+            20_000_000,
+            invoice.payment_nanoton + 20_000_000,
+        )
+        with pytest.raises(Unavailable):
+            validate_confirmation(invoice)
+        validate_confirmation(invoice, expected=expected)
+        with pytest.raises(Unavailable):
+            await report(
+                p.session,
+                p.records,
+                p.payment,
+                p.session.identity,
+                invoice,
+                PACKET,
+                DIGEST,
+                expected=replace(expected, payment=p.independent_id),
+            )
+        assert not p.seen
+        p.confirm_reply = {**echo, "ok": True}
+        assert (
+            await report(
+                p.session,
+                p.records,
+                p.payment,
+                p.session.identity,
+                invoice,
+                PACKET,
+                DIGEST,
+                expected=expected,
+            )
+            == "accepted"
+        )
+        saved: list[str] = []
+
+        async def checkpoint(value: str) -> None:
+            # پیگیری یک درخواست، قفل نشست را هنگام ذخیره نگه ندارد.
+            async with asyncio.timeout(1):
+                await p.session.heartbeat()
+            saved.append(value)
+
+        async def poll() -> str:
+            return await status(
+                p.session,
+                p.records,
+                p.payment,
+                p.session.identity,
+                invoice,
+                expected=expected,
+                mode=saved[-1] if saved else "new",
+                save_mode=checkpoint,
+            )
+
+        p.state_replies = [
+            {**echo, "mode": "processing", "need_update": True},
+            {**echo, **DONE},
+            {**echo, "mode": "other", "recipient_id": p.owner},
+        ]
+        assert await poll() == "pending"
+        await p.session.close()
+        p.restart()
+        await p.session.connect("restore")
+        assert await poll() == "page_done"
+        assert [r["method"] for r in p.seen] == ["confirmReq", state, state]
+        assert [r["mode"] for r in p.seen[1:]] == ["new", "processing"]
+        assert all(r["id"] == REF and "boc" not in r for r in p.seen[1:])
+        with pytest.raises(Unavailable, match="changed"):
+            await poll()
+        assert saved == ["processing", "done"]
 
     asyncio.run(run())
