@@ -218,7 +218,11 @@ class Sales:
         estimate = self.price(product, stock)
         total, _ = await _risk(db, rules, stock, product, estimate)
         now = await _now(db)
-        expires = now + timedelta(seconds=rules.limits(product).quote_seconds)
+        # اعتبار تراکنش بر حسب ثانیه کامل است. رزرو در کسری از ثانیه
+        # پس از آن باعث رد سفارش تاییدشده در صف می‌شد.
+        expires = now.replace(microsecond=0) + timedelta(
+            seconds=rules.limits(product).quote_seconds
+        )
         payment = uuid4()
         invoice = _invoice(product, payment, estimate.nano, expires, estimate.reserve)
         order = await orders.create_order(
@@ -290,6 +294,9 @@ class Sales:
         )
         offer = Offer(row.nano, row.fee_estimate, row.fee_reserve, row.replacement)
         policy = Policy.model_validate(row.value)
+        deadline = order.created_at + timedelta(
+            seconds=policy.limits(item).quote_seconds
+        )
         if (
             item.target != row.recipient
             or data["invoice"] != expected.raw
@@ -299,8 +306,8 @@ class Sales:
             or (item.amount, item.winners) != (row.amount, row.winners)
             or order.service != "fragment_" + item.kind
             or row.reference != reference(expected.req_id)
-            or order.created_at + timedelta(seconds=policy.limits(item).quote_seconds)
-            != order.expires_at
+            # ردیف‌های قبلی با دقت میکروثانیه همچنان قابل پیگیری هستند.
+            or order.expires_at not in (deadline, deadline.replace(microsecond=0))
         ):
             raise ValueError("Invoice mismatch")
         sale = Sale(
@@ -338,8 +345,11 @@ class Sales:
             return sale.order.state
         db = action.db
         version = await current(db, lock=True)
-        if await _now(db) >= sale.order.expires_at:
+        now = await _now(db)
+        if now >= sale.order.expires_at:
             return await orders.expire(action, sale.order)
+        if int(now.timestamp()) >= sale.invoice.valid_until:
+            raise ConflictError
         _, warn = await self.recheck(db, version, sale)
         state = await orders.reserve(action, sale.order)
         if state == Stage.RESERVED:

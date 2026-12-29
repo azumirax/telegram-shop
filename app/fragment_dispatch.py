@@ -127,10 +127,28 @@ class Dispatcher:
                 return False
             if sale.needs_approval:
                 return False
+            # فقط در شبیه‌ساز، پس از ثبت انتقال قطعی همان پیام و هزینه
+            # می‌توان بدون آزادسازی رزرو، هنگام انتظار محصول نوبت بعدی را گرفت.
+            # ارسال نامعلوم و قصد امضاکننده آفلاین همچنان صف کیف را می‌بندند.
             if await db.scalar(
-                text("""SELECT EXISTS(SELECT FROM shop.fragment_sales s JOIN shop.orders o
-            ON o.id=s.order_id WHERE s.wallet=:wallet AND o.state='unknown')"""),
-                {"wallet": PURCHASE_WALLET},
+                text("""
+                SELECT EXISTS (
+                    SELECT FROM shop.fragment_sales s JOIN shop.orders o ON o.id=s.order_id
+                    WHERE s.wallet=:wallet AND o.state='unknown' AND NOT EXISTS (
+                        SELECT FROM shop.order_events e
+                        JOIN shop.ton_simulated t ON t.payment_id=o.payment_id
+                        JOIN shop.fragment_audit a ON a.order_id=e.order_id
+                        WHERE e.order_id=o.id AND e.state='unknown' AND s.sandbox AND o.sandbox
+                            AND NOT (e.detail ? 'offline_attempt')
+                            AND e.detail->>'fragment_wallet'=:name
+                            AND jsonb_typeof(e.detail->'seqno')='number'
+                            AND e.reference=t.message AND t.fee<=s.fee_reserve
+                            AND t.fee<=(e.detail->>'fee')::bigint
+                            AND a.reason='transfer' AND a.actor=o.user_id
+                    )
+                )
+                """),
+                {"wallet": PURCHASE_WALLET, "name": str(PURCHASE_WALLET)},
             ):
                 return False
             try:

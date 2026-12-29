@@ -12,7 +12,7 @@ from test_fragment_source import DEST, DEST2, NOW, REF, STARS, TOKEN, fixture
 
 from app.fragment_source import Invoice, Product
 from app.fragment_source.client import ReviewError
-from app.fragment_source.connection import Unavailable
+from app.fragment_source.connection import Readiness, Unavailable
 from app.fragment_source.inspection import (
     FeeEstimate,
     MainnetEvidence,
@@ -112,11 +112,81 @@ def test_live_price_guard_before_claim_and_after_init(
             else:
                 with pytest.raises(ReviewError) as exc:
                     await service.review_once(item, fees)
-                assert exc.value.reason == "changed" and exc.value.code == error
+                assert exc.value.reason == "price_changed" and exc.value.code == error
                 assert not any(method.startswith("get") for method in p.posts)
+                assert p.connection.state == Readiness.READY and not p.alerts
+                assert await p.client.resolve(STARS) == TOKEN
+                if error == "init_price":
+                    with pytest.raises(Unavailable, match="claimed"):
+                        await service.review_once(item, fees)
         assert (item.payment in p.records.claimed) == (error != "state_price")
         assert (item.payment in p.records.ids) == (error != "state_price")
         assert p.posts.count("initBuyStarsRequest") == int(error != "state_price")
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("price", [True, -1, 0, "1000000001", 2**63])
+def test_invalid_price_still_stops_shared_connection(price: object) -> None:
+    async def run() -> None:
+        p = Provider()
+        await p.login()
+        item = quote(STARS)
+        with pytest.raises(ReviewError) as exc:
+            await p.client.prepare_once(
+                item.payment,
+                STARS,
+                recipient=TOKEN,
+                expected_price=item.price,
+                recheck_price=AsyncMock(return_value=price),
+            )
+        assert exc.value.reason == "changed"
+        assert p.connection.state == Readiness.UNKNOWN and not p.records.claimed
+        assert p.alerts == [Readiness.UNKNOWN]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("revoked", [False, True])
+def test_queued_search_during_delayed_price_change(revoked: bool) -> None:
+    async def run() -> None:
+        p = Provider()
+        await p.login()
+        item = quote(STARS)
+        waiting, reply = asyncio.Event(), asyncio.Event()
+
+        async def late(product: Product) -> int:
+            assert product == STARS
+            waiting.set()
+            await reply.wait()
+            return item.price + 1
+
+        async with asyncio.timeout(3):
+            check = asyncio.create_task(
+                p.client.prepare_once(
+                    item.payment,
+                    STARS,
+                    recipient=TOKEN,
+                    expected_price=item.price,
+                    recheck_price=late,
+                )
+            )
+            await waiting.wait()
+            other = asyncio.create_task(p.client.resolve(STARS))
+            await asyncio.sleep(0)
+            assert not other.done()
+            if revoked:
+                p.connection.revoke()
+            reply.set()
+            first, second = await asyncio.gather(check, other, return_exceptions=True)
+        assert not p.records.claimed and isinstance(first, Unavailable)
+        if revoked:
+            assert first.reason == "session"
+            assert isinstance(second, Unavailable) and second.reason == "session"
+            assert p.connection.state == Readiness.AUTH_REQUIRED
+        else:
+            assert first.reason == "price_changed" and second == TOKEN
+            assert p.connection.state == Readiness.READY
 
     asyncio.run(run())
 

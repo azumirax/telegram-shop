@@ -138,7 +138,9 @@ class ReviewError(Unavailable):
         self,
         step: ReviewStep,
         issue: ReviewIssue,
-        reason: Literal["response", "recipient", "changed", "unknown"] = "response",
+        reason: Literal[
+            "response", "recipient", "changed", "price_changed", "unknown"
+        ] = "response",
     ) -> None:
         super().__init__(reason)
         self.code = f"{step}_{issue}"
@@ -440,11 +442,21 @@ class UnsignedClient:
             self._connection.check()
             if not isinstance(payment, UUID) or not payment.int:
                 raise Unavailable("claimed")
+            if expected_price is not None and (
+                type(expected_price) is not int or not 0 < expected_price < 2**63
+            ):
+                raise ReviewError("state", "price", "changed")
             if recheck_price is not None:
                 latest = await recheck_price(product)
-                if type(latest) is not int or latest != expected_price:
-                    raise ReviewError("state", "price", "changed")
                 self._connection.check()
+                if (
+                    expected_price is None
+                    or type(latest) is not int
+                    or not 0 < latest < 2**63
+                ):
+                    raise ReviewError("state", "price", "changed")
+                if latest != expected_price:
+                    raise ReviewError("state", "price", "price_changed")
             try:
                 claimed = await self._intents.claim(payment, product)
             except Unavailable:
@@ -473,7 +485,7 @@ class UnsignedClient:
             except Unavailable:
                 raise ReviewError("init", "amount") from None
             if expected_price is not None and principal != expected_price:
-                raise ReviewError("init", "price", "changed")
+                raise ReviewError("init", "price", "price_changed")
             raw = await self._call(
                 page,
                 link,
