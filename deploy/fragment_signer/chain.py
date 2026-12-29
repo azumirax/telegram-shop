@@ -108,6 +108,7 @@ def verify(
     incoming = obj(source["in_msg"])
     check(
         incoming.get("source") is None
+        and incoming.get("init_state") is None
         and _account(incoming["destination"]) == account_id(sender)
         and _hash(obj(incoming["message_content"])["hash"]) == signed,
         "chain_signed",
@@ -129,9 +130,11 @@ def verify(
             "chain_message",
         )
     at = _amount(source["now"])
+    delivered_at = _amount(target["now"])
     check(
         plan.estimate.checked_at <= at < plan.invoice.valid_until
-        and at <= _amount(target["now"]),
+        and at <= delivered_at
+        and _amount(source["mc_block_seqno"]) <= _amount(target["mc_block_seqno"]),
         "chain_time",
     )
     before = _amount(obj(source["account_state_before"])["balance"])
@@ -143,7 +146,7 @@ def verify(
         and fee == _amount(source["total_fees"]) + _amount(out["fwd_fee"]),
         "chain_fee",
     )
-    return ChainPayment(first, last, signed, fee, at)
+    return ChainPayment(first, last, signed, fee, delivered_at)
 
 
 async def _read(key: str, binding: bytes, rpc_timeout: float) -> dict[str, object]:

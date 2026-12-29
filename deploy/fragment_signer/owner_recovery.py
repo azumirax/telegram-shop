@@ -211,6 +211,7 @@ class Receipt:
             and int(str(chain["at"]))
             <= self.credited_at
             <= int((await _now(db)).timestamp())
+            and isinstance(self.transaction, str)
             and bool(re.fullmatch(r"[A-Za-z0-9_+=:/.-]{8,256}", self.transaction))
             and self.transaction
             not in (

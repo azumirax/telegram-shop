@@ -13,15 +13,18 @@ from app.customers import CustomerAction, locked_profile
 from app.fragment_intents import Intents, reference
 from app.fragment_policy import audit, current
 from app.fragment_sales import Offer, Sale, _risk
+from app.fragment_source import Product
+from app.fragment_source.session import ServerSession
 from app.orders import Stage
 from app.owner_proof import OwnerProof, Proof
 from app.private_data import PrivateData
 from app.rules import load_policy, owner_only
 from app.shop import Shop
+from app.ton_pricing import check_cost
 from app.ton_sales import inventory
 from app.wallet import _now, statement
 
-from .purchase import WALLET, Plan, Scope, check
+from .purchase import WALLET, Plan, Scope, capture, check
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -70,8 +73,53 @@ class OwnerStore:
         return Scope(**row)
 
     async def account(self, db: AsyncConnection) -> CustomerAction:
+        await owner_only(self.shop, db, self.actor)
         profile = await locked_profile(db, self.actor)
+        check(profile.eligible and not profile.trial, "verified_owner_required")
         return CustomerAction(db, profile, await load_policy(db))
+
+    async def prepare(
+        self,
+        user: Session,
+        session: ServerSession,
+        product: Product,
+        *,
+        ttl: int,
+        interval: float,
+        rpc_timeout: float,
+    ) -> Purchase:
+        """استعلام خصوصی پس از آماده‌سازی جداگانه پایگاه و بررسی مالک."""
+        check(user.actor_id == self.actor, "owner")
+        async with self.shop.engine.begin() as db:
+            scope = await self.scope(db)
+            await self.account(db)
+            scope.match(session.identity, product)
+            policy = (await current(db, lock=True)).active()
+            policy.limits(product)
+            check(scope.cap <= policy.order_nano, "limit")
+            stock = await inventory(db, WALLET)
+            check(stock.available(0) >= scope.cap, "reserve")
+            check(
+                not await db.scalar(
+                    text("""
+                SELECT EXISTS (SELECT FROM shop.orders WHERE id=:key OR payment_id=:payment)
+                   OR EXISTS (SELECT FROM shop.fragment_intents WHERE payment_id=:payment)
+            """),
+                    {"key": scope.order_id, "payment": scope.payment_id},
+                ),
+                "reconcile_only",
+            )
+        intents = Intents(self.shop, self.data, self.actor)
+        plan = await capture(
+            scope,
+            session,
+            intents,
+            product,
+            ttl=ttl,
+            interval=interval,
+            rpc_timeout=rpc_timeout,
+        )
+        return await self.issue(plan, intents)
 
     async def issue(self, plan: Plan, intents: Intents) -> Purchase:
         s = plan.scope
@@ -97,6 +145,12 @@ class OwnerStore:
                 stock.estimate(report.payment_nanoton),
             )
             total, _ = await _risk(db, policy, stock, item, offer, wallet=WALLET)
+            check_cost(
+                total,
+                offer.replacement,
+                stock.estimate(offer.reserve),
+                policy.limits(item),
+            )
             expires = min(
                 now + timedelta(seconds=policy.limits(item).quote_seconds),
                 datetime.fromtimestamp(report.review_expires, UTC),
@@ -191,6 +245,12 @@ class OwnerStore:
             db, policy, stock, sale.product, fresh, sale, wallet=WALLET
         )
         check(total == sale.order.total and fresh == sale.offer, "cost")
+        check_cost(
+            total,
+            fresh.replacement,
+            stock.estimate(fresh.reserve),
+            policy.limits(sale.product),
+        )
         now = await _now(db)
         plan.validate(int(now.timestamp()))
         check(now < sale.order.expires_at, "expired")

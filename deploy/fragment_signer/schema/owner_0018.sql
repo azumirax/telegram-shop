@@ -21,7 +21,8 @@ CREATE TABLE shop.fragment_owner_scope (
     identity_hash bytea NOT NULL CHECK(octet_length(identity_hash)=32),
     destination_hash bytea NOT NULL CHECK(octet_length(destination_hash)=32),
     cap bigint NOT NULL CHECK(cap>0), fee_cap bigint NOT NULL CHECK(fee_cap>0 AND fee_cap<cap),
-    CHECK(order_id<>payment_id)
+    CHECK(order_id<>payment_id AND order_id<>'00000000-0000-0000-0000-000000000000'
+          AND payment_id<>'00000000-0000-0000-0000-000000000000')
 );
 REVOKE ALL ON shop.fragment_owner_scope FROM PUBLIC;
 CREATE TRIGGER protect_fragment_owner_scope BEFORE UPDATE OR DELETE OR TRUNCATE
@@ -46,7 +47,8 @@ DECLARE scope shop.fragment_owner_scope;
 BEGIN
     IF NEW.sandbox THEN RETURN NEW; END IF;
     SELECT * INTO scope FROM shop.fragment_owner_scope WHERE singleton;
-    IF NOT FOUND THEN RAISE EXCEPTION 'owner_scope_missing'; END IF;
+    IF NOT FOUND OR NOT EXISTS (SELECT FROM shop.customers WHERE user_id=scope.actor AND verified_at IS NOT NULL)
+    THEN RAISE EXCEPTION 'owner_scope_missing'; END IF;
     IF TG_TABLE_NAME='ton_stock' THEN
         IF NEW.actor_id=scope.actor AND NEW.wallet=scope.wallet THEN RETURN NEW; END IF;
     ELSIF TG_TABLE_NAME='orders' THEN
@@ -55,7 +57,7 @@ BEGIN
             THEN RETURN NEW; END IF;
     ELSIF TG_TABLE_NAME='fragment_sales' THEN
         IF NEW.order_id=scope.order_id AND NEW.wallet=scope.wallet
-            AND NEW.fee_reserve<=scope.fee_cap AND NEW.nano<=scope.cap-NEW.fee_reserve
+            AND NEW.fee_reserve=scope.fee_cap AND NEW.nano<=scope.cap-NEW.fee_reserve
             AND EXISTS (
                 SELECT FROM shop.orders o JOIN shop.fragment_intents i USING(payment_id)
                 WHERE o.id=NEW.order_id AND o.user_id=scope.actor AND o.service='fragment_stars'
@@ -81,6 +83,9 @@ CREATE UNIQUE INDEX fragment_owner_step ON shop.fragment_audit (order_id,reason)
 CREATE FUNCTION shop.guard_fragment_owner_order() RETURNS trigger LANGUAGE plpgsql
 SET search_path=pg_catalog AS $$
 BEGIN
+    IF (NEW.state='unknown' AND OLD.state<>'reserved')
+       OR (NEW.state='delivered' AND OLD.state<>'unknown')
+    THEN RAISE EXCEPTION 'owner_state'; END IF;
     IF NEW.state='unknown' AND NOT EXISTS (
         SELECT FROM shop.fragment_audit a JOIN shop.fragment_sales s USING(order_id)
         JOIN shop.fragment_policy p ON p.revision=s.revision
@@ -93,8 +98,14 @@ BEGIN
     IF OLD.state='unknown' AND (NEW.state<>'delivered' OR NOT EXISTS (
         SELECT FROM shop.fragment_audit a JOIN shop.fragment_audit b USING(order_id)
         JOIN shop.fragment_audit c USING(order_id) JOIN shop.order_results r USING(order_id)
+        JOIN shop.fragment_audit signed USING(order_id) JOIN shop.fragment_audit allowed USING(order_id)
         WHERE a.order_id=OLD.id AND a.reason='owner_chain' AND b.reason='owner_receipt'
           AND c.reason='owner_submit' AND c.actor=OLD.user_id AND a.actor=c.actor AND b.actor=c.actor
+          AND signed.reason='owner_signed' AND signed.actor=c.actor AND signed.detail=c.detail
+          AND allowed.reason='owner_passkey' AND allowed.actor=c.actor
+          AND allowed.detail->>'decision'=c.detail->>'decision'
+          AND a.detail->>'decision'=c.detail->>'decision' AND b.detail->>'decision'=c.detail->>'decision'
+          AND b.at>=a.at AND b.at<=clock_timestamp() AND b.at>clock_timestamp()-interval '60 seconds'
           AND a.detail->>'attempt'=b.detail->>'attempt' AND a.detail->>'attempt'=c.detail->>'attempt'
           AND a.detail->>'signed'=c.detail->>'signed'
           AND a.detail->>'proof' ~ '^[0-9a-f]{64}$'

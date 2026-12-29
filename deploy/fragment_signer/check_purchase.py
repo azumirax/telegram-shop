@@ -8,7 +8,7 @@ import unittest
 from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from hashlib import sha256
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 from uuid import uuid4
 
 from nacl.signing import SigningKey
@@ -16,7 +16,8 @@ from pydantic import SecretStr
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine
-from ton_core import Cell, PublicKey, WalletV5Data
+from ton_core import Cell, ExternalMessage, PublicKey, WalletV5Data, WalletV5Params
+from tonutils.contracts.wallet import WalletV5R1
 
 from app.auth import Session
 from app.config import Settings
@@ -25,7 +26,7 @@ from app.fragment_intents import Intents
 from app.fragment_policy import PURCHASE_WALLET, current, save
 from app.fragment_sales import Offer, Sale, Sales
 from app.fragment_source import account_id
-from app.fragment_source.client import ReviewError
+from app.fragment_source.client import ReviewError, UnsignedClient
 from app.fragment_source.connection import Unavailable
 from app.fragment_source.inspection import FeeEstimate, InvoiceExpectation
 from app.fragment_source.session import Identity
@@ -43,7 +44,7 @@ from . import Stop, chain, check_key_vault, key_vault, owner_recovery, owner_sig
 from .check_orders import OWNER, _configure
 from .owner_recovery import Receipt, confirm_receipt, receipt_challenge, recover
 from .owner_store import OwnerStore, Purchase
-from .purchase import WALLET, Plan, Scope, digest, strict_body
+from .purchase import WALLET, Plan, Scope, capture, digest, strict_body, strict_message
 
 _SIGNED = b"s" * 32
 
@@ -185,7 +186,7 @@ class OwnerTest(unittest.IsolatedAsyncioTestCase):
         ):
             with self.assertRaises((Stop, ReviewError)):
                 changed.validate(plan.synced)
-        with self.assertRaises(ReviewError):
+        with self.assertRaisesRegex(Unavailable, "expired"):
             plan.validate(plan.estimate.valid_until)
 
     def test_missing_implicit_and_conflicting_network(self) -> None:
@@ -212,7 +213,54 @@ class OwnerTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(Unavailable):
             _wallet(plan.expected.sender_address, {**info, "network": -3})
 
-    def test_transient_vault_packet_never_leaves_process(self) -> None:
+    async def test_capture_estimates_the_same_message_and_rechecks_price(self) -> None:
+        plan, info = sample()
+        session = Mock()
+        session.payer = plan.identity.payer
+        session.identity = plan.identity
+        session.connection.timeout = 4
+        session.price = AsyncMock(return_value=5100)
+        intents = Mock(actor=OWNER)
+        intents.prior = AsyncMock(return_value=plan.invoice.req_id)
+        case = examples.EstimateTest()
+        case.setUp()
+        with (
+            patch.object(UnsignedClient, "resolve_self", return_value="sample"),
+            patch.object(
+                UnsignedClient, "prepare_once", return_value=plan.invoice
+            ) as create,
+            patch(
+                "deploy.fragment_review._post", side_effect=[info, case.result]
+            ) as request,
+            patch.object(asyncio, "sleep"),
+        ):
+            result = await capture(
+                plan.scope,
+                session,
+                intents,
+                plan.invoice.product,
+                ttl=30,
+                interval=1.1,
+                rpc_timeout=3,
+            )
+            assert create.await_args is not None
+            self.assertIs(
+                create.await_args.kwargs["recheck_price"], session._price_locked
+            )
+            self.assertEqual(result.estimate.digest, plan.estimate.digest)
+            self.assertEqual(
+                (result.seqno, result.balance, result.estimate.fee_nanoton),
+                (37, 10**9, 153),
+            )
+            self.assertEqual(
+                [call.args[0] for call in request.await_args_list],
+                ["getAddressInformation", "estimateFee"],
+            )
+            self.assertEqual(
+                result.validate(result.estimate.checked_at).maximum_total_nanoton, 5400
+            )
+
+    async def test_transient_vault_packet_never_leaves_process(self) -> None:
         vault = check_key_vault.KeyVaultTest()
         vault.setUp()
         self.addCleanup(vault.doCleanups)
@@ -250,7 +298,20 @@ class OwnerTest(unittest.IsolatedAsyncioTestCase):
             self.assertNotEqual(
                 signed, strict_body(plan.invoice, plan.expected, 37).hash
             )
-            self.assertTrue(Cell.one_from_boc(packet).to_boc() == packet)
+            root = Cell.one_from_boc(packet)
+            self.assertTrue(root.to_boc() == packet)
+            wallet, _, _, _ = WalletV5R1.from_mnemonic(
+                check_key_vault._PublicNetwork(), vault.words
+            )
+            reference = await wallet._build_signed_msg_cell(
+                [strict_message(plan.invoice, plan.expected)],
+                WalletV5Params(seqno=plan.seqno, valid_until=plan.invoice.valid_until),
+            )
+            self.assertTrue(
+                signed == reference.hash
+                and root.hash
+                == ExternalMessage(dest=wallet.address, body=reference).serialize().hash
+            )
             vault.action("revoke")
             with self.assertRaises(Stop):
                 owner_sign._seal(item)
@@ -402,6 +463,22 @@ async def exercise(engine: AsyncEngine) -> None:
             await store.claim(payment, rpc_timeout=2)
         assert await store.authorize(user, auth, proof, rpc_timeout=2) == payment
         auth.verify.assert_awaited_once_with(user, item.intent(), proof)
+        async with engine.begin() as db:
+            with tests.assertRaises(DBAPIError):
+                async with db.begin_nested():
+                    await db.execute(
+                        text("UPDATE shop.orders SET state='delivered' WHERE id=:key"),
+                        {"key": plan.scope.order_id},
+                    )
+        with tests.assertRaisesRegex(Stop, "reconcile_only"):
+            await store.prepare(
+                user,
+                Mock(identity=plan.identity),
+                plan.invoice.product,
+                ttl=30,
+                interval=1,
+                rpc_timeout=2,
+            )
         assert await Dispatcher(store.shop, Sales(store.data)).pending(None) is None
         attempts = await asyncio.gather(
             *(
