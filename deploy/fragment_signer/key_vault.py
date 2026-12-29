@@ -129,7 +129,7 @@ def _prompt() -> list[str]:
     try:
         termios.tcsetattr(0, termios.TCSAFLUSH, hidden)
         _require(not termios.tcgetattr(0)[3] & termios.ECHO)
-        print("۲۴ کلمه کیف خرید TON را در یک خط پنهان وارد کنید", flush=True)
+        print("Enter the purchase wallet's 24 TON words on one hidden line", flush=True)
         line = os.read(0, 512)
         _require(line.endswith(b"\n") and len(line) < 512)
         return line.decode("ascii").split()
@@ -193,7 +193,14 @@ def main() -> int:
         _require(len(sys.argv) == 2)
         _private_console()
         action = sys.argv[1]
-        _run(action, _STATE, Path(os.environ.get("CREDENTIALS_DIRECTORY", "")))
+        state = Path(os.environ.get("STATE_DIRECTORY", str(_STATE)))
+        _require(
+            state == _STATE
+            or bool(
+                re.fullmatch(r"/var/lib/starino-rehearsal-[a-f0-9]{12}", str(state))
+            )
+        )
+        _run(action, state, Path(os.environ.get("CREDENTIALS_DIRECTORY", "")))
     except (Exception, KeyboardInterrupt):  # noqa: BLE001
         # متن استثنا، حتی هنگام خطای کتابخانه یا ورودی نامعتبر، محرمانه است.
         print("vault_rejected")
