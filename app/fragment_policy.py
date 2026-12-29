@@ -306,7 +306,9 @@ async def save(
     )
 
 
-async def used(db: AsyncConnection) -> dict[str, int]:
+async def used(
+    db: AsyncConnection, *, wallet: UUID = PURCHASE_WALLET
+) -> dict[str, int]:
     # تعهد نامعلوم حتی پس از یک روز آزاد نمی‌شود. پس از تسویه فقط برداشت واقعی می‌ماند.
     row = (
         await db.execute(
@@ -321,7 +323,7 @@ async def used(db: AsyncConnection) -> dict[str, int]:
       COALESCE(sum(amount) FILTER (WHERE at IS NULL OR at>now()-interval '1 hour'),0),
       COALESCE(sum(amount) FILTER (WHERE at IS NULL OR at>now()-interval '24 hours'),0) FROM limits
     """),
-            {"wallet": PURCHASE_WALLET},
+            {"wallet": wallet},
         )
     ).one()
     return dict(

@@ -145,6 +145,8 @@ async def _risk(
     item: Product,
     offer: Offer,
     sale: Sale | None = None,
+    *,
+    wallet: UUID = PURCHASE_WALLET,
 ) -> tuple[int, bool]:
     limits = rules.limits(item)
     amount = offer.nano + offer.reserve
@@ -167,7 +169,7 @@ async def _risk(
     ):
         raise ConflictError
     alert = False
-    for name, value in (await used(db)).items():
+    for name, value in (await used(db, wallet=wallet)).items():
         cap = getattr(rules, name)
         if value + extra > cap:
             raise ConflictError

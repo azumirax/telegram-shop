@@ -105,6 +105,14 @@ def _wallet(address: str, result: dict[str, object]) -> _Wallet:
     try:
         if (
             result.get("@type") != "raw.fullAccountState"
+            or any(
+                name in result
+                and (
+                    type(result[name]) not in (str, int)
+                    or result[name] not in ("-239", -239)
+                )
+                for name in ("network", "global_id", "network_id")
+            )
             or result.get("state") != "active"
             or result.get("suspended", False) is not False
             or _decode(result["code"]).hash != _CODE.hash
@@ -281,7 +289,7 @@ def _message(invoice: Invoice) -> WalletMessage:
         raise ReviewError("estimate_message", "encoding", "unknown") from None
 
 
-def _unsigned(message: WalletMessage, seqno: int, expires: int) -> str:
+def signing_body(message: WalletMessage, seqno: int, expires: int) -> Cell:
     # Wallet V5R1، یک عمل ارسال با پرداخت جداگانه هزینه، بدون افزونه.
     actions = (
         begin_cell()
@@ -289,7 +297,7 @@ def _unsigned(message: WalletMessage, seqno: int, expires: int) -> str:
         .store_cell(OutActionSendMsg(message).serialize())
         .end_cell()
     )
-    body = (
+    return (
         begin_cell()
         .store_uint(OpCode.AUTH_SIGNED_EXTERNAL, 32)
         .store_uint(WalletV5SubwalletID(network=_NETWORK).pack(), 32)
@@ -297,6 +305,14 @@ def _unsigned(message: WalletMessage, seqno: int, expires: int) -> str:
         .store_uint(seqno, 32)
         .store_maybe_ref(actions)
         .store_bit(0)
+        .end_cell()
+    )
+
+
+def _unsigned(message: WalletMessage, seqno: int, expires: int) -> str:
+    body = (
+        begin_cell()
+        .store_cell(signing_body(message, seqno, expires))
         .store_bytes(bytes(64))
         .end_cell()
     )
@@ -342,6 +358,13 @@ class ToncenterEstimate:
             raise Unavailable("changed")
 
     async def __call__(self, invoice: Invoice, digest: bytes) -> FeeEstimate:
+        estimate, _, _ = await self.evaluate(invoice, digest)
+        return estimate
+
+    async def evaluate(
+        self, invoice: Invoice, digest: bytes
+    ) -> tuple[FeeEstimate, _Wallet, object]:
+        """وضعیت همان پاسخ کیف برای کنترل جداگانه موجودی و شماره ترتیبی."""
         q = self.quote
         payer = self.identity.payer
         expected = InvoiceExpectation(
@@ -369,13 +392,7 @@ class ToncenterEstimate:
             wallet = _wallet(payer.address, info)
         except Unavailable:
             raise ReviewError("estimate", "wallet", "unknown") from None
-        if wallet.payer != payer or (
-            implicit
-            and any(
-                field in info and info[field] not in ("-239", -239)
-                for field in ("network", "global_id", "network_id")
-            )
-        ):
+        if wallet.payer != payer:
             raise ReviewError("estimate", "wallet", "unknown")
         end = min(invoice.valid_until, wallet.synced + self.ttl, checked + self.ttl)
         if wallet.synced > time.time() or time.time() + self.interval >= end:
@@ -407,4 +424,8 @@ class ToncenterEstimate:
             fee = _fee(result)
         except Unavailable:
             raise ReviewError("estimate", "fee", "unknown") from None
-        return FeeEstimate(digest, fee, checked, end, evidence)
+        return (
+            FeeEstimate(digest, fee, checked, end, evidence),
+            wallet,
+            info.get("balance"),
+        )

@@ -157,6 +157,16 @@ def _enroll(fd: int, cipher: Aead, context: bytes, approved: bytes) -> None:
     _publish(fd, _FILE, bytes(cipher.encrypt(seed, aad=context)))
 
 
+def _credentials(credentials: Path) -> tuple[Aead, bytes, bytes]:
+    with _open_dir(credentials, credentials=True) as creds:
+        key = _read(creds, "purchase.key", Aead.KEY_SIZE)
+        address = _read(creds, "purchase.address", 66)
+    _require(any(key) and bool(re.fullmatch(rb"0:[a-f0-9]{64}", address)))
+    approved = bytes.fromhex(address[2:].decode("ascii"))
+    _require(any(approved))
+    return Aead(key), b"starino:fragment:purchase:v1:v5r1:-239:" + address, approved
+
+
 def _run(action: str, state: Path, credentials: Path) -> None:
     with _open_dir(state) as fd:
         files = set(os.listdir(fd))
@@ -166,14 +176,7 @@ def _run(action: str, state: Path, credentials: Path) -> None:
                 _publish(fd, _REVOKED, b"")
             return
         _require(action in ("enroll", "check") and files <= {_FILE})
-        with _open_dir(credentials, credentials=True) as creds:
-            key = _read(creds, "purchase.key", Aead.KEY_SIZE)
-            address = _read(creds, "purchase.address", 66)
-        _require(any(key) and bool(re.fullmatch(rb"0:[a-f0-9]{64}", address)))
-        approved = bytes.fromhex(address[2:].decode("ascii"))
-        _require(any(approved))
-        cipher = Aead(key)
-        context = b"starino:fragment:purchase:v1:v5r1:-239:" + address
+        cipher, context, approved = _credentials(credentials)
         if action == "enroll":
             _enroll(fd, cipher, context, approved)
         _match(cipher.decrypt(_read(fd, _FILE, _LENGTH), aad=context), approved)
@@ -188,6 +191,21 @@ def _private_console() -> None:
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
 
+def _systemd_state(state: Path) -> Path:
+    # فقط پیوند مدیریت‌شده DynamicUser در والد مدیریتی پذیرفته می‌شود.
+    if not state.is_symlink():
+        return state
+    private = Path("/var/lib/private") / state.name
+    _require(state.parent == Path("/var/lib") and state.lstat().st_uid == 0)
+    _require(os.readlink(state) in {str(private), f"private/{state.name}"})
+    for parent in (state.parent, private.parent):
+        info = parent.lstat()
+        _require(
+            stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022
+        )
+    return private
+
+
 def main() -> int:
     try:
         _require(len(sys.argv) == 2)
@@ -200,7 +218,11 @@ def main() -> int:
                 re.fullmatch(r"/var/lib/starino-rehearsal-[a-f0-9]{12}", str(state))
             )
         )
-        _run(action, state, Path(os.environ.get("CREDENTIALS_DIRECTORY", "")))
+        _run(
+            action,
+            _systemd_state(state),
+            Path(os.environ.get("CREDENTIALS_DIRECTORY", "")),
+        )
     except (Exception, KeyboardInterrupt):  # noqa: BLE001
         # متن استثنا، حتی هنگام خطای کتابخانه یا ورودی نامعتبر، محرمانه است.
         print("vault_rejected")
