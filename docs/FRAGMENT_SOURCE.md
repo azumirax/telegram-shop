@@ -119,6 +119,8 @@
 
 ### شبکه فاکتور و برآورد بدون امضا
 
+برای [بررسی خرید مالک](../deploy/fragment_signer/OWNER_PURCHASE.md)، فیلد صریح `transaction.network="-239"` باید از پاسخ اصلی بیاید. [راهنمای TON Connect](https://docs.ton.org/applications/ton-connect/how-to/send-transaction) تعیین صریح شبکه را توصیه می‌کند. وضعیت V5R1 و نشانی یکسان جای خالی فیلد صادرکننده را پر نمی‌کنند. مسیر امضا هیچ پیش‌فاکتوری با شبکه استنباط‌شده نمی‌پذیرد. [کنترل‌های مستقل](../TESTING.md#owner-signer) روی داده موقت آزموده شدند.
+
 در [قرارداد اتصال](https://github.com/ton-blockchain/ton-connect/blob/main/spec/connect.md) شبکه حساب از داده واقعی کیف دریافت و با `-239` تطبیق داده می‌شود. در [درخواست تراکنش TON Connect](https://github.com/ton-blockchain/ton-connect/blob/main/spec/rpc.md#sendtransaction) شبکه اختیاری است و در صورت غیبت، شبکه فعال کیف ملاک قرار می‌گیرد. همان مرجع درباره ابهام قصد برنامه هشدار می‌دهد. در استارینو فیلد غایب به پاسخ اضافه نمی‌شود. نبود شبکه به‌تنهایی هیچ‌کدام از دو شبکه را ثابت نمی‌کند.
 
 در [آزمون شش‌ماهه](../TESTING.md#invoice-diagnostics) شبکه در تراکنش غایب بود و فرستنده تطبیق داشت. مالک راه زیر را فقط برای برآورد بدون امضا تایید کرد.
