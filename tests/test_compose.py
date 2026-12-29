@@ -190,12 +190,12 @@ def test_wallet() -> None:
     run_probe("wallet")
     query = "SELECT jsonb_agg(j ORDER BY id) FROM {}.journal j"
     before = sql(query.format("shop"))
-    # The legacy schema has no references to phase four. Compare every
-    # legacy field there and the complete row again after upgrading.
+    # فقط ستون‌های افزوده‌شده بعد از فاز سوم در مقایسهٔ نسخهٔ قدیم کنار می‌روند.
+    # پس از ارتقا همهٔ ستون‌های ردیف اصلی باید عیناً بازیابی شوند.
     legacy = sql(
-        query.replace("agg(j ", "agg(to_jsonb(j)-'order_id'-'ton_invoice_id' ").format(
-            "shop"
-        )
+        query.replace(
+            "agg(j ", "agg(to_jsonb(j)-'order_id'-'ton_invoice_id'-'refund_order_id' "
+        ).format("shop")
     )
     with downgraded("0003"):
         assert sql(query.format("phase3_saved")) == legacy
