@@ -48,7 +48,8 @@ from app.customers import (
     MembershipRequired,
     Profile,
 )
-from app.fragment_sales import Sales
+from app.fragment_policy import current as fragment_policy
+from app.fragment_sales import Proposal, Sales
 from app.gateway import BezanCard
 from app.identity import Identity
 from app.phone import PhoneResult, PhoneVerification, own_mobile
@@ -62,6 +63,7 @@ from app.ton_settings import load_settings
 from app.wallet import Deposit, State, Statement
 
 if TYPE_CHECKING:
+    from app.fragment_fulfilment import Market
     from app.ton_runtime import TonRuntime
 
 __all__ = ["CustomerFlow", "Screen", "is_form", "membership", "parse_amount", "step"]
@@ -601,6 +603,7 @@ class CustomerFlow:
     data_key: SecretStr = _NO_KEY
     gateway: BezanCard | None = None
     ton: "TonRuntime | None" = None
+    market: "Market|None" = None
 
     async def render(
         self,
@@ -611,6 +614,8 @@ class CustomerFlow:
         snap: Snapshot,
         cmd: str,
         msg: Message | None,
+        *,
+        username: str | None = None,
     ) -> View | None:
         customers = Customers(self.shop, bot)
         try:
@@ -620,6 +625,33 @@ class CustomerFlow:
                 return await verification.process(
                     customers, self.verification_service, actor, name, d, snap, cmd, msg
                 )
+            proposal = None
+            if (
+                self.market
+                and self.market.shop is self.shop
+                and actor != self.shop.trial_owner_id
+                and d.page == "services_trial"
+                and d.fragment
+                and (
+                    (cmd == "sv_quote" and d.service_step == "verify")
+                    or d.service_step == "renew"
+                )
+            ):
+                try:
+                    sales = self.market.worker().sales
+                    async with customers.action(actor) as account:
+                        sales.authorize(account)
+                        product = fragment_customer.customer_product(sales, d, actor)
+                        version = await fragment_policy(account.db)
+                        version.active().limits(product)
+                    # درخواست خواندنی خارج از قفل حساب. مجوزها در تراکنش صدور دوباره بررسی می‌شوند.
+                    proposal = await self.market.quote(
+                        product, myself=actor if d.service_self else None
+                    )
+                except (ConflictError, PermissionError, ValueError, OSError):
+                    return service_customer.unavailable(
+                        snap.appearance, "fg_unavailable"
+                    )
             photo = None
             if (
                 msg
@@ -662,7 +694,16 @@ class CustomerFlow:
                     d.recovery = ""
                 if d.page not in {"contact", "otp"}:
                     return await self._page(
-                        action, screen, snap, name, cmd, msg, changed, photo
+                        action,
+                        screen,
+                        snap,
+                        name,
+                        cmd,
+                        msg,
+                        changed,
+                        photo,
+                        proposal,
+                        username,
                     )
             # SMS and its database transactions must start after releasing the profile lock.
             result = await self._phone(actor, screen, msg)
@@ -892,6 +933,8 @@ class CustomerFlow:
         msg: Message | None,
         changed: bool,
         photo: Photo | None = None,
+        proposal: Proposal | None = None,
+        username: str | None = None,
     ) -> View | None:
         d, app, rules = screen.dialog, screen.app, screen.rules
         # Only trial purchases can use a short-lived profile copy. Verification, normal
@@ -909,6 +952,26 @@ class CustomerFlow:
             == snap.trial_owner_id
             == getattr(self.shop, "trial_owner_id", 0)
         )
+        if (
+            self.market
+            and self.market.shop is self.shop
+            and snap.trial_owner_id == self.shop.trial_owner_id
+            and a.profile.user_id != snap.policy.owner_id
+            and a.profile.eligible
+            and not a.profile.trial
+        ):
+            sales = self.market.worker().sales
+            sales.authorize(a)
+            if d.page == "services_trial" and d.fragment:
+                return await fragment_customer.process(
+                    a, d, app, sales, cmd, msg, proposal=proposal, username=username
+                )
+            if d.page in {"services", "orders"}:
+                extra = await fragment_customer.menu_rows(a, app, d.page, customer=True)
+                if extra:
+                    view = ton_customer._menu(snap, name, d.page)
+                    view.keys.extend(extra)
+                    return service_customer._buttons(view, app, "home")
         if d.page == "services_trial":
             if not trial_services:
                 return service_customer.unavailable(app, "sv_blocked")

@@ -22,6 +22,7 @@ from app.bot.telegram import deposit_progress, display, remove, same_channel_but
 from app.bot.views import View, render, unavailable
 from app.cards import EMPTY, Card
 from app.channels import serve_checks
+from app.fragment_fulfilment import Market
 from app.gateway import BezanCard
 from app.identity import Identity
 from app.phone import PhoneVerification
@@ -136,6 +137,7 @@ class Worker:
         data_key: SecretStr = _NO_KEY,
         gateway: BezanCard | None = None,
         ton: TonRuntime | None = None,
+        market: Market | None = None,
     ) -> None:
         self.customer = CustomerFlow(
             shop,
@@ -145,6 +147,7 @@ class Worker:
             data_key,
             gateway,
             ton,
+            market,
         )
         self._last_appearance: Appearance | None = None
         self.shop = shop
@@ -645,7 +648,17 @@ class Worker:
             d.previous_input = event.message_id
         try:
             await self._show(
-                bot, actor, name, key, d, previous, snap, action, incoming, recheck
+                bot,
+                actor,
+                name,
+                key,
+                d,
+                previous,
+                snap,
+                action,
+                incoming,
+                recheck,
+                username=event.from_user.username if event.from_user else None,
             )
         finally:
             if temporary and isinstance(event, Message):
@@ -665,6 +678,7 @@ class Worker:
         recheck: CallbackQuery | None = None,
         *,
         prepared: View | None = None,
+        username: str | None = None,
     ) -> None:
         d.nonce = secrets.token_urlsafe(9)
         d.revision = snap.revision
@@ -711,7 +725,14 @@ class Worker:
                 # Leave time for Telegram to receive the one callback answer.
                 async with asyncio.timeout(8 if recheck else None):
                     view = await self.customer.render(
-                        bot, actor, name, d, snap, action, incoming
+                        bot,
+                        actor,
+                        name,
+                        d,
+                        snap,
+                        action,
+                        incoming,
+                        username=username,
                     )
             except TimeoutError:
                 if not recheck:
@@ -828,6 +849,7 @@ async def run(
     data_key: SecretStr = _NO_KEY,
     gateway: BezanCard | None = None,
     ton: TonRuntime | None = None,
+    market: Market | None = None,
 ) -> None:
     from app.notifications import deliver
     from app.service_simulation import serve_services
@@ -842,6 +864,7 @@ async def run(
         data_key=data_key,
         gateway=gateway,
         ton=ton,
+        market=market,
     )
     dp = Dispatcher(disable_fsm=True)
     dp.message.register(worker.handle)
@@ -853,7 +876,7 @@ async def run(
         channel_checks = group.create_task(serve_checks(cache, bot))
         notifications = group.create_task(deliver(shop, bot, data_key))
         services = (
-            group.create_task(serve_services(shop, data_key))
+            group.create_task(serve_services(shop, data_key, market=market))
             if shop.trial_owner_id and data_key.get_secret_value()
             else None
         )

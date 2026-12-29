@@ -195,6 +195,7 @@ class Dialog(BaseModel):
     service_gift: int | None = None
     service_self: bool = False
     fragment: bool = False
+    fragment_target: str = Field(default="", repr=False)
     winners: int = 0
     service_page: int = 1
     ton_admin: str = ""
@@ -263,6 +264,7 @@ class Dialog(BaseModel):
         self.service_step = self.service_key = ""
         self.service_gift = None
         self.service_self = self.fragment = False
+        self.fragment_target = ""
         self.winners = 0
         self.ton_admin = self.ton_admin_query = self.ton_admin_reason = ""
         self.ton_admin_current = ""

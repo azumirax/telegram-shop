@@ -46,6 +46,7 @@ async def quote(c: Customer, units: int = 50) -> Sale:
     async with c.shop.engine.begin() as db:
         profile = await c.fulfil.account(db, c.key)
         sale = await c.fulfil.sales.read(profile, c.key)
+        assert sale.invoice is not None
         assert sale.order.expires_at.timestamp() == sale.invoice.valid_until
         return sale
 
@@ -83,6 +84,7 @@ async def deadlines(c: Customer) -> None:
 
 async def outage(c: Customer) -> None:
     s = await quote(c)
+    before = await c.account()
     first = c.tap("sv_confirm")
     # قطع دریافت به‌روزرسانی پیش از ورود به ربات، سپس دریافت همان به‌روزرسانی.
     c.restart()
@@ -94,13 +96,16 @@ async def outage(c: Customer) -> None:
     assert await c.fulfil.status(s.order.id) == Stage.UNKNOWN
     # منتظر گزارش قطعی درون شبیه‌ساز می‌مانیم. تغییری در مبلغ و ارسال مجدد مجاز نیست.
     await c.fulfil.simulate_once(s.order.id)
-    held = await c.account()
+    charged = await c.account()
+    assert (
+        charged.balance == before.balance - s.order.total and not charged.purchase_hold
+    )
     with clock(s.order.expires_at + timedelta(minutes=30)):
         assert await c.fulfil.process(s.order.id) == Stage.UNKNOWN
-        assert (await c.account()).purchase_hold == held.purchase_hold == s.order.total
+        assert (await c.account()).balance == charged.balance
         await c.fulfil.simulate_delivery(s.order.id)
         assert await c.fulfil.process(s.order.id) == Stage.DELIVERED
-        assert (await c.account()).balance == held.available
+        assert (await c.account()).balance == charged.balance
     print("lost_response_reconnect_and_late_delivery_ok", flush=True)
 
 

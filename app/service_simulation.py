@@ -14,6 +14,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app import orders
+from app.fragment_fulfilment import Market
 from app.private_data import PrivateData
 from app.service_contracts import (
     samaritan_request,
@@ -147,7 +148,9 @@ class Simulator:
             return Evidence(ticket, "rejected", rejected, 0, 0, True)
 
 
-async def serve_services(shop: Shop, data_key: SecretStr) -> None:
+async def serve_services(
+    shop: Shop, data_key: SecretStr, *, market: "Market|None" = None
+) -> None:
     if not shop.trial_owner_id:
         raise PermissionError
     sales = TrialSales(PrivateData(data_key))
@@ -160,6 +163,10 @@ async def serve_services(shop: Shop, data_key: SecretStr) -> None:
     from app.fragment_sales import Sales
 
     fragment = Fragment(shop, Sales(sales.data))
+    if market and market.shop is not shop:
+        raise PermissionError
+    customers = market.worker() if market else None
+    customer_cursor: UUID | None = None
     fragment_cursor: UUID | None = None
     cursor: UUID | None = None
     while True:
@@ -169,6 +176,8 @@ async def serve_services(shop: Shop, data_key: SecretStr) -> None:
                 cursor = key
                 await worker.process(key)
             fragment_cursor = await fragment.pending(fragment_cursor)
+            if customers:
+                customer_cursor = await customers.pending(customer_cursor)
             if len(page) < 50:
                 cursor = None
         except (

@@ -1,4 +1,4 @@
-"""خرید آزمایشی فرگمنت فقط با گیرنده‌های ثابت، اعتبار آزمایشی و پیگیری خواندنی."""
+"""خرید آزمایشی فرگمنت با اعتبار مجزا و پیگیری خواندنی."""
 
 from dataclasses import dataclass
 from datetime import datetime
@@ -24,7 +24,7 @@ from app.bot.service_customer import _at, _buttons, _option, unavailable
 from app.bot.views import Option, View
 from app.customers import CustomerAction
 from app.fragment_policy import KINDS, Limits, current
-from app.fragment_sales import Sale, Sales
+from app.fragment_sales import Proposal, Sale, Sales
 from app.fragment_source import STARS_GIVEAWAY_PACKAGES, Kind, Product
 from app.orders import Stage
 from app.shop import ConflictError
@@ -35,18 +35,21 @@ _USER = "@demo_user"
 
 
 async def history(
-    a: CustomerAction, page: int
+    a: CustomerAction, page: int, *, customer: bool = False
 ) -> tuple[list[tuple[UUID, str, int, str]], bool]:
-    if not a.profile.trial or not 1 <= page <= 1_000_000:
+    if (
+        not (a.profile.trial or customer and a.profile.eligible)
+        or not 1 <= page <= 1_000_000
+    ):
         raise PermissionError
     found = await a.db.execute(
         text("""
         SELECT o.id,o.service,o.total,o.state FROM shop.fragment_sales s
         JOIN shop.orders o ON o.id=s.order_id
-        WHERE o.user_id=:actor AND o.sandbox AND o.state IN ('reserved','unknown','delivered','failed')
+        WHERE o.user_id=:actor AND o.sandbox AND (s.recipient='customer')=:customer AND o.state IN ('reserved','unknown','delivered','failed')
         ORDER BY o.created_at DESC,o.id DESC LIMIT 6 OFFSET :offset
     """),
-        {"actor": a.profile.user_id, "offset": (page - 1) * 5},
+        {"actor": a.profile.user_id, "customer": customer, "offset": (page - 1) * 5},
     )
     entries = [
         (r.id, r.service.removeprefix("fragment_"), r.total, r.state) for r in found
@@ -60,6 +63,7 @@ async def tracking(a: CustomerAction, key: UUID) -> dict[str, object]:
             await a.db.execute(
                 text("""
         SELECT e.at, r.receipt,-j.amount paid,j.balance_after,
+          (SELECT amount FROM shop.journal WHERE refund_order_id=o.id) refunded,
           EXISTS(SELECT FROM shop.fragment_audit f WHERE f.order_id=o.id AND f.reason='transfer') transferred
         FROM shop.orders o JOIN shop.fragment_sales s ON s.order_id=o.id
         JOIN shop.order_events e ON e.order_id=o.id AND e.state=o.state
@@ -79,17 +83,20 @@ async def tracking(a: CustomerAction, key: UUID) -> dict[str, object]:
 
 
 async def menu_rows(
-    a: CustomerAction, app: Appearance, page: str
+    a: CustomerAction, app: Appearance, page: str, *, customer: bool = False
 ) -> list[list[Option]]:
     if page == "orders":
-        ids = ["fg_history"] if (await history(a, 1))[0] else []
+        entries, _ = (
+            await history(a, 1, customer=True) if customer else await history(a, 1)
+        )
+        ids = ["fg_history"] if entries else []
     else:
         version = await current(a.db)
         if version.paused or not version.value:
             return []
         enabled = [k for k, v in version.value.products.items() if v.enabled]
         ids = ["fg_buy_" + k for k in enabled if not k.startswith("giveaway_")]
-        if len(ids) < len(enabled):
+        if not customer and len(ids) < len(enabled):
             ids.append("fg_group")
     return _buttons(View(""), app, *ids).keys
 
@@ -196,6 +203,8 @@ class Flow:
     d: Dialog
     app: Appearance
     sales: Sales
+    proposal: Proposal | None = None
+    username: str | None = None
 
     async def listing(self, raw: str | None) -> View:
         d, app = self.d, self.app
@@ -205,7 +214,11 @@ class Flow:
                 return await self.track(sale)
             except (PermissionError, ValueError):
                 d.hint = "sv_missing"
-        entries, more = await history(self.a, d.service_page)
+        entries, more = (
+            await history(self.a, d.service_page, customer=True)
+            if not self.a.profile.trial
+            else await history(self.a, d.service_page)
+        )
         v = heading(app, "fg_history", "sv_find" if entries else "sv_empty")
         for key, k, total, state in entries:
             line(
@@ -258,12 +271,19 @@ class Flow:
             if item.winners:
                 line(v, app, "fg_guide")
         elif order.state == Stage.FAILED:
-            line(v, app, "sv_released")
+            line(
+                v,
+                app,
+                "fg_refunded"
+                if record.get("refunded") == order.total
+                else "sv_released",
+            )
         else:
-            table(v, app, ("ton_hold", money(order.total, app)))
+            paid = record["paid"] == order.total
+            table(v, app, ("sv_paid" if paid else "ton_hold", money(order.total, app)))
             if record["transferred"]:
                 line(v, app, "fg_paid")
-            line(v, app, "sv_pending")
+            line(v, app, "fg_debited" if paid else "sv_pending")
             _buttons(v, app, "sv_track" if accepted else "fg_check")
         _buttons(v, app, sv_copy_code=str(order.id), sv_copy_amount=str(order.total))
         return _buttons(v, app, "fg_history", "home")
@@ -343,7 +363,7 @@ class Flow:
                     if not valid(n):
                         continue
                     label = " · " + _quantity(app, k, n)
-                    if not group:
+                    if not group and self.a.profile.trial:
                         try:
                             total = await self.sales.preview(
                                 self.a, Product(k, "demo_user", n)
@@ -356,7 +376,39 @@ class Flow:
                     return unavailable(app, "fg_unavailable")
                 return _buttons(v, app, "sv_back")
         if d.service_step == "target":
-            if cmd != "sv_self" and raw != _USER:
+            if not self.a.profile.trial:
+                target = (
+                    self.username
+                    if cmd == "sv_self"
+                    else raw[1:]
+                    if raw and raw.startswith("@")
+                    else None
+                )
+                try:
+                    selected = Product(k, target or "", d.service_units)
+                    if selected.target.lower() in {
+                        "demo_user",
+                        "demo_self",
+                        "demo_channel",
+                    }:
+                        raise ValueError
+                except ValueError:
+                    v = heading(app, "sv_pick_target")
+                    table(v, app, ("sv_product", _quantity(app, k, d.service_units)))
+                    line(
+                        v,
+                        app,
+                        "fg_no_target"
+                        if cmd == "sv_self" or raw is not None
+                        else "fg_username",
+                    )
+                    return _buttons(v, app, "sv_self", "sv_back", "sv_cancel")
+                d.fragment_target = self.sales.data.encrypt(
+                    selected.target,
+                    purpose="fragment-target",
+                    user_id=self.a.profile.user_id,
+                ).hex()
+            elif cmd != "sv_self" and raw != _USER:
                 if raw is not None:
                     d.hint = "sv_invalid_target"
                 v = heading(app, "sv_pick_target")
@@ -417,6 +469,8 @@ class Flow:
                 ("ton_available", money(funds, app)),
             )
             line(v, app, "sv_shortfall", amount=money(order.total - funds, app))
+            if not self.a.profile.trial:
+                return _buttons(v, app, "sv_edit", "sv_cancel")
             return _buttons(v, app, "sv_credit", "sv_edit", "sv_cancel")
         self.d.service_step = "quote"
         v = heading(app, "sv_invoice", title=phrase(app, "fn_" + item.kind).plain)
@@ -431,7 +485,12 @@ class Flow:
         )
         if item.winners:
             line(v, app, "fg_prepare")
-        line(v, app, "sv_explain", details="sv_details")
+        line(
+            v,
+            app,
+            "sv_explain" if item.winners else "fg_confirm_debit",
+            details="sv_details",
+        )
         line(v, app, "sv_trial", footer=True)
         _buttons(
             v,
@@ -445,7 +504,7 @@ class Flow:
         app = self.app
         v = heading(app, reason)
         table(v, app, ("fg_previous", money(sale.order.total, app)))
-        if reason == "sv_changed":
+        if reason == "sv_changed" and self.a.profile.trial:
             try:
                 price = await self.sales.preview(self.a, sale.product)
             except (ConflictError, ValueError):
@@ -507,6 +566,8 @@ class Flow:
         if d.service_key not in KINDS:
             raise PermissionError
         k = d.service_key
+        if not self.a.profile.trial and k not in {"stars", "premium"}:
+            raise PermissionError
         if not products[k].enabled:
             return unavailable(app, "sv_blocked")
         selected = await self.select(k, products[k], cmd, raw)
@@ -516,6 +577,8 @@ class Flow:
         target = (
             "demo_channel" if group else "demo_self" if d.service_self else "demo_user"
         )
+        if not self.a.profile.trial:
+            target = customer_product(self.sales, d, self.a.profile.user_id).target
         item = Product(k, target, d.service_units, d.winners if group else None)
         if sale and sale.product != item:
             raise PermissionError
@@ -551,7 +614,12 @@ class Flow:
             ):
                 raise PermissionError
             try:
-                sale = await self.sales.issue(self.a, uuid4(), item)
+                if self.a.profile.trial:
+                    sale = await self.sales.issue(self.a, uuid4(), item)
+                else:
+                    sale = await self.sales.issue(
+                        self.a, uuid4(), item, proposal=self.proposal
+                    )
             except (ValueError, ConflictError):
                 v = heading(app, "fg_unavailable")
                 _details(v, app, item)
@@ -591,6 +659,17 @@ class Flow:
         return self.quote(sale, statement.available)
 
 
+def customer_product(sales: Sales, d: Dialog, uid: int) -> Product:
+    if d.service_key not in ("stars", "premium"):
+        raise PermissionError
+    target = sales.data.decrypt(
+        bytes.fromhex(d.fragment_target), purpose="fragment-target", user_id=uid
+    )
+    return Product(
+        "stars" if d.service_key == "stars" else "premium", target, d.service_units
+    )
+
+
 async def process(
     a: CustomerAction,
     d: Dialog,
@@ -598,6 +677,9 @@ async def process(
     sales: Sales,
     cmd: str,
     msg: Message | None,
+    *,
+    proposal: Proposal | None = None,
+    username: str | None = None,
 ) -> View:
     raw = (
         None
@@ -607,7 +689,7 @@ async def process(
         else ""
     )
     try:
-        return await Flow(a, d, app, sales).render(cmd, raw)
+        return await Flow(a, d, app, sales, proposal, username).render(cmd, raw)
     except ConflictError:
         raise ton_customer.Interrupted(unavailable(app, "fg_unavailable")) from None
     except (PermissionError, ValueError):

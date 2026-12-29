@@ -69,7 +69,9 @@ def trial(engine: AsyncEngine, actor: int) -> Shop:
     return Shop(engine, actor, None, "مالک", "مدیر", trial_owner_id=actor)
 
 
-async def configure(engine: AsyncEngine) -> None:
+async def configure(
+    engine: AsyncEngine, *, stock_nano: int = 10**10, order_nano: int = 10**9
+) -> None:
     shop = trial(engine, NEW)
     async with engine.begin() as db:
         if await db.scalar(
@@ -113,7 +115,7 @@ async def configure(engine: AsyncEngine) -> None:
         NEW,
         PURCHASE_WALLET,
         source=secrets.token_bytes(32),
-        nano=10**10,
+        nano=stock_nano,
         cost=1000000,
         reason="آزمون",
         confirmed=True,
@@ -137,11 +139,11 @@ async def configure(engine: AsyncEngine) -> None:
     }
     parts = {
         "limits": {
-            "order_nano": 10**9,
-            "auto_nano": 10**9,
-            "minute_nano": 10**10,
-            "hour_nano": 10**10,
-            "day_nano": 10**10,
+            "order_nano": order_nano,
+            "auto_nano": order_nano,
+            "minute_nano": stock_nano,
+            "hour_nano": stock_nano,
+            "day_nano": stock_nano,
         },
         "drift": {"drift_bps": 500},
         "circuit": {"failures": 3, "window_seconds": 300, "warn_bps": 9000},
@@ -255,12 +257,18 @@ class Telegram(Bot):
 
 class Customer:
     def __init__(
-        self, engine: AsyncEngine, actor: int, secret: SecretStr, real: bool
+        self,
+        engine: AsyncEngine,
+        actor: int,
+        secret: SecretStr,
+        real: bool,
+        *,
+        shop: Shop | None = None,
     ) -> None:
         self.user = User(id=actor, is_bot=False, first_name="آزمایش")
         self.chat = Chat(id=actor, type="private")
         self.bot = Telegram(actor)
-        self.shop = trial(engine, actor)
+        self.shop = shop or trial(engine, actor)
         self.secret = secret
         data = PrivateData(secret)
         self.runtime = TonRuntime(
@@ -387,7 +395,7 @@ class Customer:
             user = self.user.id
             a = CustomerAction(
                 db,
-                await locked_profile(db, user, trial_owner_id=user),
+                await locked_profile(db, user, trial_owner_id=self.shop.trial_owner_id),
                 await load_policy(db),
             )
             value = await wallet.statement(a, sandbox=True)
@@ -440,13 +448,20 @@ class Customer:
     async def accept(self, think: float) -> UUID:
         assert self.dialog.service_step == "quote"
         key = self.key
+        before = await self.account()
         await self.pause(think)
         # دو رویداد مجزای همان دکمه، سپس تکرار خود به‌روزرسانی تلگرام.
         first, second = self.tap("sv_confirm"), self.tap("sv_confirm")
         await asyncio.gather(self.feed(first), self.feed(second))
         await self.feed(first)
         assert self.key == key and self.dialog.service_step == "saved"
-        assert (await self.account()).purchase_hold > 0
+        after = await self.account()
+        async with self.shop.engine.connect() as db:
+            total = await db.scalar(
+                text("SELECT total FROM shop.orders WHERE id=:id"), {"id": key}
+            )
+        assert total and after.balance == before.balance - total
+        assert not after.purchase_hold
         return key
 
     async def complete(self, key: UUID) -> None:
@@ -555,11 +570,13 @@ async def race(first: Customer, second: Customer) -> None:
         assert not await workers[b].claim(keys[b])
         await workers[a].simulate_once(keys[a])
         assert await workers[a].status(keys[a]) == Stage.UNKNOWN
-        blocked = await (first, second)[a].account()
+        charged = await (first, second)[a].account()
         await workers[b].pending(None)
         assert await workers[b].status(keys[b]) == Stage.DELIVERED
         assert await workers[a].status(keys[a]) == Stage.UNKNOWN
-        assert blocked == await (first, second)[a].account() and blocked.purchase_hold
+        assert (
+            charged == await (first, second)[a].account() and not charged.purchase_hold
+        )
         await workers[a].simulate_delivery(keys[a])
         await workers[a].pending(None)
         for c, k in zip([first, second], keys, strict=True):
