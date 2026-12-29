@@ -22,12 +22,12 @@ from app.fragment_dispatch import Dispatcher
 from app.fragment_policy import PURCHASE_WALLET, audit, current, save, used
 from app.fragment_sales import Sale, Sales
 from app.fragment_source import Product
-from app.orders import Stage
+from app.orders import Stage, get_order, prepaid
 from app.private_data import PrivateData
 from app.rules import Method, change_policy, load_policy
 from app.shop import ConflictError, Shop
 from app.ton_sales import inventory, record_stock
-from app.wallet import manual_credit, statement
+from app.wallet import Statement, manual_credit, statement
 
 from . import (
     Approval,
@@ -295,6 +295,17 @@ def _interrupt(secret: SecretStr, sale: Sale) -> None:
     asyncio.run(sign_once(data.order.payment, store, device))
 
 
+async def _funded(account: CustomerAction, sale: Sale) -> Statement:
+    credit = await statement(account, sandbox=True)
+    assert credit.matches
+    if sale.product.winners is None:
+        assert await prepaid(account.db, await get_order(account, sale.order.id))
+        assert credit.purchase_hold == 0 and credit.balance == 600000 - sale.order.total
+    else:
+        assert credit.purchase_hold == sale.order.total and credit.balance == 600000
+    return credit
+
+
 async def _recovery(worker: Dispatcher, sale: Sale, secret: SecretStr) -> None:
     child = multiprocessing.get_context("spawn").Process(
         target=_interrupt, args=(secret, sale)
@@ -313,11 +324,10 @@ async def _recovery(worker: Dispatcher, sale: Sale, secret: SecretStr) -> None:
     assert await worker.process(sale.order.id) == Stage.UNKNOWN
     async with worker.shop.engine.begin() as db:
         account = await worker.account(db, sale.order.id)
-        funds = await statement(account, sandbox=True)
-        assert funds.matches and funds.purchase_hold == sale.order.total
+        await _funded(account, sale)
         assert (
             await inventory(db, PURCHASE_WALLET)
-        ).held == sale.invoice.required_nanoton
+        ).held == sale.trial_invoice.required_nanoton
         assert not await db.scalar(text("SELECT count(*) FROM shop.order_results"))
         assert (
             await db.scalar(
@@ -331,7 +341,7 @@ async def _recovery(worker: Dispatcher, sale: Sale, secret: SecretStr) -> None:
             )
             == 1
         )
-    print("قطع اجباری بعد از امضا، بازیابی قصد، یک هشدار و حفظ دو رزرو تایید شد.")
+    print("قطع اجباری بعد از امضا، بازیابی قصد، یک هشدار و حفظ وضعیت مالی تایید شد.")
 
 
 async def exercise(engine: AsyncEngine, case: str = "stars") -> None:
@@ -378,11 +388,10 @@ async def exercise(engine: AsyncEngine, case: str = "stars") -> None:
         assert await store.event(payment) is None
         async with engine.begin() as db:
             account = await worker.account(db, key)
-            funds = await statement(account, sandbox=True)
-            assert funds.matches and funds.purchase_hold == sale.order.total
+            await _funded(account, sale)
             assert (await inventory(db, PURCHASE_WALLET)).held == data.approval.reserved
             assert not await db.scalar(text("SELECT count(*) FROM shop.order_results"))
-        print("تایید نامنطبق و قدیمی پیش از امضا رد شدند و هر دو رزرو باقی ماندند.")
+        print("تایید نامنطبق و قدیمی پیش از امضا رد شدند و وضعیت مالی حفظ شد.")
         return
     await commit(worker.shop, OWNER, approve, worker.sales, decision=sale.decision_hash)
     if case == "crash":
@@ -476,11 +485,10 @@ async def exercise(engine: AsyncEngine, case: str = "stars") -> None:
         await _reject_send(recovered, OfflineDevice(), payment, "reconcile_only")
         async with engine.begin() as db:
             account = await worker.account(db, key)
-            funds = await statement(account, sandbox=True)
-            assert funds.matches and funds.purchase_hold == sale.order.total
+            await _funded(account, sale)
             assert (await inventory(db, PURCHASE_WALLET)).held == data.approval.reserved
             assert not await db.scalar(text("SELECT count(*) FROM shop.order_results"))
-        print("مدرک قدیمی بدون اثر امضا برای تسویه کافی نبود و هر دو رزرو باقی ماندند.")
+        print("مدرک قدیمی بدون اثر امضا برای تسویه کافی نبود و وضعیت مالی حفظ شد.")
         return
     await worker.simulate_once(key)
     await worker.simulate_delivery(key)
@@ -514,8 +522,7 @@ async def exercise(engine: AsyncEngine, case: str = "stars") -> None:
         assert await reconcile(recovered, payment, bad_product) == Stage.UNKNOWN
     async with engine.begin() as db:
         account = await worker.account(db, key)
-        credit = await statement(account, sandbox=True)
-        assert credit.matches and credit.purchase_hold == sale.order.total
+        credit = await _funded(account, sale)
         assert (await inventory(db, PURCHASE_WALLET)).held == data.approval.reserved
         assert set((await used(db)).values()) == {data.approval.reserved}
         counts = await db.execute(
@@ -527,7 +534,7 @@ async def exercise(engine: AsyncEngine, case: str = "stars") -> None:
                    (SELECT count(*) FROM shop.journal WHERE order_id IS NOT NULL)
         """)
         )
-        assert counts.one() == (1, 1, 0, 0, 0)
+        assert counts.one() == (1, 1, 0, 0, int(item.winners is None))
     assert await asyncio.gather(
         reconcile(recovered, payment, product), reconcile(recovered, payment, product)
     ) == [Stage.DELIVERED, Stage.DELIVERED]
@@ -536,7 +543,7 @@ async def exercise(engine: AsyncEngine, case: str = "stars") -> None:
         account = await worker.account(db, key)
         settled = await statement(account, sandbox=True)
         assert settled.matches and not settled.purchase_hold
-        assert settled.balance == credit.balance - sale.order.total
+        assert settled.balance == credit.available == 600000 - sale.order.total
         assert not (await inventory(db, PURCHASE_WALLET)).held
         assert (await current(db)).paused
         counts = await db.execute(

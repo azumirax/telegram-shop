@@ -77,7 +77,7 @@ async def _claim(shop: Shop) -> Notice | None:
                 SELECT s.nano,o.total,o.state,o.service,EXISTS(SELECT FROM shop.fragment_audit
                     WHERE order_id=o.id AND reason='transfer') transferred
                 FROM shop.fragment_sales s JOIN shop.orders o ON o.id=s.order_id
-                WHERE o.sandbox AND o.user_id=:actor AND o.id=:key
+                WHERE o.sandbox AND (o.user_id=:actor OR s.recipient='customer') AND o.id=:key
             """),
                     {"key": UUID(row.reference), "actor": actor},
                 )

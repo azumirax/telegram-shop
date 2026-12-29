@@ -12,6 +12,7 @@ from pydantic import SecretStr
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from app import orders
 from app.bot.fragment_customer import history, tracking
 from app.customers import CustomerAction, locked_profile
 from app.fragment_api import Change, commit, report
@@ -262,7 +263,32 @@ async def exercise(engine: AsyncEngine) -> None:
     print("passed empty setup, all sections, stale revision, explicit zero, activation")
     for product in products:
         key = await quote(product)
+        before = await balance()
+        if not product.winners:
+            # پیش از commit حتی با دیدن سند در همان تراکنش، ارسال مجاز نیست.
+            async with user() as account:
+                savepoint = await account.db.begin_nested()
+                await sales.confirm(account, key)
+                pending = await orders.get_order(account, key)
+                try:
+                    await orders.mark_dispatch(account.db, pending, b"no-dispatch", {})
+                except ConflictError:
+                    pass
+                else:
+                    raise AssertionError
+                await savepoint.rollback()
+            assert await balance() == before and not await worker.claim(key)
         assert set(await asyncio.gather(confirm(key), confirm(key))) == {Stage.RESERVED}
+        async with user() as account:
+            pending = await orders.get_order(account, key)
+            paid = await orders.prepaid(account.db, pending)
+            assert paid == (product.winners is None)
+            account_state = await statement(account, sandbox=True)
+            assert (
+                account_state.matches
+                and account_state.available == before - pending.total
+            )
+            assert account_state.purchase_hold == (0 if paid else pending.total)
         if product.kind == "stars":
             held_before = await balance()
             report_before = await report(shop, owner)
@@ -322,8 +348,23 @@ async def exercise(engine: AsyncEngine) -> None:
             fresh = simulation(item, stock)
             return replace(fresh, replacement=fresh.replacement * 2)
 
-        assert await Dispatcher(shop, Sales(data, stale)).process(key) == Stage.FAILED
+        rejecting = Dispatcher(shop, Sales(data, stale))
+        assert set(
+            await asyncio.gather(rejecting.process(key), rejecting.process(key))
+        ) == {Stage.FAILED}
         assert await balance() == before and not await paused()
+        async with user() as account:
+            failed = await orders.get_order(account, key)
+            entries = await account.db.scalars(
+                text("""
+                    SELECT amount FROM shop.journal
+                    WHERE order_id=:key OR refund_order_id=:key ORDER BY id
+                """),
+                {"key": key},
+            )
+            assert list(entries) == (
+                [] if product.winners else [-failed.total, failed.total]
+            )
         key = await quote(product)
         await confirm(key)
         await asyncio.gather(worker.process(key), worker.process(key))

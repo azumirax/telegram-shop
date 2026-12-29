@@ -146,6 +146,16 @@ async def _event(
     )
 
 
+# مبنای تطبیق مستقل از دفترکل است. در رزرو قدیمی هنوز برداشت انجام نشده است.
+ORDER_CHARGES = """
+    SELECT o.user_id,o.sandbox,o.total,
+        (o.state='delivered' OR coalesce(e.detail->>'prepaid'='toman',false)) AS paid
+    FROM shop.orders o LEFT JOIN shop.order_events e
+        ON e.order_id=o.id AND e.state='reserved'
+    WHERE o.state IN ('delivered','reserved','unknown')
+"""
+
+
 async def _statement(
     action: CustomerAction, now: datetime, sandbox: bool = False
 ) -> Statement:
@@ -153,7 +163,10 @@ async def _statement(
     rules = action.policy.rules
     row = (
         await action.db.execute(
-            text("""
+            text(f"""
+        WITH purchases AS (
+            SELECT * FROM ({ORDER_CHARGES}) c WHERE user_id=:uid AND sandbox=:test
+        )
         SELECT
             COALESCE((SELECT balance_after FROM shop.journal WHERE user_id=:uid AND sandbox=:test
                         ORDER BY id DESC LIMIT 1),0) AS balance,
@@ -164,10 +177,8 @@ async def _statement(
                 + COALESCE((SELECT sum(i.amount) FROM shop.ton_invoices i
                     JOIN shop.ton_incoming t ON i.id=t.invoice_id
                     WHERE t.outcome='credited' AND i.user_id=:uid AND i.sandbox=:test),0)
-                - COALESCE((SELECT sum(total) FROM shop.orders WHERE user_id=:uid AND sandbox=:test
-                    AND state='delivered'),0) AS settled,
-            COALESCE((SELECT sum(total) FROM shop.orders WHERE user_id=:uid AND sandbox=:test
-                    AND state IN ('reserved','unknown')),0) AS purchase_hold,
+                - COALESCE((SELECT sum(total) FROM purchases WHERE paid),0) AS settled,
+            COALESCE((SELECT sum(total) FROM purchases WHERE NOT paid),0) AS purchase_hold,
             COALESCE(sum(amount) FILTER (WHERE state IN ('open','review','sending','unknown')),0) AS held
         FROM shop.deposits WHERE user_id=:uid AND sandbox=:test
     """),
@@ -461,20 +472,32 @@ async def history(
 
 
 async def post_trade(
-    action: CustomerAction, key: UUID, amount: int, balance: int, *, sandbox: bool
+    action: CustomerAction,
+    key: UUID,
+    amount: int,
+    balance: int,
+    *,
+    sandbox: bool,
+    refund: bool = False,
 ) -> None:
-    """سند امضادار با پشتوانه تحویل قطعی یا واریز تطبیق یافته در همین تراکنش."""
-    if type(amount) is not int or not amount or (action.profile.trial and not sandbox):
+    """سند خرید، برگشت همان خرید یا واریز تطبیق‌یافته در همین تراکنش."""
+    if (
+        type(amount) is not int
+        or not amount
+        or (action.profile.trial and not sandbox)
+        or (refund and amount < 0)
+    ):
         raise ValueError("Invalid posting")
     await action.db.execute(
         text("""
-        INSERT INTO shop.journal(user_id,order_id,ton_invoice_id,amount,balance_after,sandbox)
-        VALUES (:uid,:order_id,:invoice_id,:amount,:balance,:test)
+        INSERT INTO shop.journal(user_id,order_id,ton_invoice_id,refund_order_id,amount,balance_after,sandbox)
+        VALUES (:uid,:order_id,:invoice_id,:refund_id,:amount,:balance,:test)
         """),
         {
             "uid": action.profile.user_id,
             "order_id": key if amount < 0 else None,
-            "invoice_id": key if amount > 0 else None,
+            "invoice_id": key if amount > 0 and not refund else None,
+            "refund_id": key if refund else None,
             "amount": amount,
             "balance": balance + amount,
             "test": sandbox,

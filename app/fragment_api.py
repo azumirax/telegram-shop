@@ -11,7 +11,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.finance_api import Confirmed
-from app.fragment_dispatch import Dispatcher, release
+from app.fragment_dispatch import Dispatcher, lookup_allowed, release
 from app.fragment_policy import (
     PURCHASE_WALLET,
     Part,
@@ -140,7 +140,7 @@ async def report(
             JOIN shop.fragment_policy p USING(revision)
             LEFT JOIN shop.order_results r ON r.order_id=o.id
             LEFT JOIN shop.order_events ev ON ev.order_id=o.id AND ev.state=o.state
-            WHERE o.user_id=:actor AND o.sandbox AND s.wallet=:w AND (CAST(:id AS uuid) IS NULL OR o.id=:id)
+            WHERE (o.user_id=:actor OR s.recipient='customer') AND o.sandbox AND s.wallet=:w AND (CAST(:id AS uuid) IS NULL OR o.id=:id)
             ORDER BY (o.state IN ('reserved','unknown')) DESC,o.created_at DESC LIMIT 100
         """),
             {"actor": actor, "w": PURCHASE_WALLET, "id": order_id},
@@ -229,7 +229,25 @@ async def status(request: Request, user: Current, body: Lookup) -> dict[str, obj
     shop = _shop(request)
     async with shop.engine.begin() as db:
         await trial_owner(shop, db, user.actor_id)
-    await _worker(request).status(body.order_id)
+        customer = await db.scalar(
+            text(
+                """SELECT s.recipient='customer' FROM shop.fragment_sales s
+                JOIN shop.orders o ON o.id=s.order_id
+                WHERE o.id=:key AND o.sandbox AND s.wallet=:wallet FOR UPDATE OF o"""
+            ),
+            {"key": body.order_id, "wallet": PURCHASE_WALLET},
+        )
+        if (
+            customer is True
+            and not await lookup_allowed(db, body.order_id)
+            and await db.scalar(
+                text("SELECT state='unknown' FROM shop.orders WHERE id=:key"),
+                {"key": body.order_id},
+            )
+        ):
+            await audit(db, user.actor_id, body.order_id, "customer_recheck")
+    if customer is not True:
+        await _worker(request).status(body.order_id)
     return await report(shop, user.actor_id, body.order_id)
 
 

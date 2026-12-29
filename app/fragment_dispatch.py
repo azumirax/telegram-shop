@@ -1,7 +1,9 @@
 """ثبت پایدار پیش از ارسال ساختگی. بازیابی فقط با استعلام مدرک همان خرید."""
 
+import asyncio
 from dataclasses import dataclass
 from hashlib import sha256
+from typing import TYPE_CHECKING
 from uuid import UUID
 
 from sqlalchemy import text
@@ -17,6 +19,9 @@ from app.shop import ConflictError, Shop
 from app.ton_allocation import allocate
 from app.ton_sales import inventory
 from app.wallet import _now
+
+if TYPE_CHECKING:
+    from app.fragment_fulfilment import Market
 
 
 async def release(
@@ -89,10 +94,63 @@ async def settle_trial(
     )
 
 
+async def lookup_allowed(db: AsyncConnection, key: UUID) -> bool:
+    """ده بررسی خودکار در هر مرحله و یک نوبت اضافی به درخواست خصوصی مالک."""
+    return bool(
+        await db.scalar(
+            text("""
+        SELECT count(*) FILTER (WHERE reason='customer_lookup')
+             < 10 + count(*) FILTER (WHERE reason='customer_recheck')
+        FROM shop.fragment_audit WHERE order_id=:key
+          AND id>coalesce((SELECT max(id) FROM shop.fragment_audit
+                    WHERE order_id=:key AND reason='customer_chain'),0)
+    """),
+            {"key": key},
+        )
+    )
+
+
+async def wallet_busy(db: AsyncConnection) -> bool:
+    """زیر قفل سیاست. فقط مصرف قطعی شماره کیف انتظار برای محصول را مستقل می‌کند."""
+    return bool(
+        await db.scalar(
+            text("""
+        SELECT EXISTS (
+            SELECT FROM shop.fragment_sales s JOIN shop.orders o ON o.id=s.order_id
+            WHERE s.wallet=:wallet AND (
+                (o.state='reserved' AND EXISTS (
+                    SELECT FROM shop.fragment_audit a WHERE a.order_id=o.id AND a.reason='preparing'
+                )) OR (o.state='unknown' AND NOT EXISTS (
+                    SELECT FROM shop.order_events e
+                    JOIN shop.fragment_audit a ON a.order_id=e.order_id
+                    LEFT JOIN shop.ton_simulated t ON t.payment_id=o.payment_id
+                    WHERE e.order_id=o.id AND e.state='unknown' AND s.sandbox AND o.sandbox
+                        AND NOT (e.detail ? 'offline_attempt')
+                        AND e.detail->>'fragment_wallet'=:name AND (
+                            (s.recipient<>'customer' AND a.reason='transfer' AND a.actor=o.user_id
+                              AND jsonb_typeof(e.detail->'seqno')='number'
+                              AND e.reference=t.message AND t.fee<=s.fee_reserve
+                              AND t.fee<=(e.detail->>'fee')::bigint)
+                            OR (s.recipient='customer' AND a.reason='customer_chain'
+                              AND EXISTS (SELECT FROM shop.fragment_audit b WHERE b.order_id=o.id
+                                AND b.reason='customer_submit' AND b.actor=a.actor
+                                AND b.detail->>'wallet'=:name
+                                AND b.detail->'seqno'=e.detail->'customer_seqno'))
+                        )
+                ))
+            )
+        )
+        """),
+            {"wallet": PURCHASE_WALLET, "name": str(PURCHASE_WALLET)},
+        )
+    )
+
+
 @dataclass(frozen=True)
 class Dispatcher:
     shop: Shop
     sales: Sales
+    market: "Market | None" = None
 
     @property
     def actor(self) -> int:
@@ -101,11 +159,20 @@ class Dispatcher:
     async def account(self, db: AsyncConnection, key: UUID) -> CustomerAction:
         await trial_owner(self.shop, db, self.actor)
         account = await orders.worker_account(db, key)
-        if account.profile.user_id != self.actor:
+        if self.market is not None:
+            if (
+                self.market.shop is not self.shop
+                or self.sales.customer_owner != self.actor
+            ):
+                raise PermissionError
+            self.sales.authorize(account)
+        elif account.profile.user_id != self.actor or self.sales.customer_owner:
             raise PermissionError
         return account
 
     async def claim(self, key: UUID) -> bool:
+        if self.market is not None:
+            raise PermissionError
         async with self.shop.engine.begin() as db:
             account = await self.account(db, key)
             version = await current(db, lock=True)
@@ -117,7 +184,7 @@ class Dispatcher:
             if sale.order.state != Stage.RESERVED:
                 return False
             now = await _now(db)
-            if sale.order.expires_at <= now or sale.invoice.valid_until <= int(
+            if sale.order.expires_at <= now or sale.trial_invoice.valid_until <= int(
                 now.timestamp()
             ):
                 await release(account, sale, "expired")
@@ -125,31 +192,13 @@ class Dispatcher:
             if not await version.accepts(db, sale.revision, sale.product.kind):
                 await release(account, sale, "paused")
                 return False
+            if not sale.product.winners and not await orders.prepaid(db, sale.order):
+                # رزرو پیش از ارتقا را بدون اجرای تازه و بدون برداشت می‌بندیم.
+                await release(account, sale, "paused")
+                return False
             if sale.needs_approval:
                 return False
-            # فقط در شبیه‌ساز، پس از ثبت انتقال قطعی همان پیام و هزینه
-            # می‌توان بدون آزادسازی رزرو، هنگام انتظار محصول نوبت بعدی را گرفت.
-            # ارسال نامعلوم و قصد امضاکننده آفلاین همچنان صف کیف را می‌بندند.
-            if await db.scalar(
-                text("""
-                SELECT EXISTS (
-                    SELECT FROM shop.fragment_sales s JOIN shop.orders o ON o.id=s.order_id
-                    WHERE s.wallet=:wallet AND o.state='unknown' AND NOT EXISTS (
-                        SELECT FROM shop.order_events e
-                        JOIN shop.ton_simulated t ON t.payment_id=o.payment_id
-                        JOIN shop.fragment_audit a ON a.order_id=e.order_id
-                        WHERE e.order_id=o.id AND e.state='unknown' AND s.sandbox AND o.sandbox
-                            AND NOT (e.detail ? 'offline_attempt')
-                            AND e.detail->>'fragment_wallet'=:name
-                            AND jsonb_typeof(e.detail->'seqno')='number'
-                            AND e.reference=t.message AND t.fee<=s.fee_reserve
-                            AND t.fee<=(e.detail->>'fee')::bigint
-                            AND a.reason='transfer' AND a.actor=o.user_id
-                    )
-                )
-                """),
-                {"wallet": PURCHASE_WALLET, "name": str(PURCHASE_WALLET)},
-            ):
+            if await wallet_busy(db):
                 return False
             try:
                 fresh, _ = await self.sales.recheck(db, version, sale)
@@ -206,7 +255,7 @@ class Dispatcher:
             if sale.digest != event.reference:
                 await fault(db, self.actor, key, security=True)
                 return
-            if sale.invoice.valid_until <= int((await _now(db)).timestamp()):
+            if sale.trial_invoice.valid_until <= int((await _now(db)).timestamp()):
                 return
             # هزینه ساختگی متغیر زیر سقف، جدا از برآورد و ذخیره
             estimated = int(event.detail["fee"])
@@ -247,6 +296,8 @@ class Dispatcher:
                 )
 
     async def status(self, key: UUID) -> Stage:
+        if self.market is not None:
+            return await self.market.follow(self, key)
         async with self.shop.engine.begin() as db:
             account = await self.account(db, key)
             order = await orders.get_order(account, key)
@@ -293,7 +344,7 @@ class Dispatcher:
                 await fault(db, self.actor, key, security=True)
                 return Stage.UNKNOWN
             if proof is None:
-                if transfer.message or sale.invoice.valid_until > int(
+                if transfer.message or sale.trial_invoice.valid_until > int(
                     (await _now(db)).timestamp()
                 ):
                     await review_once(db, self.actor, key)
@@ -313,6 +364,8 @@ class Dispatcher:
             return await settle_trial(account, sale, proof, transfer.fee)
 
     async def process(self, key: UUID) -> Stage:
+        if self.market is not None:
+            return await self.market.process(self, key)
         if await self.claim(key):
             try:
                 await self.simulate_once(key)
@@ -329,12 +382,28 @@ class Dispatcher:
                 await db.scalars(
                     text("""
               SELECT o.id FROM shop.orders o JOIN shop.fragment_sales s ON s.order_id=o.id
-              WHERE s.wallet=:wallet AND o.user_id=:actor AND o.state IN ('reserved','unknown')
+              WHERE s.wallet=:wallet AND ((:customer AND s.recipient='customer' AND o.user_id<>:actor)
+                 OR (NOT :customer AND s.recipient<>'customer' AND o.user_id=:actor)) AND o.state IN ('reserved','unknown')
               AND (CAST(:after AS uuid) IS NULL OR o.id>:after) ORDER BY o.id LIMIT 25
             """),
-                    {"wallet": PURCHASE_WALLET, "actor": self.actor, "after": after},
+                    {
+                        "wallet": PURCHASE_WALLET,
+                        "actor": self.actor,
+                        "after": after,
+                        "customer": self.market is not None,
+                    },
                 )
             ).all()
-        for key in keys:
-            await self.process(key)
+        if self.market is None:
+            for key in keys:
+                await self.process(key)
+        else:
+            # محدودیت هم‌زمانی مستقل از قفل نوبت کیف و محدودیت نرخ نشست است.
+            slots = asyncio.Semaphore(3)
+
+            async def process_one(key: UUID) -> None:
+                async with slots:
+                    await self.process(key)
+
+            await asyncio.gather(*(process_one(key) for key in keys))
         return keys[-1] if len(keys) == 25 else None

@@ -159,6 +159,33 @@ async def expire(action: CustomerAction, order: Order) -> Stage:
     return await _transition(action.db, order, Stage.EXPIRED, "quote_expired")
 
 
+_PREPAID_SERVICES = {"fragment_stars", "fragment_premium"}
+
+
+async def prepaid(db: AsyncConnection, order: Order) -> bool:
+    """سند همین مشتری و سفارش باید در تراکنش تأیید قبلی ثبت قطعی شده باشد."""
+    if order.service not in _PREPAID_SERVICES:
+        return False
+    return bool(
+        await db.scalar(
+            text("""
+        SELECT EXISTS (
+            SELECT FROM shop.order_events e JOIN shop.journal j USING(order_id)
+            WHERE e.order_id=:key AND e.state='reserved' AND e.detail->>'prepaid'='toman'
+              AND e.detail->>'transaction'<>pg_current_xact_id()::text
+              AND j.user_id=:uid AND j.sandbox=:sandbox AND j.amount=:debit
+        )
+        """),
+            {
+                "key": order.id,
+                "uid": order.user_id,
+                "sandbox": order.sandbox,
+                "debit": -order.total,
+            },
+        )
+    )
+
+
 async def reserve(action: CustomerAction, order: Order) -> Stage:
     """زیر قفل حساب و موجودی سرویس، همان ردیف سفارش نقش کار پایدار را دارد."""
     if order.user_id != action.profile.user_id or order.state != Stage.QUOTED:
@@ -168,13 +195,28 @@ async def reserve(action: CustomerAction, order: Order) -> Stage:
         return await _transition(action.db, order, Stage.EXPIRED, "quote_expired")
     if not wallet.matches or wallet.available < order.total:
         raise ConflictError
-    return await _transition(action.db, order, Stage.RESERVED, "confirmed")
+    if order.service not in _PREPAID_SERVICES:
+        return await _transition(action.db, order, Stage.RESERVED, "confirmed")
+    transaction = await action.db.scalar(text("SELECT pg_current_xact_id()::text"))
+    stage = await _transition(
+        action.db,
+        order,
+        Stage.RESERVED,
+        "confirmed",
+        detail={"prepaid": "toman", "transaction": transaction},
+    )
+    await post_trade(
+        action, order.id, -order.total, wallet.balance, sandbox=order.sandbox
+    )
+    return stage
 
 
 async def mark_dispatch(
     db: AsyncConnection, order: Order, reference: bytes, detail: dict[str, object]
 ) -> None:
     if order.state != Stage.RESERVED or not reference:
+        raise ConflictError
+    if order.service in _PREPAID_SERVICES and not await prepaid(db, order):
         raise ConflictError
     await _transition(db, order, Stage.UNKNOWN, "dispatch", reference, detail)
 
@@ -200,7 +242,8 @@ async def finish(
     ):
         raise ConflictError
     wallet = await statement(action, sandbox=order.sandbox)
-    if not wallet.matches or wallet.purchase_hold < order.total:
+    paid = await prepaid(action.db, order)
+    if not wallet.matches or (not paid and wallet.purchase_hold < order.total):
         raise ConflictError
     stage = Stage.DELIVERED if delivered else Stage.FAILED
     await action.db.execute(
@@ -224,7 +267,16 @@ async def finish(
         reason,
         detail={"breakdown": breakdown} if breakdown else None,
     )
-    if delivered:
+    if paid and not delivered:
+        await post_trade(
+            action,
+            order.id,
+            order.total,
+            wallet.balance,
+            sandbox=order.sandbox,
+            refund=True,
+        )
+    elif delivered and not paid:
         await post_trade(
             action, order.id, -order.total, wallet.balance, sandbox=order.sandbox
         )

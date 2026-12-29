@@ -135,7 +135,7 @@ class OrderStore:
         expected = Order(
             payment=sale.order.payment_id,
             order=sale.order.id,
-            reference=sale.invoice.req_id,
+            reference=sale.trial_invoice.req_id,
             kind=item.kind,
             target_id=demo_target(sale),
             recipient=item.target,
@@ -143,14 +143,14 @@ class OrderStore:
             winners=item.winners,
             principal=sale.nano,
             seqno=limits.seqno,
-            expires=sale.invoice.valid_until,
+            expires=sale.trial_invoice.valid_until,
             revision=sale.revision,
         )
-        amounts = tuple(message.amount for message in sale.invoice.messages)
+        amounts = tuple(message.amount for message in sale.trial_invoice.messages)
         _require(
             data.order == expected
             and proof.amounts == amounts
-            and proof.reserved == sale.invoice.required_nanoton
+            and proof.reserved == sale.trial_invoice.required_nanoton
             and proof.fee_reserve == sale.offer.reserve
             and proof.fee_estimate == fresh.fee
             and limits.quoted_cost == sale.offer.replacement
@@ -169,7 +169,12 @@ class OrderStore:
         _require(sale.order.state == stage and not sale.needs_approval, "paused")
         fresh, _ = await self.worker.sales.recheck(db, version, sale)
         credit = await statement(account, sandbox=True)
-        _require(credit.matches and credit.purchase_hold >= sale.order.total, "reserve")
+        funded = (
+            credit.purchase_hold >= sale.order.total
+            if sale.product.winners is not None
+            else await orders.prepaid(db, sale.order)
+        )
+        _require(credit.matches and funded, "reserve")
         previous = await self._last_seqno(db, key)
         data = self.witness(payment)
         limits, proof = data.limits, data.approval

@@ -40,7 +40,7 @@ class ChainResult:
             and type(self.seqno) is int
             and self.seqno == claim.seqno
             and self.invoice_hash == claim.invoice_hash
-            and self.amounts == tuple(m.amount for m in sale.invoice.messages)
+            and self.amounts == tuple(m.amount for m in sale.trial_invoice.messages)
             and all(type(n) is int for n in self.amounts)
             and type(self.fee) is int
             and 0 <= self.fee <= sale.offer.reserve
@@ -65,7 +65,7 @@ class ProductResult:
     def matches(self, sale: Sale) -> bool:
         return (
             self.payment == sale.order.payment_id
-            and self.reference == sale.invoice.req_id
+            and self.reference == sale.trial_invoice.req_id
             and self.product == sale.product
             and type(self.recipient_id) is int
             and self.recipient_id == demo_target(sale)
@@ -176,7 +176,7 @@ async def reconcile(
             await review_once(db, worker.actor, key)
             return Stage.UNKNOWN
         if claim.reference != sha256(
-            sale.invoice.req_id.encode()
+            sale.trial_invoice.req_id.encode()
         ).digest() or not await _remember(db, sale, claim, result):
             await fault(db, worker.actor, key, security=True)
             return Stage.UNKNOWN
