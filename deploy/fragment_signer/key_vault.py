@@ -11,6 +11,7 @@ import sys
 import termios
 from collections.abc import Iterator
 from contextlib import contextmanager
+from enum import StrEnum
 from pathlib import Path
 
 from nacl.secret import Aead
@@ -34,6 +35,22 @@ _STATE = Path("/var/lib/starino-fragment-signer")
 _FILE = "purchase.v1"
 _REVOKED = "revoked.v1"
 _LENGTH = 32 + Aead.NONCE_SIZE + Aead.MACBYTES
+
+
+class _Reason(StrEnum):
+    TERMINAL = "terminal"
+    FORMAT = "input_format"
+    COUNT = "word_count"
+    INVALID = "ton_phrase"
+    MISMATCH = "wallet_mismatch"
+    STORAGE = "storage"
+    VERIFY = "verify_saved"
+
+
+class _EnrollmentStop(Stop):
+    def __init__(self, reason: _Reason) -> None:
+        self.reason = reason
+        super().__init__("vault_rejected")
 
 
 def _require(condition: bool) -> None:
@@ -131,7 +148,8 @@ def _prompt() -> list[str]:
         _require(not termios.tcgetattr(0)[3] & termios.ECHO)
         print("Enter the purchase wallet's 24 TON words on one hidden line", flush=True)
         line = os.read(0, 512)
-        _require(line.endswith(b"\n") and len(line) < 512)
+        if not line.endswith(b"\n") or len(line) >= 512 or not line.isascii():
+            raise _EnrollmentStop(_Reason.FORMAT)
         return line.decode("ascii").split()
     finally:
         termios.tcsetattr(0, termios.TCSAFLUSH, old)
@@ -145,16 +163,28 @@ def _match(seed: bytes, approved: bytes) -> None:
     _require(code.hash.hex() == _CODE)
     subwallet = WalletV5SubwalletID(network=NetworkGlobalID.MAINNET)
     initial = StateInit(code=code, data=WalletV5Data(public, subwallet).serialize())
-    _require(initial.serialize().hash == approved)
+    if initial.serialize().hash != approved:
+        raise _EnrollmentStop(_Reason.MISMATCH)
 
 
 def _enroll(fd: int, cipher: Aead, context: bytes, approved: bytes) -> None:
     _require(not os.listdir(fd))
-    words = _prompt()
-    _require(len(words) == 24 and ton_mnemonic_is_valid(words))
+    try:
+        words = _prompt()
+    except (OSError, termios.error, ValueError):
+        raise _EnrollmentStop(_Reason.TERMINAL) from None
+    if len(words) != 24:
+        raise _EnrollmentStop(_Reason.COUNT)
+    if any(not re.fullmatch("[a-z]+", word) for word in words):
+        raise _EnrollmentStop(_Reason.FORMAT)
+    if not ton_mnemonic_is_valid(words):
+        raise _EnrollmentStop(_Reason.INVALID)
     seed = mnemonic_to_private_key(words)[1][:32]
     _match(seed, approved)
-    _publish(fd, _FILE, bytes(cipher.encrypt(seed, aad=context)))
+    try:
+        _publish(fd, _FILE, bytes(cipher.encrypt(seed, aad=context)))
+    except OSError:
+        raise _EnrollmentStop(_Reason.STORAGE) from None
 
 
 def _credentials(credentials: Path) -> tuple[Aead, bytes, bytes]:
@@ -179,7 +209,12 @@ def _run(action: str, state: Path, credentials: Path) -> None:
         cipher, context, approved = _credentials(credentials)
         if action == "enroll":
             _enroll(fd, cipher, context, approved)
-        _match(cipher.decrypt(_read(fd, _FILE, _LENGTH), aad=context), approved)
+        try:
+            _match(cipher.decrypt(_read(fd, _FILE, _LENGTH), aad=context), approved)
+        except Exception:
+            if action == "enroll":
+                raise _EnrollmentStop(_Reason.VERIFY) from None
+            raise
 
 
 def _private_console() -> None:
@@ -223,6 +258,10 @@ def main() -> int:
             _systemd_state(state),
             Path(os.environ.get("CREDENTIALS_DIRECTORY", "")),
         )
+    except _EnrollmentStop as exc:
+        # تنها کدهای ثابت روی پایانهٔ خصوصی، بدون نمایش محتوا یا شمار کلمات واردشده
+        print("vault_rejected", exc.reason.value)
+        return 1
     except (Exception, KeyboardInterrupt):  # noqa: BLE001
         # متن استثنا، حتی هنگام خطای کتابخانه یا ورودی نامعتبر، محرمانه است.
         print("vault_rejected")

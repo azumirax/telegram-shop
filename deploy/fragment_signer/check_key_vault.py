@@ -132,8 +132,12 @@ class KeyVaultTest(unittest.TestCase):
             self.action("check")
 
     def test_interrupted_commit_never_overwrites(self) -> None:
-        with patch.object(os, "link", side_effect=OSError), self.assertRaises(OSError):
+        with (
+            patch.object(os, "link", side_effect=OSError),
+            self.assertRaises(vault._EnrollmentStop) as rejected,
+        ):
             self.enroll()
+        self.assertEqual(rejected.exception.reason.value, "storage")
         self.assertFalse(self.blob.exists())
         for action in ("check", "enroll"):
             with self.assertRaises(Stop):
@@ -168,13 +172,61 @@ class KeyVaultTest(unittest.TestCase):
             redirect_stderr(output),
         ):
             self.assertEqual(vault.main(), 1)
-        self.assertEqual(output.getvalue(), "vault_rejected\n")
+        self.assertEqual(output.getvalue(), "vault_rejected terminal\n")
         with (
             patch.object(os, "geteuid", return_value=1000),
             patch.object(os, "isatty", return_value=False),
             self.assertRaises(Stop),
         ):
             vault._private_console()
+
+    def test_private_enrollment_reasons_and_retry(self) -> None:
+        other = b"0:" + b"bf" * 32
+        for reason, words in (
+            ("word_count", self.words[:-1]),
+            ("input_format", ["invalid_word", *self.words[1:]]),
+            ("ton_phrase", self.words),
+            ("wallet_mismatch", self.words),
+        ):
+            self.credential(
+                "purchase.address",
+                other if reason == "wallet_mismatch" else self.address,
+            )
+            output = io.StringIO()
+            with (
+                self.subTest(reason=reason),
+                patch.object(sys, "argv", ["vault", "enroll"]),
+                patch.object(vault, "_private_console"),
+                patch.object(vault, "_STATE", self.state),
+                patch.dict(os.environ, CREDENTIALS_DIRECTORY=str(self.creds)),
+                patch.object(vault, "_prompt", return_value=words),
+                patch.object(
+                    vault, "ton_mnemonic_is_valid", return_value=reason != "ton_phrase"
+                ),
+                redirect_stdout(output),
+                redirect_stderr(output),
+            ):
+                self.assertEqual(vault.main(), 1)
+                self.assertEqual(output.getvalue(), f"vault_rejected {reason}\n")
+                self.assertEqual(os.listdir(self.state), [])
+        self.credential("purchase.address", self.address)
+        self.enroll()
+        self.action("check")
+
+    def test_verification_failure_never_invites_overwrite(self) -> None:
+        with (
+            patch.object(
+                vault,
+                "_read",
+                side_effect=[secrets.token_bytes(32), self.address, b"bad"],
+            ),
+            self.assertRaises(vault._EnrollmentStop) as rejected,
+        ):
+            self.enroll()
+        self.assertEqual(rejected.exception.reason.value, "verify_saved")
+        self.assertTrue(self.blob.is_file())
+        with self.assertRaises(Stop):
+            self.enroll()
 
     def test_hidden_tty_and_restore(self) -> None:
         token = secrets.token_hex(24)

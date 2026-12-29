@@ -50,7 +50,9 @@ def attempt(args: list[str], expected: bytes, words: bytes | None = None) -> Non
     finally:
         os.close(fd)
         _, status = os.waitpid(pid, 0)
-    if expected not in output or (status == 0) != (expected != b"vault_rejected"):
+    if expected not in output or (status == 0) == expected.startswith(
+        b"vault_rejected"
+    ):
         raise RuntimeError
     if words and (not sent or words in output):
         raise PermissionError
@@ -72,8 +74,14 @@ def exercise() -> None:
     with TemporaryDirectory(dir="/run") as tmp:
         config = Path(tmp) / "secrets"
         configure(config, address)
-        phase = "enroll"
+        phase = "incomplete"
         try:
+            attempt(
+                command("enroll", config, state),
+                b"vault_rejected word_count",
+                " ".join(words[:-1]).encode(),
+            )
+            phase = "enroll"
             attempt(
                 command("enroll", config, state),
                 b"wallet_match",
