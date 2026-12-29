@@ -141,11 +141,15 @@ class NetworkTest(unittest.IsolatedAsyncioTestCase):
             .end_cell()
         )
         changed = json.loads(plan.sealed_data())
-        changed["raw"]["transaction"]["messages"][0]["payload"] = payload
+        raw = json.loads(changed["source"])
+        raw["transaction"]["messages"][0]["payload"] = payload
+        changed["source"] = json.dumps(raw)
         with self.assertRaises(Unavailable):
             Plan.restore(plan.scope, json.dumps(changed))
         changed = json.loads(plan.sealed_data())
-        changed["raw"]["transaction"]["network"] = "-239"
+        raw = json.loads(changed["source"])
+        raw["transaction"]["network"] = "-239"
+        changed["source"] = json.dumps(raw)
         changed["network_source"] = "transaction_mainnet"
         with self.assertRaises(Unavailable):
             Plan.restore(plan.scope, json.dumps(changed))

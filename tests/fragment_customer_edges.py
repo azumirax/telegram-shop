@@ -3,6 +3,7 @@
 import asyncio
 import os
 import secrets
+import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta
@@ -103,9 +104,19 @@ async def outage(c: Customer) -> None:
     print("lost_response_reconnect_and_late_delivery_ok", flush=True)
 
 
-async def changes(c: Customer) -> None:
-    for case in ("small", "principal", "ceiling", "margin", "offline"):
-        sale = await quote(c)
+async def changes(c: Customer, *, margin_only: bool = False) -> None:
+    cases: tuple[str, ...] = (
+        "small",
+        "principal",
+        "ceiling",
+        "drift",
+        "margin",
+        "offline",
+    )
+    if margin_only:
+        cases = ("margin",)
+    for case in cases:
+        sale = await quote(c, 250 if case == "margin" else 50)
         before = await c.account()
         key = await c.accept(0)
 
@@ -118,12 +129,18 @@ async def changes(c: Customer) -> None:
             )
             if case == "offline":
                 raise TimeoutError
-            # افزایش کم بهای جایگزینی و کارمزد با حفظ سقف اصلی
+            increase = 500 if case in {"drift", "margin"} else 10
+            if case == "margin":
+                # تغییر در بازه مجاز ۵ درصد و هزینه تازه بیشتر از قیمت فروش
+                assert increase * 10000 <= amount.replacement * 500
+                assert amount.replacement + increase > sale.order.total
+            elif case == "drift":
+                assert increase * 10000 > amount.replacement * 500
             return Offer(
                 amount.nano + int(case == "principal"),
                 amount.fee + 1000 if case != "ceiling" else amount.reserve + 1,
                 amount.reserve + int(case == "ceiling"),
-                amount.replacement + (500 if case == "margin" else 10),
+                amount.replacement + increase,
             )
 
         worker = fragment_dispatch.Dispatcher(
@@ -136,10 +153,7 @@ async def changes(c: Customer) -> None:
             sale.order.total if case == "small" else 0
         )
         assert after.purchase_hold == 0
-    print(
-        "price_and_fee_ok locked_total changed_principal over_limit margin offline",
-        flush=True,
-    )
+    print("price_and_fee_ok", *cases, flush=True)
 
 
 async def shortage(first: Customer, second: Customer) -> None:
@@ -206,7 +220,11 @@ async def shortage(first: Customer, second: Customer) -> None:
 
 
 async def main() -> None:
-    if not __debug__ or os.getenv("SHOP_ENVIRONMENT") != "test":
+    if (
+        not __debug__
+        or os.getenv("SHOP_ENVIRONMENT") != "test"
+        or sys.argv[1:] not in ([], ["--margin"])
+    ):
         raise PermissionError
     engine = Settings().engine()
     secret = SecretStr(secrets.token_hex(32))
@@ -214,6 +232,9 @@ async def main() -> None:
     second = Customer(engine, NEW, secret, False)
     try:
         await configure(engine)
+        if sys.argv[1:]:
+            await changes(first, margin_only=True)
+            return
         await deadlines(first)
         await outage(first)
         await changes(first)

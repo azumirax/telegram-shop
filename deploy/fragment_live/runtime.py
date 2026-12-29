@@ -335,10 +335,35 @@ class Runtime:
             session = self.monitor.session
             if action == "owner_session":
                 from deploy.fragment_live.owner_bridge import serve
+                from deploy.fragment_signer import Stop
 
                 self.stage = "owner_session"
-                async with self.notices.monitor(session.connection):
-                    await serve(console, session, self.intents)
+                try:
+                    async with self.notices.monitor(session.connection):
+                        await serve(console, session, self.intents)
+                except Stop as exc:
+                    safe = {
+                        "scope",
+                        "wallet_changed",
+                        "price",
+                        "balance",
+                        "limit",
+                        "product",
+                        "sender",
+                        "recipient",
+                        "owner",
+                        "destination",
+                        "network",
+                        "seqno",
+                        "payload",
+                        "message_container",
+                        "packet",
+                        "order",
+                        "session",
+                        "receipt",
+                    }
+                    reason = str(exc) if str(exc) in safe else "owner_rejected"
+                    await console.send(f"stopped owner_session {reason}", "failed")
                 return
             if action in ("login", "refresh"):
                 await self.login(console, action == "refresh")

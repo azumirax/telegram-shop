@@ -15,7 +15,6 @@ from app.fragment_source import (
     Product,
     account_id,
     decode_response,
-    prepare_transaction,
 )
 from app.fragment_source.client import Payer
 from app.fragment_source.confirmation import validate_confirmation
@@ -207,7 +206,7 @@ class Plan:
         return json.dumps(
             {
                 "identity": asdict(self.identity),
-                "raw": self.invoice.raw,
+                "source": self.invoice._source.decode("utf8"),
                 "req_id": self.invoice.req_id,
                 "product": asdict(self.invoice.product),
                 "recipient": self.expected.recipient,
@@ -238,14 +237,13 @@ class Plan:
             fields["identity"]["telegram_id"], Payer(**fields["identity"]["payer"])
         )
         item = Product(**fields["product"])
-        invoice = prepare_transaction(
-            fields["raw"],
+        invoice = Invoice(
+            _source=fields["source"].encode("utf8"),
             product=item,
             req_id=fields["req_id"],
             sender_address=identity.payer.address,
             payment_nanoton=fields["payment"],
             gas_reserve_nanoton=fields["reserve"],
-            now=0,
         )
         expected = InvoiceExpectation(
             scope.payment_id,

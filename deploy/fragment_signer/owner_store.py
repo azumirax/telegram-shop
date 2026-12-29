@@ -110,7 +110,7 @@ class OwnerStore:
         )
         if not row:
             return None
-        order = Order(**{**row, "state": Stage(row.state)})
+        order = Order(**{**row, "state": Stage(row["state"])})
         check(
             not order.sandbox and order.total == 0 and order.user_id == self.actor,
             "owner",

@@ -59,12 +59,25 @@ def device_request(item: Purchase) -> dict[str, object]:
 
 def checked_packet(item: Purchase, packet: bytes) -> bytes:
     """بازسازی تمام بدنه و بسته و تطبیق امضا با کلید عمومی کیف پیش از قبول."""
+    try:
+        return _verify(item, packet)
+    except Exception:  # noqa: BLE001 - خطای مبدل سلول یا امضا نباید دادهٔ بسته را چاپ کند
+        raise Stop("packet") from None
+
+
+def _verify(item: Purchase, packet: bytes) -> bytes:
     check(96 <= len(packet) <= 4096, "packet")
     plan = item.plan
     body = strict_body(plan.invoice, plan.expected, plan.seqno)
     root = Cell.one_from_boc(packet)
-    signed = ExternalMessage.deserialize(root.begin_parse()).body
-    signature = signed.bits[-512:].tobytes()
+    header = root.begin_parse()
+    check(header.load_uint(4) == 8, "packet")
+    check(header.load_address() is not None and header.load_uint(6) == 0, "packet")
+    signed = header.to_cell()
+    check(len(signed.bits) == 642 and len(signed.refs) == 1, "packet")
+    reader = signed.begin_parse()
+    reader.load_uint(130)
+    signature = reader.load_bytes(64)
     data = SignatureDomain(NetworkGlobalID.MAINNET).data_to_sign(body.hash)
     VerifyKey(bytes.fromhex(plan.identity.payer.public_key)).verify(data, signature)
     canonical = begin_cell().store_cell(body).store_bytes(signature).end_cell()

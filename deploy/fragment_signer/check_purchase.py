@@ -15,7 +15,7 @@ from nacl.signing import SigningKey
 from pydantic import SecretStr
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
-from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from ton_core import Cell, ExternalMessage, PublicKey, WalletV5Data, WalletV5Params
 from tonutils.contracts.wallet import WalletV5R1
 
@@ -220,12 +220,14 @@ class OwnerTest(unittest.IsolatedAsyncioTestCase):
     def test_missing_implicit_and_conflicting_network(self) -> None:
         plan, _ = sample()
         data = json.loads(plan.sealed_data())
-        tx = data["raw"]["transaction"]
+        raw = json.loads(data["source"])
+        tx = raw["transaction"]
         for network in (None, "-3", -239):
             if network is None:
                 del tx["network"]
             else:
                 tx["network"] = network
+            data["source"] = json.dumps(raw)
             with self.assertRaises((Stop, Unavailable, ValueError)):
                 Plan.restore(plan.scope, json.dumps(data))
 
@@ -365,11 +367,12 @@ class OwnerTest(unittest.IsolatedAsyncioTestCase):
             chain.verify(plan, b"x" * 32, source, target)
 
 
-async def exercise(engine: AsyncEngine) -> None:
+async def exercise(engine: AsyncEngine, worker: AsyncEngine) -> None:
     tests = unittest.TestCase()
     shop = Shop(engine, OWNER, None, "مالک", "همکار", trial_owner_id=OWNER)
     data = PrivateData(SecretStr(secrets.token_hex(32)))
-    store = OwnerStore(shop, data, OWNER)
+    limited = Shop(worker, OWNER, None, "مالک", "همکار", trial_owner_id=OWNER)
+    store = OwnerStore(limited, data, OWNER)
     intents = Intents(shop, data, OWNER)
     async with engine.begin() as db:
         if await db.scalar(
@@ -448,8 +451,8 @@ async def exercise(engine: AsyncEngine) -> None:
         assert all(isinstance(e, Stop) for e in results)
         signing.assert_awaited_once()
         offline.assert_awaited_once()
-    await engine.dispose()
-    store = OwnerStore(shop, data, OWNER)
+    await worker.dispose()
+    store = OwnerStore(limited, data, OWNER)
     assert await store.abandon(item.payment, cancel=True) == Stage.UNKNOWN
     async with engine.begin() as db:
         await store.lock(db)
@@ -533,9 +536,13 @@ async def database() -> None:
     ):
         raise PermissionError
     engine = config.engine()
+    worker = create_async_engine(
+        engine.url, connect_args={"server_settings": {"role": "owner_purchase"}}
+    )
     try:
-        await exercise(engine)
+        await exercise(engine, worker)
     finally:
+        await worker.dispose()
         await engine.dispose()
 
 

@@ -290,8 +290,12 @@ def test_estimator_unavailable_or_invoice_changed() -> None:
         await p.login()
         service = Service(p.session, p.records, clock=lambda: NOW)
         fee = AsyncMock(side_effect=OSError("sensitive"))
-        with pytest.raises(Unavailable, match="^changed$"):
-            await service.review_once(replace(quote(STARS), price=5), fee)
+        changed = replace(quote(STARS), price=5)
+        with pytest.raises(ReviewError, match="^price_changed$") as exc:
+            await service.review_once(changed, fee)
+        assert exc.value.code == "init_price"
+        assert p.connection.state == Readiness.READY
+        assert await p.records.prior(changed.payment, STARS) == REF
         fee.assert_not_awaited()
         assert not any(name.startswith("get") for name in p.posts)
         p.restart()
