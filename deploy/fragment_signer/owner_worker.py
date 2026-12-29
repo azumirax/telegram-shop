@@ -89,7 +89,7 @@ async def fragment(action: str, item: Purchase, packet: bytes | None) -> str:
 
 
 async def seal(item: Purchase) -> bytes:
-    output("sign", request=device_request(item))
+    output("sign", request=device_request(item), storage=item.plan.storage_fee)
     async with asyncio.timeout(20):
         reply = await asyncio.to_thread(read)
     return base64.b64decode(str(reply["packet"]), validate=True)
@@ -113,7 +113,12 @@ async def pay(store: OwnerStore) -> bool:
     plan = unpacked(str(response["plan"]), store.actor, order, payment)
     item = await store.issue(plan)
     try:
-        output("approve", request=device_request(item), decision=item.decision)
+        output(
+            "approve",
+            request=device_request(item),
+            decision=item.decision,
+            storage=plan.storage_fee,
+        )
         try:
             async with asyncio.timeout(max(1, plan.invoice.valid_until - time.time())):
                 reply = await asyncio.to_thread(read)
@@ -122,14 +127,13 @@ async def pay(store: OwnerStore) -> bool:
         if reply.get("permit") != item.decision:
             raise Stop("cancelled")
         check(time.time() + 12 < plan.invoice.valid_until, "expired")
-        # تایید پیشین فقط برای همان فاکتور، مبلغ و کارمزد برابر یا کمتر معتبر است.
+        # افزایش فقط در جزء زمان‌محور نگهداری و تا سقف نمایش‌داده‌شده مجاز است.
         await asyncio.sleep(_SPACING)
         renewed = await plan.reestimate(ttl=45, interval=_SPACING, rpc_timeout=_TIMEOUT)
-        check(
-            time.time() + 12 < renewed.estimate.valid_until
-            and plan.permits_update(renewed),
-            "refresh_required",
-        )
+        check(time.time() + 12 < renewed.estimate.valid_until, "estimate_short")
+        reason = plan.change_reason(renewed)
+        if reason:
+            raise Stop(reason)
         await store.authorize(item, renewed, item.decision)
         await asyncio.sleep(_SPACING)
         await dispatch_once(

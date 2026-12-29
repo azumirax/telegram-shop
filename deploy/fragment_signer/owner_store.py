@@ -154,12 +154,8 @@ class OwnerStore:
                 order.payment_id,
             )
             check(
-                newer.invoice == plan.invoice
-                and newer.identity == plan.identity
-                and newer.scope == plan.scope
-                and newer.seqno == plan.seqno
-                and newer.balance == plan.balance
-                and newer.estimate.fee_nanoton <= plan.estimate.fee_nanoton
+                plan.change_reason(newer) is None
+                and proof["displayed"] == Purchase(plan, order).decision
                 and Purchase(newer, order).decision == proof["decision"]
                 and proof["payment"] == str(order.payment_id)
                 and proof["digest"] == newer.estimate.digest.hex(),

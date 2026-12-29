@@ -130,6 +130,9 @@ class NetworkTest(unittest.IsolatedAsyncioTestCase):
             {"balance": 15001},
             {"seqno": 38},
             {"fee": 151},
+            {"storage_fee": True},
+            {"storage_fee": -1},
+            {"storage_fee": 153},
             {"payment_digest": "ba" * 32},
         ):
             changed = json.loads(plan.sealed_data()) | fields
@@ -200,14 +203,19 @@ class NetworkTest(unittest.IsolatedAsyncioTestCase):
         ):
             with self.assertRaisesRegex(Unavailable, "expired"):
                 plan.validate(new_time)
-            for gas, seqno, balance, permitted in (
-                (100, 37, 15000, True),
-                (99, 37, 15000, True),
-                (101, 37, 15000, False),
-                (99, 38, 15000, False),
-                (98, 37, 14999, False),
+            for gas, storage, seqno, balance, reason in (
+                (100, 0, 37, 15000, None),
+                (99, 0, 37, 15000, None),
+                (100, 1, 37, 15000, None),
+                (100, 147, 37, 15000, None),
+                (101, 1, 37, 15000, "fee_changed"),
+                (101, 0, 37, 15000, "fee_changed"),
+                (99, 0, 38, 15000, "seqno_changed"),
+                (98, 0, 37, 14999, "balance_changed"),
+                (100, 1, 37, 15001, "balance_changed"),
             ):
                 self.case.fees["gas_fee"] = gas
+                self.case.fees["storage_fee"] = storage
                 self.case.info["balance"] = balance
                 self.case.info["data"] = _encode(
                     WalletV5Data(self.case.key, self.case.sub, seqno=seqno).serialize()
@@ -217,7 +225,11 @@ class NetworkTest(unittest.IsolatedAsyncioTestCase):
                     side_effect=[self.case.info, self.case.result],
                 ):
                     fresh = await plan.reestimate(ttl=30, interval=1.1, rpc_timeout=3)
-                self.assertEqual(plan.permits_update(fresh), permitted)
+                self.assertEqual(plan.permits_update(fresh), reason is None)
+                self.assertEqual(plan.change_reason(fresh), reason)
+                self.assertEqual(
+                    Plan.restore(fresh.scope, fresh.sealed_data()).storage_fee, storage
+                )
                 self.assertTrue(
                     fresh.invoice is plan.invoice
                     and fresh.estimate.digest != plan.estimate.digest

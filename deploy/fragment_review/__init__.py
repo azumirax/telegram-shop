@@ -373,7 +373,7 @@ def _unsigned(message: WalletMessage, seqno: int, expires: int) -> str:
     return _encode(body)
 
 
-def _fee(result: dict[str, object]) -> int:
+def _fee_parts(result: dict[str, object]) -> tuple[int, int]:
     fields = {"in_fwd_fee", "storage_fee", "gas_fee", "fwd_fee"}
     fees = result.get("source_fees")
     if (
@@ -387,7 +387,11 @@ def _fee(result: dict[str, object]) -> int:
     amounts = {key: _amount(fees[key]) for key in fields}
     if not all(amounts[k] for k in fields - {"storage_fee"}):
         raise Unavailable("response")
-    return _amount(sum(amounts.values()))
+    return _amount(sum(amounts.values())), amounts["storage_fee"]
+
+
+def _fee(result: dict[str, object]) -> int:
+    return _fee_parts(result)[0]
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -419,11 +423,12 @@ class ToncenterEstimate:
         self, invoice: Invoice, digest: bytes
     ) -> tuple[FeeEstimate, _Wallet, object]:
         """برآورد غیرمالی. حاصل این مسیر در مسیر امضا پذیرفته نمی‌شود."""
-        return await self._estimate(invoice, digest, purchase=False)
+        fees, wallet, balance, _ = await self._estimate(invoice, digest, purchase=False)
+        return fees, wallet, balance
 
     async def evaluate_payment(
         self, invoice: Invoice, expected: InvoiceExpectation
-    ) -> tuple[FeeEstimate, _Wallet, object]:
+    ) -> tuple[FeeEstimate, _Wallet, object, int]:
         """خرید از پاسخ‌های جدید و اثر مستقل از بازبینی استفاده می‌کند."""
         return await self._estimate(
             invoice, payment_scope(invoice, expected), purchase=True
@@ -431,7 +436,7 @@ class ToncenterEstimate:
 
     async def _estimate(
         self, invoice: Invoice, digest: bytes, *, purchase: bool
-    ) -> tuple[FeeEstimate, _Wallet, object]:
+    ) -> tuple[FeeEstimate, _Wallet, object, int]:
         q = self.quote
         payer = self.identity.payer
         expected = InvoiceExpectation(
@@ -489,7 +494,7 @@ class ToncenterEstimate:
         if not checked <= time.time() < end:
             raise Unavailable("expired")
         try:
-            fee = _fee(result)
+            fee, storage = _fee_parts(result)
         except Unavailable:
             raise ReviewError("estimate", "fee", "unknown") from None
         if purchase:
@@ -505,9 +510,10 @@ class ToncenterEstimate:
                 checked=checked,
                 expires=end,
             )
-            return fees, wallet, balance
+            return fees, wallet, balance, storage
         return (
             FeeEstimate(digest, fee, checked, end, evidence),
             wallet,
             info.get("balance"),
+            storage,
         )

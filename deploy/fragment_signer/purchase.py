@@ -42,6 +42,7 @@ from deploy.fragment_review import (
 )
 
 from . import Stop
+from .fee_policy import valid_storage, within_authorization
 
 WALLET = UUID("21878eed-c693-507f-a2b0-d9026f3a9663")
 
@@ -140,6 +141,7 @@ class Plan:
     seqno: int
     synced: int
     balance: int
+    storage_fee: int | None = None
 
     @property
     def network(self) -> str:
@@ -151,6 +153,9 @@ class Plan:
 
     def validate(self, now: int) -> InvoiceReview:
         s, q = self.scope, self.expected
+        check(
+            valid_storage(self.estimate.fee_nanoton, self.storage_fee), "fee_components"
+        )
         s.match(self.identity, q.product)
         check(
             q.payment == s.payment_id
@@ -198,6 +203,7 @@ class Plan:
                 total,
                 replacement,
                 strict_body(self.invoice, self.expected, self.seqno).hash.hex(),
+                *([] if self.storage_fee is None else [self.storage_fee]),
             ]
         ).hex()
 
@@ -213,6 +219,7 @@ class Plan:
                 "payment": self.invoice.payment_nanoton,
                 "reserve": self.invoice.gas_reserve_nanoton,
                 "fee": self.estimate.fee_nanoton,
+                "storage_fee": self.storage_fee,
                 "checked": self.estimate.checked_at,
                 "expires": self.estimate.valid_until,
                 "seqno": self.seqno,
@@ -273,6 +280,7 @@ class Plan:
             fields["seqno"],
             fields["synced"],
             fields["balance"],
+            fields.get("storage_fee"),
         )
         plan.validate(max(plan.synced, fee.checked_at))
         return plan
@@ -309,21 +317,38 @@ class Plan:
         )
         return result
 
+    def change_reason(self, other: "Plan") -> str | None:
+        """مقایسهٔ دو برنامهٔ اعتبارسنجی‌شده، حتی هنگام بازیابی بعد از انقضا."""
+        if (self.scope, self.identity, self.invoice, self.expected) != (
+            other.scope,
+            other.identity,
+            other.invoice,
+            other.expected,
+        ):
+            return "invoice_changed"
+        if self.seqno != other.seqno:
+            return "seqno_changed"
+        if self.balance != other.balance:
+            return "balance_changed"
+        if (
+            self.synced > other.synced
+            or self.estimate.checked_at > other.estimate.checked_at
+        ):
+            return "wallet_stale"
+        if not within_authorization(
+            self.estimate.fee_nanoton,
+            self.storage_fee,
+            other.estimate.fee_nanoton,
+            other.storage_fee,
+            self.scope.fee_cap,
+        ):
+            return "fee_changed"
+        return None
+
     def permits_update(self, other: "Plan") -> bool:
-        """فقط پیش از ثبت قصد ارسال. تمدید به خودی خود مجوز تازه ایجاد نمی‌کند."""
         self.validate(max(self.synced, self.estimate.checked_at))
         other.validate(int(time.time()))
-        return (
-            self.scope == other.scope
-            and self.identity == other.identity
-            and self.invoice == other.invoice
-            and self.expected == other.expected
-            and self.seqno == other.seqno
-            and self.balance == other.balance
-            and self.synced <= other.synced
-            and self.estimate.checked_at <= other.estimate.checked_at
-            and self.estimate.fee_nanoton >= other.estimate.fee_nanoton
-        )
+        return self.change_reason(other) is None
 
     async def refresh(self, rpc_timeout: float) -> None:
         # قبل از قفل پایگاه. در زمان قفل، مهلت همان شاهد دوباره سنجیده می‌شود.
@@ -355,7 +380,7 @@ async def _priced(
         == scope.destination_hash,
         "destination",
     )
-    fees, wallet, balance = await estimator.evaluate_payment(invoice, expected)
+    fees, wallet, balance, storage = await estimator.evaluate_payment(invoice, expected)
     plan = Plan(
         scope,
         estimator.identity,
@@ -365,6 +390,7 @@ async def _priced(
         wallet.seqno,
         wallet.synced,
         _amount(balance),
+        storage,
     )
     plan.validate(int(time.time()))
     return plan

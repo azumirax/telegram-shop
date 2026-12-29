@@ -14,7 +14,7 @@ COPY migrations migrations
 COPY app app
 COPY deploy/fragment_review deploy/fragment_review
 COPY deploy/fragment_live deploy/fragment_live
-COPY deploy/fragment_signer/__init__.py deploy/fragment_signer/owner_store.py deploy/fragment_signer/purchase.py deploy/fragment_signer/
+COPY deploy/fragment_signer/__init__.py deploy/fragment_signer/owner_store.py deploy/fragment_signer/purchase.py deploy/fragment_signer/fee_policy.py deploy/fragment_signer/
 RUN chmod -R a+rX app migrations deploy && chmod a+r alembic.ini pyproject.toml
 USER 10001:10001
 FROM base AS verify

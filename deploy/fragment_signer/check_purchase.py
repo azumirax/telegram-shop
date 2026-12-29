@@ -119,7 +119,22 @@ def sample(
     plan = Plan(
         s, Identity(19, case.payer), invoice, expected, fee, 37, case.now, 10**9
     )
-    return plan, case.info
+    return replace(plan, storage_fee=0), case.info
+
+
+def renewed_plan(plan: Plan, storage: int = 1) -> Plan:
+    estimate = payment_fee(
+        plan.invoice,
+        plan.expected,
+        plan.identity.payer,
+        seqno=plan.seqno,
+        synced=plan.synced,
+        balance=plan.balance,
+        fee=plan.estimate.fee_nanoton + 1,
+        checked=plan.estimate.checked_at,
+        expires=plan.estimate.valid_until,
+    )
+    return replace(plan, estimate=estimate, storage_fee=storage)
 
 
 def trace(plan: Plan) -> tuple[dict[str, object], dict[str, object]]:
@@ -325,8 +340,17 @@ class OwnerTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises((ValueError, Stop)):
             owner_sign.checked_packet(item, packet + b"trailing")
         from .device import validate
+        from .terminal import signing_allowed
 
-        validate(owner_sign.device_request(item))
+        shown = owner_sign.device_request(item)
+        validate(shown)
+        current = owner_sign.device_request(replace(item, plan=renewed_plan(plan)))
+        signing_allowed(shown, current, 0, 1)
+        for original, storage in ((0, 0), (0, False), (None, 1), (0, 155)):
+            with self.assertRaises(PermissionError):
+                signing_allowed(shown, current, original, storage)  # type: ignore[arg-type]
+        with self.assertRaises(PermissionError):
+            signing_allowed(shown | {"cap": 5401}, current, 0, 1)
 
     async def test_chain_requires_both_finalized_transactions(self) -> None:
         plan, _ = sample()
@@ -428,7 +452,10 @@ async def exercise(engine: AsyncEngine, worker: AsyncEngine) -> None:
     offline.assert_not_awaited()
     assert await store.abandon(item.payment, cancel=True) == Stage.FAILED
     item, info = await make()
-    item = await store.authorize(item, item.plan, item.decision)
+    with tests.assertRaises(Stop):
+        await store.authorize(item, renewed_plan(item.plan, 0), item.decision)
+    item = await store.authorize(item, renewed_plan(item.plan), item.decision)
+    assert item.plan.storage_fee == 1 and item.plan.estimate.fee_nanoton == 154
     assert await Dispatcher(shop, Sales(data)).pending(None) is None
     dummy = b"offline-test-only"
     with (

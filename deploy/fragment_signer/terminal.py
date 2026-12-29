@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from . import device, vault_admin
+from .fee_policy import valid_storage, within_authorization
 
 ROOT = Path("/opt/starino-fragment-vault")
 STATE = Path("/var/lib/starino-fragment")
@@ -55,8 +56,9 @@ def prompt(word: str, until: float) -> bool:
     return os.read(0, 128) == (word + "\n").encode() and time.time() < until
 
 
-def show(request: dict[str, Any]) -> bool:
+def show(request: dict[str, Any], storage: int) -> bool:
     device.validate(request)
+    require(type(storage) is int and valid_storage(request["fee"], storage))
     left = int(request["valid_until"] - time.time())
     if left <= 15:
         return False
@@ -67,24 +69,32 @@ Mainnet -239 | {request["network_source"]} | V5R1
 Verified destination {request["destination"]}
 Price {ton(request["amount"])} TON | Library fee 0
 Estimated network fee {ton(request["fee"])} TON
+Storage included {ton(storage)} TON
 Estimated total {ton(request["amount"] + request["fee"])} TON
 Maximum network fee {ton(request["fee_cap"])} TON | Maximum total {ton(request["cap"])} TON
 Available {ton(request["balance"])} TON
 Invoice valid for {left}s. Please decide within {left - 14}s.
-The same invoice will be checked again. Any higher fee or changed terms stop the purchase.""",
+BUY allows time-based storage fee changes within these limits.
+Any increase in other fees or change to the invoice or wallet stops the purchase.""",
         flush=True,
     )
     return prompt("BUY", request["valid_until"] - 14)
 
 
-def signing_allowed(shown: dict[str, Any], current: dict[str, Any]) -> None:
+def signing_allowed(
+    shown: dict[str, Any], current: dict[str, Any], shown_storage: int, storage: int
+) -> None:
     device.validate(current)
     renewable = {"fee", "synced", "checked", "expires", "payment_digest"}
     for k in set(shown) | set(current):
         if k not in renewable:
             require(shown[k] == current[k])
     require(
-        current["fee"] <= shown["fee"]
+        type(shown_storage) is int
+        and type(storage) is int
+        and within_authorization(
+            shown["fee"], shown_storage, current["fee"], storage, shown["fee_cap"]
+        )
         and current["checked"] >= shown["checked"]
         and current["synced"] >= shown["synced"]
     )
@@ -216,16 +226,24 @@ def run(action: str) -> None:
             if event == "approve":
                 require(action == "buy" and approved is None)
                 request = message["request"]
-                if show(request):
-                    approved = request
+                if show(request, message["storage"]):
+                    approved = request, message["storage"]
                     reply({"permit": message["decision"]})
                 else:
                     reply({"cancel": True})
             elif event == "sign":
                 require(action == "buy" and approved is not None)
                 assert approved is not None
-                signing_allowed(approved, message["request"])
+                signing_allowed(
+                    approved[0], message["request"], approved[1], message["storage"]
+                )
                 approved = None
+                print(
+                    "Rechecked network fee",
+                    ton(message["request"]["fee"]),
+                    "TON",
+                    flush=True,
+                )
                 # اگر نشست SSH همین‌جا قطع شود، پایش مجدد فقط وضعیت را می‌خواند.
                 PENDING.touch(mode=0o600, exist_ok=False)
                 reply(sign(message["request"]))
