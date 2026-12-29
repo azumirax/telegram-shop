@@ -69,6 +69,7 @@ class Local:
         self.lost = True
         self.reject = False
         self.interrupt = False
+        self.revoke = False
         self.wrong = False
         self.seqno = 7
 
@@ -183,6 +184,8 @@ class Local:
         self.signatures.add(ref)
         if self.interrupt:
             raise asyncio.CancelledError
+        if self.revoke:
+            self.connection.revoke()
         return bytes.fromhex("b5ee9c72") + digest(ref) * 3
 
     def verify_packet(self, plan: Plan, packet: bytes) -> bytes:
@@ -436,6 +439,15 @@ async def exercise(engine: AsyncEngine) -> None:
             await first.process(interrupted) == Stage.FAILED
             and await balance() == before
         )
+        # ورود به مرحلهٔ امضا پیش از ابطال نشست مجوز پخش بسته را حفظ نمی‌کند.
+        await quote(units=50)
+        revoked = await c.accept(0)
+        local.revoke = True
+        assert await other.process(revoked) == Stage.FAILED
+        assert len(local.sent) == 4 and len(local.signatures) == 6
+        assert await balance() == before
+        local.revoke = False
+        local.connection.authorize(expires_at=int(time.time()) + 600)
         racing = await quote(units=50)
         result = await asyncio.gather(confirm(racing), cancel(racing))
         assert result[0] == result[1] and result[0] in {Stage.RESERVED, Stage.CANCELLED}

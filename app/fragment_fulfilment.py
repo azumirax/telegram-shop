@@ -210,6 +210,8 @@ class Market:
             or plan.expected.sender_address != self.service.identity.payer.address
         ):
             raise ConflictError
+        # خواندن کیف و برآورد بیرون از قفل نشست انجام شده‌اند.
+        self.service.session.connection.check()
         plan.check(int(now.timestamp()))
 
     async def _send(self, worker: Dispatcher, sale: Sale) -> None:
@@ -252,6 +254,7 @@ class Market:
                 },
             )
         # هیچ مسیر بازیابی مجاز به بازگشت به امضا یا ارسال نیست.
+        self.service.session.connection.check()
         async with asyncio.timeout(self.service.session.connection.timeout):
             packet = await self.supplier.sign_once(plan)
         signed = self.supplier.verify_packet(plan, packet)
