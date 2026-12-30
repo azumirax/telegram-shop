@@ -28,5 +28,11 @@ COPY deploy/fragment_signer/owner_recovery.py deploy/fragment_signer/owner_sign.
 RUN chmod -R a+rX deploy/fragment_signer
 USER 10001:10001
 CMD ["python","-E","-s","-B","-m","deploy.fragment_signer.owner_worker"]
+FROM base AS market
+USER root
+COPY deploy/fragment_signer/customer.py deploy/fragment_signer/broadcast.py deploy/fragment_signer/chain.py deploy/fragment_signer/
+RUN chmod -R a+rX deploy/fragment_signer
+USER 10001:10001
+CMD ["python","-E","-s","-B","-m","deploy.fragment_live.broker"]
 FROM base AS runtime
 CMD ["python","-E","-s","-B","-m","deploy.fragment_live","monitor"]

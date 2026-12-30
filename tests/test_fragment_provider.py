@@ -1,8 +1,10 @@
 """کارگزار داخلی مسیر واقعی ندارد و درخواست پیگیری اجازهٔ ارسال نمی‌دهد."""
 
 import asyncio
+import os
 import secrets
 from dataclasses import asdict
+from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 from uuid import uuid4
 
@@ -11,6 +13,7 @@ from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app import fragment_provider as provider
+from app.fragment_fulfilment import Market
 from app.fragment_sales import Offer, Proposal, Recipient
 from app.fragment_source import Product
 from app.fragment_source.connection import Unavailable
@@ -25,7 +28,7 @@ def test_sandbox_uses_the_common_service_without_remote_calls() -> None:
         )
         key = SecretStr(secrets.token_hex(32))
         market = provider.build_market(shop, key, sandbox=True)
-        assert isinstance(market, provider.Market)
+        assert isinstance(market, Market)
         assert market.worker().sales.sandbox and market.sandbox
         assert await provider.readiness(shop, key, sandbox=True) == ()
         with patch.object(provider, "request", side_effect=AssertionError):
@@ -87,5 +90,35 @@ def test_real_market_requires_configured_peer_and_separates_follow() -> None:
             call.assert_awaited_with({"action": "follow", "key": str(order)})
             call.return_value = {"issues": ["private_text"]}
             assert await provider.readiness(shop, key, sandbox=False) == ("broker",)
+
+    asyncio.run(scenario())
+
+
+def test_private_socket_rejects_wrong_uid_before_writing(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        path = str(tmp_path / "broker.sock")
+        messages: list[bytes] = []
+
+        async def receive(
+            reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+        ) -> None:
+            payload = await reader.readline()
+            if payload:
+                messages.append(payload)
+                writer.write(b'{"issues":[]}\n')
+                await writer.drain()
+            writer.close()
+            await writer.wait_closed()
+
+        server = await asyncio.start_unix_server(receive, path)
+        async with server:
+            with pytest.raises(Unavailable):
+                await provider.request(
+                    path, os.geteuid() + 1, {"action": "ready"}, seconds=1
+                )
+            assert await provider.request(
+                path, os.geteuid(), {"action": "ready"}, seconds=1
+            ) == {"issues": []}
+            assert len(messages) == 1
 
     asyncio.run(scenario())

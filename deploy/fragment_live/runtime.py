@@ -1,4 +1,4 @@
-"""یک نویسنده، یک حساب و یک صف اعلان روی پایگاه مجزای آزمایش."""
+"""یک نویسنده، یک حساب و یک صف اعلان در دامنهٔ همان فرایند."""
 
 import asyncio
 import json
@@ -87,11 +87,19 @@ async def _target(console: Console, *, lookup: bool) -> str:
 
 
 class Runtime:
-    def __init__(self, shop: Shop, profiles: Profiles):
+    def __init__(
+        self, shop: Shop, profiles: Profiles, *, customer: PrivateData | None = None
+    ):
         self.shop = shop
         self.profiles = profiles
-        self.intents = Intents(
-            shop, PrivateData(SecretStr(credential("intents.key"))), shop.trial_owner_id
+        self.intents = (
+            Intents(shop, customer, shop.owner_id, customer_orders=True, sandbox=False)
+            if customer is not None
+            else Intents(
+                shop,
+                PrivateData(SecretStr(credential("intents.key"))),
+                shop.trial_owner_id,
+            )
         )
         self.notices = ConnectionNotices(shop)
         self.lock = asyncio.Lock()
@@ -316,10 +324,23 @@ class Runtime:
 
     def status(self) -> str:
         if not self.monitor:
-            return "owner_setup_required"
-        return f"{self.monitor.session.connection.state.value} checked={self.last} payments=off"
+            return (
+                "session_setup_required"
+                if self.intents.customer_orders
+                else "owner_setup_required"
+            )
+        mode = "customer-gated" if self.intents.customer_orders else "off"
+        return f"{self.monitor.session.connection.state.value} checked={self.last} payments={mode}"
 
     async def execute(self, console: Console, action: str) -> None:
+        if self.intents.customer_orders and action not in {
+            "status",
+            "check",
+            "refresh",
+            "login",
+            "revoke",
+        }:
+            raise Unavailable("changed")
         if action == "status":
             await console.send(self.status(), "ok")
             return

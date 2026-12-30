@@ -1,0 +1,142 @@
+"""دستگاه مشتری روی سوکت systemd. بدون شبکه، نشست، پایگاه یا دسترسی از ربات."""
+
+import asyncio
+import base64
+import logging
+import os
+import resource
+import socket
+import sys
+import time
+from hashlib import sha256
+from pathlib import Path
+from uuid import UUID
+
+from app.fragment_fulfilment import Plan
+from app.fragment_source import Product, prepare_transaction, telegram_user_id
+from app.fragment_source.inspection import (
+    FeeEstimate,
+    InvoiceExpectation,
+    PaymentEvidence,
+)
+from deploy.fragment_live.market_rpc import AUTH_UID, DEVICE, reply
+from deploy.fragment_review import destinations
+
+from . import device, key_vault
+from .customer import _restore
+from .purchase import check
+
+_MARKS = Path("/var/lib/starino-customer-issued")
+_CREDS = Path("/run/credentials/starino-customer-device.service")
+
+
+def verify(query: dict[str, object]) -> Plan:
+    check(
+        query.keys() == {"action", "expected", "plan"} and query["action"] == "sign",
+        "scope",
+    )
+    raw = query["plan"]
+    check(raw.keys() == {"invoice", "request", "estimate", "evidence"}, "scope")
+    expected = dict(query["expected"])
+    expected["payment"] = UUID(expected["payment"])
+    expected["product"] = Product(**expected["product"])
+    expected["allowed_destinations"] = tuple(expected["allowed_destinations"])
+    q = InvoiceExpectation(**expected)
+    check(
+        q.allowed_destinations == destinations()
+        and telegram_user_id(q.telegram_id) == q.telegram_id
+        and q.total_limit_nanoton == q.payment_nanoton + q.fee_limit_nanoton,
+        "scope",
+    )
+    fee = dict(raw["estimate"])
+    fee["digest"] = bytes.fromhex(fee["digest"])
+    invoice = prepare_transaction(
+        raw["invoice"],
+        product=q.product,
+        req_id=raw["request"],
+        sender_address=q.sender_address,
+        payment_nanoton=q.payment_nanoton,
+        now=int(time.time()),
+    )
+    plan = Plan(invoice, q, FeeEstimate(**fee), PaymentEvidence(**raw["evidence"]))
+    plan.check(int(time.time()))
+    return plan
+
+
+def _consume(path: Path, payment: UUID) -> None:
+    with key_vault._open_dir(key_vault._systemd_state(path)) as fd:
+        name = sha256(b"starino:customer:consumed:v1:" + payment.bytes).hexdigest()
+        marker = os.open(
+            name, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o400, dir_fd=fd
+        )
+        os.close(marker)
+        os.fsync(fd)
+
+
+def execute(query: dict[str, object]) -> dict[str, object]:
+    if query == {"action": "check"}:
+        key_vault._run("check", key_vault._systemd_state(key_vault._STATE), _CREDS)
+        _, _, address = key_vault._credentials(_CREDS)
+        return {"sender": sha256(("0:" + address.hex()).encode()).hexdigest()}
+    plan = verify(query)
+    proof, fee = plan.evidence, plan.estimate
+    payer, body = _restore(plan.invoice, plan.expected, fee, proof)
+    check(
+        payer.address == proof.sender and payer.public_key == proof.public_key,
+        "wallet_changed",
+    )
+    _consume(_MARKS, plan.expected.payment)
+    packet = device._seal_checked(
+        body,
+        {
+            "sender": proof.sender,
+            "public_key": proof.public_key,
+            "checked": fee.checked_at,
+            "synced": proof.synced,
+            "expires": fee.valid_until,
+            "valid_until": plan.invoice.valid_until,
+        },
+        key_vault._STATE,
+        _CREDS,
+    )
+    return {"packet": base64.b64encode(packet).decode("ascii")}
+
+
+async def main() -> None:
+    logging.disable(logging.CRITICAL)
+    os.umask(0o077)
+    check(
+        sys.platform == "linux"
+        and sys.flags.isolated == 1
+        and len(sys.argv) == 1
+        and os.geteuid() != 0
+        and resource.getrlimit(resource.RLIMIT_CORE)[0] == 0
+        and os.environ["STATE_DIRECTORY"] == f"{key_vault._STATE}:{_MARKS}"
+        and Path(os.environ["CREDENTIALS_DIRECTORY"]) == _CREDS
+        and os.environ["LISTEN_FDS"] == "1"
+        and int(os.environ["LISTEN_PID"]) == os.getpid(),
+        "scope",
+    )
+    sock = socket.socket(fileno=3)
+    check(sock.family == socket.AF_UNIX and sock.getsockname() == DEVICE, "scope")
+    lock = asyncio.Lock()
+
+    async def handle(message: dict[str, object]) -> dict[str, object]:
+        async with lock:
+            return await asyncio.to_thread(execute, message)
+
+    async def process(
+        reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> None:
+        await reply(reader, writer, AUTH_UID, handle)
+
+    server = await asyncio.start_unix_server(process, sock=sock, limit=16384)
+    async with server:
+        await server.serve_forever()
+
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(main())
+    except Exception:  # noqa: BLE001 - جزئیات پاسخ یا نشانی منتشر نمی‌شود.
+        raise SystemExit(1) from None

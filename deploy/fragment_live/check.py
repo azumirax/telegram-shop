@@ -477,6 +477,7 @@ class LiveTests(unittest.IsolatedAsyncioTestCase):
         from deploy.fragment_live.runtime import Runtime
 
         instance = Mock(spec=Runtime)
+        instance.intents = Mock(customer_orders=False)
         instance.lock = asyncio.Lock()
         instance.monitor = Mock()
         instance.status.return_value = "ready payments=off"
@@ -599,6 +600,7 @@ class LiveTests(unittest.IsolatedAsyncioTestCase):
         ):
             self.assertEqual(command(args), "")
         instance = Mock(spec=Runtime)
+        instance.intents = Mock(customer_orders=False)
         instance.lock = asyncio.Lock()
         instance.monitor = Mock()
         instance.reviews = AsyncMock()

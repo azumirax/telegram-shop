@@ -1,0 +1,32 @@
+[Unit]
+Description=Starino private customer session directory
+After=local-fs.target systemd-tmpfiles-setup.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=starino-market
+Group=starino-market
+StateDirectory=starino-market
+StateDirectoryMode=0700
+RuntimeDirectory=starino-market-session
+RuntimeDirectoryMode=0700
+LoadCredentialEncrypted=fragment-session.key:/etc/credstore.encrypted/starino-market-session.cred
+ExecStart=/usr/bin/install -d -m 0700 /var/lib/starino-market/session
+ExecStart=/usr/bin/install -m 0400 %d/fragment-session.key /run/starino-market-session/fragment-session.key
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=yes
+PrivateNetwork=yes
+PrivateDevices=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX
+ProtectSystem=strict
+ProtectHome=yes
+CapabilityBoundingSet=
+RestrictSUIDSGID=yes
+StandardOutput=null
+StandardError=null
+
+[Install]
+WantedBy=multi-user.target

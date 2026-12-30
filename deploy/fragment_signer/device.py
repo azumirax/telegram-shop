@@ -269,7 +269,11 @@ def validate(request: dict[str, object]) -> None:
 
 
 def _seal(data: dict[str, Any], state: Path, creds: Path) -> bytes:
-    body = _validate(data)
+    return _seal_checked(_validate(data), data, state, creds)
+
+
+def _seal_checked(body: Cell, data: dict[str, Any], state: Path, creds: Path) -> bytes:
+    """مرز داخلی دستگاه پس از ساخت مستقل بدنه در یکی از دو مسیر اعتبارسنجی."""
     with key_vault._open_dir(key_vault._systemd_state(state)) as fd:
         _require(set(os.listdir(fd)) == {key_vault._FILE})
         cipher, aad, address = key_vault._credentials(creds)

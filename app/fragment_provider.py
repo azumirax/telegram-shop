@@ -110,7 +110,10 @@ class RemoteMarket:
     async def _call(self, message: dict[str, object]) -> dict[str, object]:
         if not self.shop.production_allowed:
             raise Unavailable("offline")
-        directory = await asyncio.to_thread(Path(BROKER).parent.lstat)
+        try:
+            directory = await asyncio.to_thread(Path(BROKER).parent.lstat)
+        except OSError:
+            raise Unavailable("offline") from None
         if (
             not stat.S_ISDIR(directory.st_mode)
             or directory.st_uid in {0, APP_UID}
