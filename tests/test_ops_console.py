@@ -37,7 +37,7 @@ def status() -> dict[str, object]:
         "queued": 3,
         "audience_count": 0,
         "quarantine": False,
-        "schema": "0021",
+        "schema": "0022",
         "reasons": ["موجودی کافی نیست", "private=synthetic"],
     }
 
@@ -683,3 +683,112 @@ def test_retained_proxy_start_keeps_the_installed_mount(host: Host) -> None:
     ):
         menu.service(replace(host, https=True, retained_env="/proc/1/fd/7"))
     operate.assert_called_once_with("panel-proxy", "start", recreate=False)
+
+
+def test_retained_market_separate_settings_and_service_guards(host: Host) -> None:
+    from deploy.operations import retained
+
+    market = replace(host, market=True, retained_env="/proc/1/fd/5")
+    path = host.root / "market.env"
+    path.write_bytes(b"MARKET_AUTHORITY_PASSWORD=" + b"a" * 64 + b"\n")
+    path.chmod(0o600)
+    with (
+        patch("deploy.operations.host.INPUT", host.root / "install.json"),
+        patch("deploy.operations.host.protect"),
+    ):
+        assert market.compose.count("--env-file") == 2
+        approval = host.root / "production.env"
+        approval.write_text("SHOP_PRODUCTION_ALLOWED=true\n")
+        with pytest.raises(PermissionError):
+            _ = market.compose
+        approval.write_text(
+            "SHOP_ENVIRONMENT=production\nSHOP_PRODUCTION_ALLOWED=true\n"
+        )
+        assert market.compose.count("--env-file") == 3
+        approval.unlink()
+        assert str(path) in market.compose and "a" * 64 not in str(market.compose)
+        assert "deploy/retained.yaml" in market.compose
+        for line in (
+            "COMPOSE_FILE=/tmp/bad",
+            "SHOP_PRODUCTION_ALLOWED=true",
+            "MARKET_FEE_CAP_NANO=0",
+            "MARKET_BROKER_PASSWORD=$OTHER",
+        ):
+            path.write_text(line)
+            with pytest.raises(ValueError):
+                retained.market_settings(path)
+        path.write_bytes(b"")
+        with pytest.raises(PermissionError):
+            credentials.save(market, b"", "SHOP_DB_PASSWORD", "b" * 64)
+        with (
+            patch.object(Host, "processes", return_value={"bot": ("running", "")}),
+            patch.object(Host, "command"),
+            patch.object(credentials, "_codec", return_value=b"encrypted"),
+        ):
+            credentials.save(market, b"", "MARKET_FEE_CAP_NANO", "123456")
+            assert path.read_bytes().strip() == b"MARKET_FEE_CAP_NANO=123456"
+            assert not (host.root / ".env").exists()
+
+    db = {"postgres": ("running", "healthy")}
+    ready = {**db, "market-authority": ("running", "healthy")}
+    both = {**ready, "market-broker": ("running", "healthy")}
+    with (
+        patch.object(Host, "processes", side_effect=[db, ready, both, both, both]),
+        patch.object(Host, "command") as request,
+        patch.object(Host, "rpc", return_value={"mode": "test", "pending": 1}),
+        patch("deploy.operations.host.run"),
+    ):
+        with pytest.raises(Unavailable, match="dependencies"):
+            market.operate("market-broker", "start")
+        market.operate("market-broker", "start")
+        assert request.call_count == 1 and request.call_args.args[-1] == "market-broker"
+        assert (
+            "--no-deps" in request.call_args.args
+            and "--no-build" in request.call_args.args
+        )
+        with pytest.raises(Unavailable, match="dependents"):
+            market.operate("market-authority", "stop")
+        with pytest.raises(Unavailable, match="pending"):
+            market.operate("market-broker", "stop")
+        assert request.call_count == 1
+    for account in (host, replace(market, owner=False)):
+        with pytest.raises(PermissionError):
+            account.session("login")
+        with pytest.raises(PermissionError):
+            account.signer("stop")
+        with pytest.raises(PermissionError):
+            account.market_inspect()
+
+
+def test_supply_report_filters_private_text(
+    host: Host, capsys: pytest.CaptureFixture[str]
+) -> None:
+    result: dict[str, Any] = {
+        "rate": True,
+        "rate_toman": "123456.2",
+        "rate_at": 1700000000,
+        "cost_toman": 0,
+        "signing": False,
+        "private": "private-user",
+    }
+    for term in (50, 3, 6, 12):
+        result["stars" if term == 50 else f"premium_{term}"] = {
+            "units": term,
+            "issues": ["session", "private-user"],
+            "recipient": "private-user",
+        }
+    with patch.object(Host, "market_inspect", return_value=result):
+        menu.supply(replace(host, market=True))
+    out = capsys.readouterr().out
+    assert all(
+        title in out
+        for title in (
+            "Stars 50",
+            "Premium 3",
+            "Premium 6",
+            "Premium 12",
+            "Signing off",
+            "123456.2",
+        )
+    )
+    assert "private-user" not in out

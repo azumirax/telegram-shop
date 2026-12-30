@@ -24,6 +24,7 @@ class Report(BaseModel):
     reasons: list[str]
     products: dict[ServiceKind, tuple[str, ...]] = {}
     policy_revision: int = 0
+    checks: dict[str, bool] = {}
 
     @property
     def ready(self) -> set[ServiceKind]:
@@ -47,43 +48,41 @@ class Change(BaseModel):
 async def issues(shop: Shop, settings: Settings) -> Report:
     errors = []
     if not shop.production_allowed:
-        return Report(reasons=["production"])
+        errors.append("production")
     if not settings.data_key.get_secret_value():
         return Report(reasons=["data_key"])
     async with shop.engine.begin() as db:
         if (await control(db)).quarantine:
             return Report(reasons=["quarantine"])
         policy = (await load_policy(db)).rules
-        if not (
+        phone = bool(
             settings.phone_ready
             and policy.sms.template_id
             and await sms_enabled(db)
             and policy.phone_limit
-        ):
+            and not (await _load(db, "sms"))["throttled"]
+        )
+        if not phone:
             errors.append("phone")
         gateway = await _load(db, "gateway")
-        if not (
-            policy.minimum
-            and policy.maximum
-            and (
-                (
-                    Method.CARD in policy.methods
-                    and (await destination(db, settings.data_key)).ready
-                )
-                or (
-                    Method.GATEWAY in policy.methods
-                    and gateway["enabled"]
-                    and gateway["gateway"].get("merchant")
-                    and gateway["last_test_result"] == "ok"
-                    and gateway["gateway"].get("environment") == "production"
-                    and not gateway["throttled"]
-                    and gateway["key_id"]
-                    and gateway["return_id"]
-                    and gateway["webhook_id"]
-                    and settings.panel_origin.startswith("https://")
-                )
-            )
-        ):
+        card = (
+            Method.CARD in policy.methods
+            and (await destination(db, settings.data_key)).ready
+        )
+        online = bool(
+            Method.GATEWAY in policy.methods
+            and gateway["enabled"]
+            and gateway["gateway"].get("merchant")
+            and gateway["last_test_result"] == "ok"
+            and gateway["gateway"].get("environment") == "production"
+            and not gateway["throttled"]
+            and gateway["key_id"]
+            and gateway["return_id"]
+            and gateway["webhook_id"]
+            and settings.panel_origin.startswith("https://")
+        )
+        deposit = bool(policy.minimum and policy.maximum and (card or online))
+        if not deposit:
             errors.append("deposit")
         version = await current(db, sandbox=False)
         stock = await inventory(db, LIVE_WALLET)
@@ -91,6 +90,7 @@ async def issues(shop: Shop, settings: Settings) -> Report:
             errors.append("inventory")
     return Report(
         reasons=errors,
+        checks={"phone": phone, "card": card, "gateway": online, "deposit": deposit},
         policy_revision=version.revision,
         products=await product_status(shop, settings.data_key, version),
     )

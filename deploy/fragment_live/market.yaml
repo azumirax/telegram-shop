@@ -13,7 +13,7 @@ x-market-service: &service
   pids_limit: 64
   cpus: 0.80
   tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=8m,mode=1777"]
-  restart: on-failure
+  restart: unless-stopped
   depends_on:
     migrate:
       condition: service_completed_successfully
@@ -65,7 +65,7 @@ services:
     environment:
       <<: *environment
       SHOP_MARKET_DB_PASSWORD: ${MARKET_BROKER_PASSWORD:-}
-      MARKET_FEE_CAP_NANO: ${MARKET_FEE_CAP_NANO:?}
+      MARKET_FEE_CAP_NANO: ${MARKET_FEE_CAP_NANO:-}
       CREDENTIALS_DIRECTORY: /run/session
       REQUEST_TIMEOUT: "25"
       REQUEST_SPACING: "1.25"

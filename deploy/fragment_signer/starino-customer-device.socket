@@ -1,5 +1,6 @@
 [Unit]
 Description=Starino customer device, dedicated authority only
+Before=docker.service
 
 [Socket]
 ListenStream=/run/starino-device/sign.sock

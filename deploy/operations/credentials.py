@@ -27,6 +27,7 @@ LABELS = {
     "SHOP_REDIS_PASSWORD": "Cache password",
     "MARKET_BROKER_PASSWORD": "Broker database password",
     "MARKET_AUTHORITY_PASSWORD": "Authority database password",
+    "MARKET_FEE_CAP_NANO": "Network fee limit (nanoton)",
 }
 DATABASE = {
     "MARKET_BROKER_PASSWORD": "market_broker",
@@ -78,6 +79,9 @@ def encode(key: str, raw: str, values: dict[str, str], *, revoke: bool) -> str:
         return hash_password(raw)
     if key.endswith("_ID"):
         if not re.fullmatch(r"[1-9][0-9]{0,15}", raw) or int(raw) >= 2**52:
+            raise ValueError
+    elif key == "MARKET_FEE_CAP_NANO":
+        if not re.fullmatch(r"[1-9][0-9]{0,18}", raw) or int(raw) >= 2**63:
             raise ValueError
     elif key == "SHOP_BOT_TOKEN":
         if not re.fullmatch(r"[1-9][0-9]{4,15}:[A-Za-z0-9_-]{30,128}", raw):
@@ -223,11 +227,12 @@ def rollback_key(host: Host) -> str:
     return str(item["key"])
 
 
-def _offline(host: Host) -> None:
+def _offline(host: Host, key: str) -> None:
     if any(
         phase not in ("created", "exited")
         for name, (phase, _) in host.processes().items()
         if name not in ("postgres", "redis", "panel-proxy")
+        and (not key.startswith("MARKET_") or name.startswith("market-"))
     ):
         raise Unavailable
 
@@ -235,18 +240,20 @@ def _offline(host: Host) -> None:
 def resume(host: Host) -> None:
     """A hard reboot during rotation must not leave .env and a dependency out of sync."""
     host.require_owner()
-    _offline(host)
     pending = host.state / "pending"
     marker = json.loads(pending.read_bytes())
     key = marker["key"]
-    raw, values = read(host.root / ".env")
+    raw, values = read(host.settings_file)
     if (
         key not in LABELS
+        or host.retained_env
+        and not key.startswith("MARKET_")
         or hashlib.sha256(raw).hexdigest() not in marker["digests"]
         or key.startswith("MARKET_")
         and not host.market
     ):
         raise ValueError
+    _offline(host, key)
     host.command("config", "--quiet")
     _apply(host, key, values.get(key, ""))
     pending.unlink()
@@ -263,7 +270,9 @@ def save(
 ) -> None:
     """The caller owns the shared operation lock. Refuse a stale target and active consumers."""
     host.require_owner()
-    path = host.root / ".env"
+    if host.retained_env and not key.startswith("MARKET_"):
+        raise PermissionError
+    path = host.settings_file
     prior, values = read(path)
     if key not in LABELS or not hmac.compare_digest(expected, prior):
         raise ValueError
@@ -272,7 +281,7 @@ def save(
     pending = host.state / "pending"
     if pending.exists():
         raise Unavailable
-    _offline(host)
+    _offline(host, key)
     previous = host.state / "previous.cred"
     counter = host.state / "generation"
     generation = revision(host) + 1
@@ -291,7 +300,7 @@ def save(
         value = item["old"]
     else:
         value = encode(key, raw, values, revoke=revoke)
-    if key.startswith("MARKET_"):
+    if key.startswith("MARKET_") and key in DATABASE:
         _market_check(host, key, enabled=bool(old))
     if (
         (key in DATABASE or key == "SHOP_REDIS_PASSWORD")

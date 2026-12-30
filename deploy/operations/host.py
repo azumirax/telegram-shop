@@ -28,6 +28,8 @@ SERVICES = {
     "market-authority": "Market authority",
 }
 NEEDS = {
+    "market-authority": ("postgres",),
+    "market-broker": ("postgres", "market-authority"),
     "api": ("postgres", "redis"),
     "bot": ("api", "postgres", "redis"),
     "panel-proxy": ("api",),
@@ -37,6 +39,8 @@ ACTIONS = {"start": "Start", "stop": "Stop", "restart": "Restart"}
 WINDOWS = {"5m": "5 minutes", "1h": "1 hour", "24h": "24 hours"}
 LEVELS = {"all": "All", "warning": "Warnings and errors", "error": "Errors"}
 UNITS = {
+    "starino-market-runtime.service": "Customer session storage",
+    "starino-customer-device.service": "Customer signer",
     "starino-customer-device.socket": "Customer signer socket",
     "starino-backup.timer": "Backup timer",
     "starino-fragment.service": "Fragment session monitor",
@@ -151,15 +155,15 @@ class Host:
             raise PermissionError
         env, directory = "", None
         if kept := config.get("retained"):
-            if (
-                config["project"] != retained.PROJECT
-                or config["market"]
-                or os.path.lexists(root / ".env")
-            ):
+            if config["project"] != retained.PROJECT or os.path.lexists(root / ".env"):
                 raise PermissionError
             base = Path(kept["base"])
             env = retained.environment(
-                base, config["owner"], kept["env"], kept["commit"]
+                base,
+                config["owner"],
+                kept["env"],
+                kept["commit"],
+                market=config["market"],
             )
             directory = retained.device(base)
         return cls(
@@ -184,6 +188,17 @@ class Host:
         )
 
     @property
+    def settings_file(self) -> Path:
+        if self.retained_env:
+            if not self.market:
+                raise PermissionError
+            path = INPUT.with_name("market.env")
+            protect(path, private=True)
+            retained.market_settings(path)
+            return path
+        return self.root / ".env"
+
+    @property
     def compose(self) -> list[str]:
         prefix = [DOCKER, "compose", "-p", self.project, "-f", "compose.yaml"]
         if self.https:
@@ -193,6 +208,18 @@ class Host:
         if self.retained_env:
             prefix += ["--env-file", self.retained_env, "-f", "deploy/retained.yaml"]
         if self.market:
+            if self.retained_env:
+                prefix += ["--env-file", str(self.settings_file)]
+                # Separate system approval. Neither market.env nor the menu can
+                # promote a staging process. New containers must pass Settings too.
+                approval = INPUT.with_name("production.env")
+                if os.path.lexists(approval):
+                    protect(approval, private=True)
+                    if approval.read_bytes() != (
+                        b"SHOP_ENVIRONMENT=production\nSHOP_PRODUCTION_ALLOWED=true\n"
+                    ):
+                        raise PermissionError
+                    prefix += ["--env-file", str(approval)]
             prefix += [
                 "-f",
                 "compose.market.yaml",
@@ -301,7 +328,7 @@ class Host:
             "-m",
             "app." + module,
             data=json.dumps(payload).encode() + b"\n",
-            timeout=50,
+            timeout=100 if module == "sales_admin" else 50,
         )
         result = json.loads(raw)
         if not isinstance(result, dict) or (
@@ -398,17 +425,107 @@ class Host:
                 termios.tcsetattr(0, termios.TCSAFLUSH, previous_tty)
         say(RESULTS[seen], "ok")
 
-    def operate(self, service: str, action: str, *, recreate: bool = False) -> None:
+    def market_inspect(self) -> dict[str, Any]:
+        self.require_owner()
+        if not self.market:
+            raise PermissionError
+        raw = self.command(
+            "exec",
+            "-T",
+            "market-broker",
+            "python",
+            "-E",
+            "-s",
+            "-B",
+            "-m",
+            "deploy.fragment_live",
+            "inspect",
+            timeout=110,
+        )
+        result = json.loads(raw)
+        if not isinstance(result, dict):
+            raise Unavailable
+        return result
+
+    def session(self, action: str) -> None:
         self.require_owner()
         if (
-            service not in self.services
-            or service.startswith("market-")
-            or action not in ACTIONS
+            not self.market
+            or not private_terminal()
+            or action
+            not in (
+                "login",
+                "refresh",
+                "check",
+                "revoke",
+                "inspect-user",
+            )
         ):
+            raise PermissionError
+        self.verify_project()
+        # The dedicated console handles hidden input and the local login QR.
+        # No shell, credentials, user-provided arguments or captured transcript.
+        previous = termios.tcgetattr(0)
+        try:
+            result = subprocess.run(
+                [
+                    *self.compose,
+                    "exec",
+                    "market-broker",
+                    "python",
+                    "-E",
+                    "-s",
+                    "-B",
+                    "-m",
+                    "deploy.fragment_live",
+                    action,
+                ],
+                cwd=self.root,
+                timeout=900,
+                check=False,
+                stderr=subprocess.DEVNULL,
+            )
+            if result.returncode:
+                raise Unavailable("session")
+        except (OSError, subprocess.SubprocessError):
+            raise Unavailable("session") from None
+        finally:
+            termios.tcsetattr(0, termios.TCSAFLUSH, previous)
+
+    def signer(self, action: str) -> None:
+        self.require_owner()
+        if not self.market or action not in ACTIONS:
+            raise PermissionError
+        if self.processes().get("market-authority", ("", ""))[0] not in (
+            "",
+            "created",
+            "exited",
+        ):
+            raise Unavailable("dependents")
+        unit = "starino-customer-device."
+
+        def system(*args: str) -> None:
+            run(self.root, ["/usr/bin/systemctl", *args], timeout=40)
+
+        if action == "stop":
+            system("disable", "--now", unit + "socket")
+            system("stop", unit + "service")
+            if Path("/run/starino-device/sign.sock").exists():
+                raise Unavailable
+            return
+        if action == "start":
+            system("enable", "--now", unit + "socket")
+        system(action, unit + "service")
+        for suffix in ("socket", "service"):
+            system("is-active", "--quiet", unit + suffix)
+
+    def operate(self, service: str, action: str, *, recreate: bool = False) -> None:
+        self.require_owner()
+        if service not in self.services or action not in ACTIONS:
             raise ValueError
         if (
             action != "stop"
-            and service in ("api", "bot")
+            and (service in ("api", "bot") or service in retained.MARKET)
             and (self.state / "pending").exists()
         ):
             raise Unavailable("settings")
@@ -436,16 +553,31 @@ class Host:
             for child, deps in NEEDS.items()
         ):
             raise Unavailable("dependents")
-        if (
-            service == "bot"
-            and action != "start"
-            and self.rpc("sales_admin", {"action": "control"}).get("mode") != "stopped"
-        ):
-            raise Unavailable("stop_sales")
-        if recreate:
+        if service in retained.MARKET and action != "stop":
+            for unit in (
+                "starino-market-runtime.service",
+                "starino-customer-device.socket",
+            ):
+                run(self.root, ["/usr/bin/systemctl", "is-active", "--quiet", unit])
+        if (service == "bot" or service in retained.MARKET) and action != "start":
+            state = self.rpc("sales_admin", {"action": "control"})
+            if state.get("mode") != "stopped" and not (
+                service in retained.MARKET and state.get("mode") == "test"
+            ):
+                raise Unavailable("stop_sales")
+            if service in retained.MARKET and (
+                state.get("queued") or state.get("pending")
+            ):
+                raise Unavailable("pending")
+        if recreate or (service in retained.MARKET and action == "start"):
             if self.retained_env and service == "panel-proxy":
                 raise PermissionError
-            if action != "start" or service not in ("api", "bot", "panel-proxy"):
+            if action != "start" or service not in (
+                "api",
+                "bot",
+                "panel-proxy",
+                *retained.MARKET,
+            ):
                 raise ValueError
             args = [
                 "up",
@@ -556,6 +688,11 @@ def overview(host: Host) -> None:
     except Unavailable:
         say("Code version unknown.", "warn")
     for unit, title in UNITS.items():
+        if (
+            unit.startswith(("starino-market-", "starino-customer-"))
+            and not host.market
+        ):
+            continue
         if host.retained_env and unit == "starino-backup.timer":
             unit = "starino-shop-backup.timer"
         try:
@@ -593,6 +730,8 @@ def overview(host: Host) -> None:
             )
             say(f"{SERVICES[svc]} - {state} / {check} / image {tag}", tone)
         for svc in host.services:
+            if svc in retained.MARKET:
+                continue
             errors = list(host.events(svc, "24h", "error"))
             if errors:
                 say("Last known error " + errors[-1], "danger")

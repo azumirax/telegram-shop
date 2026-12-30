@@ -46,6 +46,17 @@ ISSUES = {
     "changed": "Settings changed. Check the latest version and try again.",
     "settings": "Open Settings and finish the interrupted change.",
     "market": "Stop market services first using their private controls.",
+    "fee_cap": "Set the network fee limit in Settings.",
+    "limit": "Check the product and spending limits.",
+    "price": "Price unavailable. Check the session and product.",
+    "swapwallet": "No fresh toman rate from Swap Wallet. Check access.",
+    "omniston": "No current TON quote from Omniston. Check access.",
+    "retry": "Rate check paused. Wait a minute.",
+    "offline": "TON Center is offline. Check the connection.",
+    "limited": "TON Center limited requests. Wait before checking again.",
+    "stale": "Wallet data is old. Check TON Center later.",
+    "response": "Wallet data is incomplete. Check TON Center.",
+    "pending": "Review pending orders before stopping supply.",
     "already": "Service already exists. Check Status before starting it.",
     "inactive": "Service is not running. Check Status first.",
     "dependencies": "Start healthy dependencies first. See Help.",
@@ -80,6 +91,18 @@ def show(data: dict[str, Any], *, readiness: bool = True) -> list[str]:
         issue("quarantine")
     if not readiness:
         return []
+    for name, label in (
+        ("phone", "SMS verification"),
+        ("card", "Card transfer"),
+        ("gateway", "Gateway"),
+        ("deposit", "Top-up"),
+    ):
+        if name in data.get("checks", {}):
+            configured = data["checks"][name] is True
+            say(
+                label + (" - Configured" if configured else " - Check settings"),
+                "ok" if configured else "warn",
+            )
     reasons = data.get("reasons")
     if not isinstance(reasons, list):
         raise Unavailable
@@ -106,6 +129,79 @@ def show(data: dict[str, Any], *, readiness: bool = True) -> list[str]:
     return available
 
 
+def supply(host: Host) -> None:
+    """Only fixed fields and numeric values from the private read-only probe."""
+    host.require_owner()
+    say("Checking supply. No order or payment. Please wait.", "hint")
+    record = host.market_inspect()
+    for name, label in (
+        ("session", "Session"),
+        ("signer", "Signer check"),
+        ("wallet", "Mainnet wallet"),
+        ("rate", "TON rate"),
+        ("policy", "Limits"),
+        ("fee_cap", "Fee limit"),
+    ):
+        if record.get(name) is True:
+            say(label + " - OK", "ok")
+        else:
+            reason = record.get(name + "_issue")
+            if name == "wallet" and reason == "changed":
+                say("Wallet mismatch. Keep sales off and check the signer.", "danger")
+            else:
+                issue(reason or name)
+    if record.get("signing") is False:
+        say("Signing off.", "warn")
+    elif record.get("signing") is True:
+        say("Signing enabled.", "danger")
+    else:
+        say("Signing status unknown.", "warn")
+    rate = str(record.get("rate_toman"))
+    if record.get("rate") is True and re.fullmatch(
+        r"[0-9]{1,18}(?:\.[0-9]{1,18})?", rate
+    ):
+        from datetime import UTC, datetime
+
+        stamp = datetime.fromtimestamp(count(record, "rate_at"), UTC)
+        say(f"{rate} toman per TON at {stamp:%Y-%m-%d %H:%M UTC}")
+    for name, label in (
+        ("balance_nano", "On chain"),
+        ("stock_nano", "On record"),
+        ("free_nano", "Free"),
+        ("held_nano", "Held"),
+        ("reserve_nano", "Keep"),
+        ("low_nano", "Low alert"),
+        ("auto_nano", "Auto limit"),
+        ("order_nano", "Order limit"),
+    ):
+        if record.get(name) is not None:
+            whole, part = divmod(count(record, name), 10**9)
+            say(f"{label} {whole}.{part:09d} TON")
+    say(f"Recorded cost {count(record, 'cost_toman')} toman")
+    if record.get("low") is True:
+        say("Low supply. Check the inventory.", "warn")
+    for key, name in (
+        ("stars", "Stars"),
+        ("premium_3", "Premium 3 months"),
+        ("premium_6", "Premium 6 months"),
+        ("premium_12", "Premium 12 months"),
+    ):
+        row = record[key]
+        if key == "stars":
+            name += " " + str(count(row, "units"))
+        say(name, "section")
+        if row.get("price_nano") is not None:
+            say(f"Price {count(row, 'price_nano')} nanoton")
+        else:
+            say("No confirmed price.", "warn")
+        if row.get("sale_toman") is not None:
+            say(f"Estimate {count(row, 'sale_toman')} toman")
+        for code in row["issues"]:
+            if code not in ("session", "signer", "wallet", "rate", "policy", "fee_cap"):
+                issue(code)
+    say("Use Settings to check an approved recipient. Sales permissions are separate.")
+
+
 def sales(host: Host) -> None:
     current = host.rpc("sales_admin", {"action": "control"})
     show(current, readiness=False)
@@ -121,7 +217,12 @@ def sales(host: Host) -> None:
         )
     elif host.owner:
         actions["restore"] = "End recovery with sales stopped"
+    if host.market and host.owner and not current["quarantine"]:
+        actions["supply"] = "Check supply and all prices"
     mode = choose("Sales & orders", actions)
+    if mode == "supply":
+        supply(host)
+        return
     if mode == "status":
         show(host.rpc("sales_admin", {"action": "status"}))
         return
@@ -262,17 +363,18 @@ def environment(host: Host) -> None:
             credentials.resume(host)
         say("Settings match. Check service status.", "ok")
         return
-    if host.retained_env:
+    if host.retained_env and not host.market:
         say(
             "The previous installation owns these settings. Arrange a private migration first.",
             "warn",
         )
         return
-    raw, values = credentials.read(host.root / ".env")
+    raw, values = credentials.read(host.settings_file)
     names = {
         k: v
         for k, v in credentials.LABELS.items()
-        if host.market or not k.startswith("MARKET_")
+        if (host.market or not k.startswith("MARKET_"))
+        and (not host.retained_env or k.startswith("MARKET_"))
     }
     labels = {
         k: v + (" - Set" if values.get(k, "") not in ("", "0") else " - Empty")
@@ -312,7 +414,7 @@ def environment(host: Host) -> None:
             value = hidden("Enter the new value.")
             if not value or value != hidden("Repeat the new value."):
                 raise ValueError
-    if key.startswith("MARKET_"):
+    if key.startswith("MARKET_") and key in credentials.DATABASE:
         title += {
             "replace": " and enable database login",
             "revoke": " and disable database login",
@@ -371,7 +473,25 @@ def settings(host: Host) -> None:
     }
     if host.device:
         actions["device"] = "Owner device"
+    if host.market:
+        actions["session"] = "Customer Fragment session"
     choice = choose("Settings", actions)
+    if choice == "session":
+        actions = {
+            "login": "Connect the customer account",
+            "check": "Check this session",
+            "refresh": "Refresh this session",
+            "inspect-user": "Check an approved recipient",
+            "revoke": "Revoke this customer session",
+        }
+        key = choose("Customer Fragment session", actions)
+        with change(
+            host.state,
+            "session_" + key,
+            actions[key] + ". Use a private screen. No payment.",
+        ):
+            host.session(key)
+        return
     if choice == "vault":
         say(
             "Use the separate vault and session tools with approval.\n"
@@ -393,12 +513,20 @@ def service(host: Host) -> None:
     if key == "4":
         name = choose(
             "Other services",
-            {
-                s: SERVICES[s]
-                for s in host.services
-                if s != "bot" and not s.startswith("market-")
-            },
+            {s: SERVICES[s] for s in host.services if s != "bot"}
+            | ({"signer": "Customer signer"} if host.market else {}),
         )
+        if name == "signer":
+            action = choose("Customer signer", ACTIONS)
+            with change(
+                host.state,
+                action + "_signer",
+                ACTIONS[action]
+                + " customer signer. Start and stop also change startup at boot.",
+            ):
+                host.signer(action)
+            say("Signer action complete. Check Status.", "ok")
+            return
         action = choose(SERVICES[name], ACTIONS)
     else:
         name = "bot"
@@ -425,6 +553,9 @@ def service(host: Host) -> None:
 
 def logs(host: Host) -> None:
     service = choose("Logs", {s: SERVICES[s] for s in host.services})
+    if service.startswith("market-"):
+        say("Raw logs are off for privacy. Check Status and Sales & orders.", "hint")
+        return
     level = choose("Show", LEVELS)
     window = choose("Time range", WINDOWS)
     follow = (
@@ -459,7 +590,10 @@ def history(host: Host) -> None:
         **{"sales_" + key: "Sales - " + label for key, label in MODES.items()},
         **{"device_" + key: label for key, label in DEVICES.items()},
     }
+    for task in ("login", "refresh", "inspect-user", "check", "revoke"):
+        labels["session_" + task] = "Customer session - " + task
     for action, verb in ACTIONS.items():
+        labels[action + "_signer"] = verb + " customer signer"
         for name, service in SERVICES.items():
             labels[action + "_" + name] = verb + " " + service
     for action in ("replace", "revoke", "restore"):
@@ -533,7 +667,9 @@ def help_page(host: Host) -> None:
 Use the panel for everyday settings.
 Recovery - deploy/operations/BACKUP.md""")
     if host.market:
-        say("Market services - docs/FRAGMENT_MARKET.md")
+        say(
+            "Start signer, authority, then broker. Stop in reverse order. Check Sales & orders for problems."
+        )
 
 
 def console(host: Host) -> None:

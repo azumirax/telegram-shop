@@ -6,6 +6,7 @@ Conflicts=starino-purchase-vault.service
 
 [Service]
 Type=exec
+Environment=STARINO_DEVICE_SIGNING=off
 ExecStart=/opt/starino-customer-device/env/bin/python -I -B -m deploy.fragment_signer.customer_device
 DynamicUser=yes
 User=starino-fragment-signer

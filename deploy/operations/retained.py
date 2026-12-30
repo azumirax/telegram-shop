@@ -3,6 +3,7 @@
 import fcntl
 import hashlib
 import os
+import pwd
 import re
 import stat
 import subprocess
@@ -103,7 +104,35 @@ def read(base: Path, uid: int) -> bytes:
     return raw
 
 
-def pin(base: Path, root: Path, uid: int) -> dict[str, object]:
+MARKET = {"market-authority", "market-broker"}
+
+
+def market_settings(path: Path) -> None:
+    """The separate root file cannot override the retained app or Compose settings."""
+    info = path.lstat()
+    if (
+        not stat.S_ISREG(info.st_mode)
+        or info.st_nlink != 1
+        or info.st_size > 512
+        or stat.S_IMODE(info.st_mode) != 0o600
+    ):
+        raise PermissionError
+    keys = set()
+    for line in path.read_text("ascii").splitlines():
+        if not line:
+            continue
+        key, _, value = line.partition("=")
+        if key in keys or not re.fullmatch(
+            r"MARKET_(?:BROKER|AUTHORITY)_PASSWORD=(?:[a-f0-9]{64})?|MARKET_FEE_CAP_NANO=[0-9]{0,19}",
+            line,
+        ):
+            raise ValueError
+        if key == "MARKET_FEE_CAP_NANO" and value and not 0 < int(value) < 2**63:
+            raise ValueError
+        keys.add(key)
+
+
+def pin(base: Path, root: Path, uid: int, *, market: bool = False) -> dict[str, object]:
     def local(*args: str) -> bytes:
         return subprocess.check_output(
             args,
@@ -117,6 +146,13 @@ def pin(base: Path, root: Path, uid: int) -> dict[str, object]:
     if not re.fullmatch("[0-9a-f]{40}", commit):
         raise ValueError
     rows = local(*processes(PROJECT)).splitlines()
+    if market:
+        for name in MARKET:
+            found = [line for line in rows if line.split(b"\t")[1:2] == [name.encode()]]
+            if found:
+                if len(found) != 1 or Path(found[0].decode().split("\t")[2]) != root:
+                    raise PermissionError
+                rows.remove(found[0])
     for app in ("api", "bot"):
         apps = [line for line in rows if line.split(b"\t")[1:2] == [app.encode()]]
         if len(apps) != 1 or Path(apps[0].decode().split("\t")[2]) not in (root, base):
@@ -131,7 +167,9 @@ def pin(base: Path, root: Path, uid: int) -> dict[str, object]:
     }
 
 
-def environment(base: Path, uid: int, digest: str, commit: str) -> str:
+def environment(
+    base: Path, uid: int, digest: str, commit: str, *, market: bool = False
+) -> str:
     """One read-only in-memory snapshot for the lifetime of this private process."""
     raw = read(base, uid)
     if hashlib.sha256(raw).hexdigest() != digest or not re.fullmatch(
@@ -139,6 +177,11 @@ def environment(base: Path, uid: int, digest: str, commit: str) -> str:
     ):
         raise PermissionError
     raw += f"\nSTARINO_STAGING_IMAGE=starino-phase5-check:{commit}\nSTARINO_STAGING_DEVICE={device(base)}\n".encode()
+    if market:
+        account = pwd.getpwnam("starino-market")
+        if account.pw_uid != account.pw_gid or account.pw_uid in (0, 10001, 10151, uid):
+            raise PermissionError
+        raw += f"REVISION={commit}\nCONNECT_UID={account.pw_uid}\n".encode()
     fd = os.memfd_create("staging", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
     try:
         os.fchmod(fd, 0o400)

@@ -53,11 +53,7 @@ def validate(root: Path, opts: argparse.Namespace) -> dict[str, object]:
     protect(root)
     if not opts.retain_staging:
         protect(root / ".env", private=True)
-    elif (
-        os.path.lexists(root / ".env")
-        or opts.market
-        or not (opts.device and opts.https)
-    ):
+    elif os.path.lexists(root / ".env") or not (opts.device and opts.https):
         raise PermissionError
     check_interpreter(root / ".venv/bin/python")
     # Never execute user-writable code (including dependencies) with elevated privileges.
@@ -93,7 +89,12 @@ def validate(root: Path, opts: argparse.Namespace) -> dict[str, object]:
 
         if opts.project != retained.PROJECT or not owner:
             raise PermissionError
-        config["retained"] = retained.pin(Path(opts.retain_staging), root, owner)
+        if opts.market:
+            protect(CONFIG / "market.env", private=True)
+            retained.market_settings(CONFIG / "market.env")
+        config["retained"] = retained.pin(
+            Path(opts.retain_staging), root, owner, market=opts.market
+        )
     return config
 
 

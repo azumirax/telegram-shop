@@ -1,6 +1,7 @@
 [Unit]
 Description=Starino private customer session directory
 After=local-fs.target systemd-tmpfiles-setup.service
+Before=docker.service
 
 [Service]
 Type=oneshot
