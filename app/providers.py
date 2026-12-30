@@ -502,6 +502,7 @@ class Providers:
         return_secret: SecretStr = _EMPTY,
         webhook_secret: SecretStr = _EMPTY,
         revoke: Literal["api_key", "return_secret", "webhook_secret"] | None = None,
+        credentials_only: bool = False,
     ) -> dict[str, Any]:
         async with self.shop.engine.begin() as db:
             await owner_only(self.shop, db, actor)
@@ -517,7 +518,19 @@ class Providers:
                 raise ValueError("Wrong provider settings")
             selected = row
             switching = False
-            if gateway:
+            if credentials_only:
+                # Rotation may need to disable an account after its HTTPS origin disappeared.
+                # Do not switch profiles or write another origin, merchant or SMS policy.
+                if (
+                    enabled
+                    or (sms and sms != policy.rules.sms)
+                    or (
+                        gateway
+                        and gateway != GatewayConfig.model_validate(row["gateway"])
+                    )
+                ):
+                    raise ConflictError
+            elif gateway:
                 gateway = endpoints(gateway, self.panel_origin)
                 switching = gateway.environment != row["gateway"].get(
                     "environment", "sandbox"

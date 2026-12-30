@@ -68,6 +68,7 @@ async def execute(
                 command.revision,
                 reason,
                 enabled=False,
+                credentials_only=True,
                 sms=state["sms"],
                 gateway=state["gateway"],
                 api_key=value if field == "api_key" else SecretStr(""),
