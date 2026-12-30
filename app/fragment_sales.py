@@ -621,7 +621,7 @@ class Sales:
             raise ConflictError
         version = await current(db, lock=True, sandbox=self.sandbox)
         now = await _now(db)
-        if now >= sale.order.expires_at:
+        if orders.quote_time(action, sale.order, now) >= sale.order.expires_at:
             return await orders.expire(action, sale.order)
         if sale.recipient and (
             sale != verified

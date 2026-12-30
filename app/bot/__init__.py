@@ -14,6 +14,7 @@ from redis.asyncio import Redis
 from redis.exceptions import RedisError
 from sqlalchemy.exc import SQLAlchemyError
 
+from app import wallet
 from app.appearance import CUSTOMER, Appearance, system
 from app.bot import finance, service_management, ton_customer, ton_management
 from app.bot.customer import CustomerFlow, is_form, step
@@ -22,6 +23,7 @@ from app.bot.telegram import deposit_progress, display, remove, same_channel_but
 from app.bot.views import View, render, unavailable
 from app.cards import EMPTY, Card
 from app.channels import serve_checks
+from app.customers import Confirmation
 from app.fragment_dispatch import MarketPort
 from app.gateway import BezanCard
 from app.identity import Identity
@@ -538,6 +540,11 @@ class Worker:
             await _answer(bot, cb, system(snap.appearance, notice))
             return
         recheck = cb if action == "check_join" else None
+        confirmation = None
+        if cb and (order_id := self.customer.confirmation_order(d, action)):
+            # پس از تطبیق پیام و nonce و پیش از تماس با تلگرام و کارگزار.
+            async with self.shop.engine.connect() as db:
+                confirmation = Confirmation(order_id, await wallet._now(db))
         if cb and not recheck:
             await _answer(
                 bot, cb, system(snap.appearance, "saving") if action == "save" else ""
@@ -661,6 +668,7 @@ class Worker:
                 incoming,
                 recheck,
                 username=event.from_user.username if event.from_user else None,
+                confirmation=confirmation,
             )
         finally:
             if temporary and isinstance(event, Message):
@@ -681,6 +689,7 @@ class Worker:
         *,
         prepared: View | None = None,
         username: str | None = None,
+        confirmation: Confirmation | None = None,
     ) -> None:
         d.nonce = secrets.token_urlsafe(9)
         d.revision = snap.revision
@@ -735,6 +744,7 @@ class Worker:
                         action,
                         incoming,
                         username=username,
+                        confirmation=confirmation,
                     )
             except TimeoutError:
                 if not recheck:

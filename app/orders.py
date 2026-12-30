@@ -169,6 +169,21 @@ async def expire(action: CustomerAction, order: Order) -> Stage:
 _PREPAID_SERVICES = {"fragment_stars", "fragment_premium"}
 
 
+def quote_time(action: CustomerAction, order: Order, now: datetime) -> datetime:
+    """مهلت پیشنهاد با زمان دریافت تأیید همان سفارش سنجیده می‌شود."""
+    tap = action.confirmation
+    if tap is None:
+        return now
+    if (
+        order.service not in _PREPAID_SERVICES
+        or order.id != tap.order_id
+        or order.user_id != action.profile.user_id
+        or not order.created_at <= tap.received_at <= now
+    ):
+        raise ConflictError
+    return tap.received_at
+
+
 async def prepaid(db: AsyncConnection, order: Order) -> bool:
     """سند همین مشتری و سفارش باید در تراکنش تأیید قبلی ثبت قطعی شده باشد."""
     if order.service not in _PREPAID_SERVICES:
@@ -198,7 +213,8 @@ async def reserve(action: CustomerAction, order: Order) -> Stage:
     if order.user_id != action.profile.user_id or order.state != Stage.QUOTED:
         raise ConflictError
     wallet = await statement(action, sandbox=order.sandbox)
-    if await _now(action.db) >= order.expires_at:
+    confirmed_at = quote_time(action, order, await _now(action.db))
+    if confirmed_at >= order.expires_at:
         return await _transition(action.db, order, Stage.EXPIRED, "quote_expired")
     if not wallet.matches or wallet.available < order.total:
         raise ConflictError
@@ -210,7 +226,15 @@ async def reserve(action: CustomerAction, order: Order) -> Stage:
         order,
         Stage.RESERVED,
         "confirmed",
-        detail={"prepaid": "toman", "transaction": transaction},
+        detail={
+            "prepaid": "toman",
+            "transaction": transaction,
+            **(
+                {"confirmed_at": confirmed_at.isoformat()}
+                if action.confirmation
+                else {}
+            ),
+        },
     )
     await post_trade(
         action, order.id, -order.total, wallet.balance, sandbox=order.sandbox

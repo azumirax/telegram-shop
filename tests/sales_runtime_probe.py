@@ -384,7 +384,42 @@ async def exercise(engine: AsyncEngine) -> None:
                 value=updated,
                 change_id=uuid4(),
             )
-        await buyer.click("fg_pay")
+        # لمس معتبر پیش از مرز ۶۰ ثانیه است. پاسخ تلگرام، عضویت، تطبیق گیرنده
+        # و بررسی مانده پس از آن پایان می‌یابند. لمس دوم همان دکمه مجوز تازه نیست.
+        async with engine.connect() as db:
+            deadline = cast(
+                datetime,
+                await db.scalar(
+                    text("SELECT expires_at FROM shop.orders WHERE id=:key"),
+                    {"key": live},
+                ),
+            )
+        received = deadline - timedelta(microseconds=1)
+        late = deadline + timedelta(seconds=5)
+        clock = AsyncMock(return_value=received)
+
+        async def answered(*args: Any, **kwargs: Any) -> bool:
+            clock.return_value = late
+            return True
+
+        first, second = buyer.tap("fg_pay"), buyer.tap("fg_pay")
+        with (
+            patch("app.wallet._now", clock),
+            patch("app.orders._now", return_value=late),
+            patch("app.fragment_sales._now", return_value=late),
+            patch.object(buyer.bot, "answer_callback_query", answered),
+        ):
+            await asyncio.gather(buyer.feed(first), buyer.feed(second))
+        assert clock.return_value == late
+        async with engine.connect() as db:
+            assert (
+                await db.scalar(
+                    text("""SELECT detail->>'confirmed_at' FROM shop.order_events
+                        WHERE order_id=:key AND state='reserved'"""),
+                    {"key": live},
+                )
+                == received.isoformat()
+            )
         await delivered(live)
         assert calls.count("quote") == count and calls.count("verify") == 2
         async with Customers(shop, buyer.bot).action(FAST) as a:

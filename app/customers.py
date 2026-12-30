@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING
+from uuid import UUID
 
 from pydantic import ValidationError
 from sqlalchemy import text
@@ -105,17 +106,29 @@ async def locked_profile(
 
 
 @dataclass(frozen=True)
+class Confirmation:
+    """زمان سمت سرور برای همان دکمهٔ معتبر، فقط در طول پردازش یک درخواست."""
+
+    order_id: UUID
+    received_at: datetime
+
+
+@dataclass(frozen=True)
 class CustomerAction:
     db: AsyncConnection
     profile: Profile
     policy: Policy
     scope: Scope | None = None
+    confirmation: Confirmation | None = None
 
 
 class Customers:
-    def __init__(self, shop: Shop, bot: "Bot") -> None:
+    def __init__(
+        self, shop: Shop, bot: "Bot", *, confirmation: Confirmation | None = None
+    ) -> None:
         self.shop = shop
         self.bot = bot
+        self.confirmation = confirmation
 
     @asynccontextmanager
     async def action(self, user_id: int) -> AsyncIterator[CustomerAction]:
@@ -140,4 +153,4 @@ class Customers:
             profile = await locked_profile(
                 db, user_id, trial_owner_id=user_id if scope.sandbox else 0
             )
-            yield CustomerAction(db, profile, policy, scope)
+            yield CustomerAction(db, profile, policy, scope, self.confirmation)

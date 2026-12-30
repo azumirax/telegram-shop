@@ -43,6 +43,7 @@ from app.bot.views import View, choice, greeting
 from app.cards import Card
 from app.customers import (
     TRIAL_LIMIT,
+    Confirmation,
     CustomerAction,
     Customers,
     MembershipRequired,
@@ -625,6 +626,18 @@ class CustomerFlow:
             raise PermissionError
         return market
 
+    def confirmation_order(self, d: Dialog, cmd: str) -> UUID | None:
+        if (
+            (self.market or self.live_market)
+            and d.page == "services_trial"
+            and d.fragment
+            and d.service_step == "quote"
+            and d.service_key in ("stars", "premium")
+            and cmd in ("sv_confirm", "fg_pay")
+        ):
+            return d.service_id
+        return None
+
     @staticmethod
     def sync(action: CustomerAction, d: Dialog) -> bool:
         if not action.scope:
@@ -661,7 +674,10 @@ class CustomerFlow:
             prior = await sales.read(account, key)
             if not charge and (
                 prior.order.state != orders.Stage.QUOTED
-                or await wallet._now(account.db) >= prior.order.expires_at
+                or orders.quote_time(
+                    account, prior.order, await wallet._now(account.db)
+                )
+                >= prior.order.expires_at
             ):
                 return None
             if (
@@ -691,8 +707,9 @@ class CustomerFlow:
         msg: Message | None,
         *,
         username: str | None = None,
+        confirmation: Confirmation | None = None,
     ) -> View | None:
-        customers = Customers(self.shop, bot)
+        customers = Customers(self.shop, bot, confirmation=confirmation)
         try:
             if d.page == "kyc":
                 return await verification.process(
@@ -738,20 +755,7 @@ class CustomerFlow:
             charge = cmd in ("get_card", "gw_create")
             if d.page in ("services", "home"):
                 d.resume_sale = None
-            linked = (
-                d.resume_sale
-                if charge
-                else (
-                    d.service_id
-                    if (self.market or self.live_market)
-                    and d.page == "services_trial"
-                    and d.fragment
-                    and d.service_step == "quote"
-                    and d.service_key in ("stars", "premium")
-                    and cmd in ("sv_confirm", "fg_pay")
-                    else None
-                )
-            )
+            linked = d.resume_sale if charge else self.confirmation_order(d, cmd)
             verified = None
             if linked:
                 try:

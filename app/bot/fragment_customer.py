@@ -687,7 +687,8 @@ class Flow:
             d.service_id = sale.order.id
         if (
             sale.order.state != Stage.QUOTED
-            or await wallet._now(self.a.db) >= sale.order.expires_at
+            or orders.quote_time(self.a, sale.order, await wallet._now(self.a.db))
+            >= sale.order.expires_at
         ):
             if sale.order.state == Stage.QUOTED:
                 await orders.expire(self.a, sale.order)
