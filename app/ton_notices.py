@@ -35,10 +35,11 @@ class Notice:
     state: str = ""
     latest: str = ""
     cause: str = ""
+    sandbox: bool = True
 
 
 async def _claim(shop: Shop) -> Notice | None:
-    actor = shop.trial_owner_id
+    actor = shop.owner_id
     async with shop.engine.begin() as db:
         await owner_only(shop, db, actor)
         await db.execute(
@@ -74,10 +75,10 @@ async def _claim(shop: Shop) -> Notice | None:
             detail = (
                 await db.execute(
                     text("""
-                SELECT s.nano,o.total,o.state,o.service,EXISTS(SELECT FROM shop.fragment_audit
+                SELECT s.nano,o.total,o.state,o.service,o.sandbox,EXISTS(SELECT FROM shop.fragment_audit
                     WHERE order_id=o.id AND reason='transfer') transferred
                 FROM shop.fragment_sales s JOIN shop.orders o ON o.id=s.order_id
-                WHERE o.sandbox AND (o.user_id=:actor OR s.recipient='customer') AND o.id=:key
+                WHERE s.sandbox=o.sandbox AND (o.user_id=:actor OR s.recipient='customer') AND o.id=:key
             """),
                     {"key": UUID(row.reference), "actor": actor},
                 )
@@ -102,6 +103,7 @@ async def _claim(shop: Shop) -> Notice | None:
                     detail.state,
                     latest,
                     "review" if reason == "unknown" else reason,
+                    detail.sandbox,
                 )
             await db.execute(
                 text("UPDATE shop.ton_notices SET state='skipped' WHERE event=:event"),
@@ -157,7 +159,8 @@ def render(app: Appearance, n: Notice, panel_url: str) -> View:
         return heading(app, "fn_connection", CONNECTION_MESSAGES[n.reference])
     if n.kind == "fragment" and n.amount is not None:
         view = heading(app, "fn_title")
-        line(view, app, "ta_demo")
+        if n.sandbox:
+            line(view, app, "ta_demo")
         table(
             view,
             app,
@@ -239,7 +242,7 @@ async def deliver_next(shop: Shop, bot: Bot, panel_url: str) -> None:
     state, delay = "sent", 0
     try:
         view = render((await shop.snapshot()).appearance, notice, panel_url)
-        await display(bot, shop.trial_owner_id, view, Dialog())
+        await display(bot, shop.owner_id, view, Dialog())
     except TelegramRetryAfter as error:
         state, delay = "queued", max(1, error.retry_after)
     except (TelegramBadRequest, TelegramForbiddenError):
@@ -254,3 +257,17 @@ async def deliver_next(shop: Shop, bot: Bot, panel_url: str) -> None:
         """),
             {"event": notice.event, "state": state, "delay": delay},
         )
+
+
+async def serve_notices(shop: Shop, bot: Bot, panel_url: str) -> None:
+    """ارسال هشدار خصوصی به روشن بودن فروش مستقل TON وابسته نیست."""
+    import asyncio
+
+    from sqlalchemy.exc import SQLAlchemyError
+
+    while True:
+        try:
+            await deliver_next(shop, bot, panel_url)
+        except (SQLAlchemyError, OSError, ValueError, PermissionError):
+            pass
+        await asyncio.sleep(2)

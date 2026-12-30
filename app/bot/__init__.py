@@ -22,7 +22,7 @@ from app.bot.telegram import deposit_progress, display, remove, same_channel_but
 from app.bot.views import View, render, unavailable
 from app.cards import EMPTY, Card
 from app.channels import serve_checks
-from app.fragment_fulfilment import Market
+from app.fragment_dispatch import MarketPort
 from app.gateway import BezanCard
 from app.identity import Identity
 from app.phone import PhoneVerification
@@ -137,7 +137,8 @@ class Worker:
         data_key: SecretStr = _NO_KEY,
         gateway: BezanCard | None = None,
         ton: TonRuntime | None = None,
-        market: Market | None = None,
+        market: MarketPort | None = None,
+        live_market: MarketPort | None = None,
     ) -> None:
         self.customer = CustomerFlow(
             shop,
@@ -148,6 +149,7 @@ class Worker:
             gateway,
             ton,
             market,
+            live_market,
         )
         self._last_appearance: Appearance | None = None
         self.shop = shop
@@ -849,7 +851,8 @@ async def run(
     data_key: SecretStr = _NO_KEY,
     gateway: BezanCard | None = None,
     ton: TonRuntime | None = None,
-    market: Market | None = None,
+    market: MarketPort | None = None,
+    live_market: MarketPort | None = None,
 ) -> None:
     from app.notifications import deliver
     from app.service_simulation import serve_services
@@ -865,6 +868,7 @@ async def run(
         gateway=gateway,
         ton=ton,
         market=market,
+        live_market=live_market,
     )
     dp = Dispatcher(disable_fsm=True)
     dp.message.register(worker.handle)
@@ -876,11 +880,20 @@ async def run(
         channel_checks = group.create_task(serve_checks(cache, bot))
         notifications = group.create_task(deliver(shop, bot, data_key))
         services = (
-            group.create_task(serve_services(shop, data_key, market=market))
-            if shop.trial_owner_id and data_key.get_secret_value()
+            group.create_task(
+                serve_services(shop, data_key, market=market, live_market=live_market)
+            )
+            if (shop.trial_owner_id or market or live_market)
+            and data_key.get_secret_value()
             else None
         )
-        trial = group.create_task(serve(shop, ton, bot, panel_url)) if ton else None
+        from app.ton_notices import serve_notices
+
+        trial = group.create_task(
+            serve(shop, ton, bot, panel_url)
+            if ton
+            else serve_notices(shop, bot, panel_url)
+        )
         countdown = group.create_task(worker.countdown(bot)) if ton else None
         try:
             await dp.start_polling(

@@ -1,4 +1,4 @@
-"""خرید آزمایشی فرگمنت با اعتبار مجزا و پیگیری خواندنی."""
+"""خرید فرگمنت با اعتبار مجزا و پیگیری خواندنی."""
 
 from dataclasses import dataclass
 from datetime import datetime
@@ -46,10 +46,15 @@ async def history(
         text("""
         SELECT o.id,o.service,o.total,o.state FROM shop.fragment_sales s
         JOIN shop.orders o ON o.id=s.order_id
-        WHERE o.user_id=:actor AND o.sandbox AND (s.recipient='customer')=:customer AND o.state IN ('reserved','unknown','delivered','failed')
+        WHERE o.user_id=:actor AND o.sandbox=:sandbox AND ((s.recipient='customer')=:customer OR :sandbox AND :customer) AND o.state IN ('reserved','unknown','delivered','failed')
         ORDER BY o.created_at DESC,o.id DESC LIMIT 6 OFFSET :offset
     """),
-        {"actor": a.profile.user_id, "customer": customer, "offset": (page - 1) * 5},
+        {
+            "actor": a.profile.user_id,
+            "sandbox": a.profile.trial,
+            "customer": customer,
+            "offset": (page - 1) * 5,
+        },
     )
     entries = [
         (r.id, r.service.removeprefix("fragment_"), r.total, r.state) for r in found
@@ -69,9 +74,9 @@ async def tracking(a: CustomerAction, key: UUID) -> dict[str, object]:
         JOIN shop.order_events e ON e.order_id=o.id AND e.state=o.state
         LEFT JOIN shop.order_results r ON r.order_id=o.id
         LEFT JOIN shop.journal j ON j.order_id=o.id
-        WHERE o.user_id=:actor AND o.id=:key AND o.sandbox
+        WHERE o.user_id=:actor AND o.id=:key AND o.sandbox=:sandbox
     """),
-                {"actor": a.profile.user_id, "key": key},
+                {"actor": a.profile.user_id, "key": key, "sandbox": a.profile.trial},
             )
         )
         .mappings()
@@ -91,7 +96,7 @@ async def menu_rows(
         )
         ids = ["fg_history"] if entries else []
     else:
-        version = await current(a.db)
+        version = await current(a.db, sandbox=a.profile.trial)
         if version.paused or not version.value:
             return []
         enabled = [k for k, v in version.value.products.items() if v.enabled]
@@ -206,17 +211,31 @@ class Flow:
     proposal: Proposal | None = None
     username: str | None = None
 
+    async def read(self, key: UUID) -> Sale:
+        if (
+            self.sales.customer_owner
+            and self.a.profile.trial
+            and await self.a.db.scalar(
+                text(
+                    "SELECT recipient<>'customer' FROM shop.fragment_sales WHERE order_id=:key AND sandbox"
+                ),
+                {"key": key},
+            )
+        ):
+            return await Sales(self.sales.data).read(self.a, key)
+        return await self.sales.read(self.a, key)
+
     async def listing(self, raw: str | None) -> View:
         d, app = self.d, self.app
         if raw is not None:
             try:
-                sale = await self.sales.read(self.a, UUID(raw))
+                sale = await self.read(UUID(raw))
                 return await self.track(sale)
             except (PermissionError, ValueError):
                 d.hint = "sv_missing"
         entries, more = (
             await history(self.a, d.service_page, customer=True)
-            if not self.a.profile.trial
+            if self.sales.customer_owner
             else await history(self.a, d.service_page)
         )
         v = heading(app, "fg_history", "sv_find" if entries else "sv_empty")
@@ -260,6 +279,8 @@ class Flow:
         delivered = order.state == Stage.DELIVERED
         if delivered and item.winners:
             title = "fg_delivered"
+        if not order.sandbox and delivered:
+            title = "fg_live_receipt"
         v = heading(app, title)
         _details(v, app, item, receipt=delivered)
         if delivered and not service_customer.receipt_summary(
@@ -282,7 +303,7 @@ class Flow:
             paid = record["paid"] == order.total
             table(v, app, ("sv_paid" if paid else "ton_hold", money(order.total, app)))
             if record["transferred"]:
-                line(v, app, "fg_paid")
+                line(v, app, "fg_paid" if order.sandbox else "fg_live_paid")
             line(v, app, "fg_debited" if paid else "sv_pending")
             _buttons(v, app, "sv_track" if accepted else "fg_check")
         _buttons(v, app, sv_copy_code=str(order.id), sv_copy_amount=str(order.total))
@@ -358,12 +379,13 @@ class Flow:
                     if low > high:
                         return unavailable(app, "fg_unavailable")
                     line(v, app, "sv_limits", minimum=_fa(low), maximum=_fa(high))
-                line(v, app, "sv_trial", footer=True)
+                if self.sales.sandbox:
+                    line(v, app, "sv_trial", footer=True)
                 for n in options:
                     if not valid(n):
                         continue
                     label = " · " + _quantity(app, k, n)
-                    if not group and self.a.profile.trial:
+                    if not group and not self.sales.customer_owner:
                         try:
                             total = await self.sales.preview(
                                 self.a, Product(k, "demo_user", n)
@@ -376,7 +398,7 @@ class Flow:
                     return unavailable(app, "fg_unavailable")
                 return _buttons(v, app, "sv_back")
         if d.service_step == "target":
-            if not self.a.profile.trial:
+            if self.sales.customer_owner:
                 target = (
                     self.username
                     if cmd == "sv_self"
@@ -469,8 +491,6 @@ class Flow:
                 ("ton_available", money(funds, app)),
             )
             line(v, app, "sv_shortfall", amount=money(order.total - funds, app))
-            if not self.a.profile.trial:
-                return _buttons(v, app, "sv_edit", "sv_cancel")
             return _buttons(v, app, "sv_credit", "sv_edit", "sv_cancel")
         self.d.service_step = "quote"
         v = heading(app, "sv_invoice", title=phrase(app, "fn_" + item.kind).plain)
@@ -491,20 +511,23 @@ class Flow:
             "sv_explain" if item.winners else "fg_confirm_debit",
             details="sv_details",
         )
-        line(v, app, "sv_trial", footer=True)
+        if self.sales.sandbox:
+            line(v, app, "sv_trial", footer=True)
         _buttons(
             v,
             app,
             sv_copy_amount=str(order.total),
             sv_copy_target=_destination(app, item),
         )
-        return _buttons(v, app, "sv_confirm", "sv_edit", "sv_cancel")
+        return _buttons(
+            v, app, "sv_confirm" if order.sandbox else "fg_pay", "sv_edit", "sv_cancel"
+        )
 
     async def review(self, sale: Sale, reason: str) -> View:
         app = self.app
         v = heading(app, reason)
         table(v, app, ("fg_previous", money(sale.order.total, app)))
-        if reason == "sv_changed" and self.a.profile.trial:
+        if reason == "sv_changed" and not self.sales.customer_owner:
             try:
                 price = await self.sales.preview(self.a, sale.product)
             except (ConflictError, ValueError):
@@ -519,7 +542,7 @@ class Flow:
             return await self.listing(raw)
         sale = None
         if d.service_id:
-            sale = await self.sales.read(self.a, d.service_id)
+            sale = await self.read(d.service_id)
             if sale.order.state in _ACCEPTED:
                 return await self.track(sale)
             if d.service_step == "resume":
@@ -548,7 +571,8 @@ class Flow:
                 if d.service_step == "edit_product"
                 else d.service_step.removeprefix("edit_")
             )
-        version = await current(self.a.db)
+        self.sales.authorize(self.a)
+        version = await current(self.a.db, sandbox=self.sales.sandbox)
         if version.paused or not version.value:
             return unavailable(app, "sv_blocked")
         products = version.value.products
@@ -566,7 +590,7 @@ class Flow:
         if d.service_key not in KINDS:
             raise PermissionError
         k = d.service_key
-        if not self.a.profile.trial and k not in {"stars", "premium"}:
+        if self.sales.customer_owner and k not in {"stars", "premium"}:
             raise PermissionError
         if not products[k].enabled:
             return unavailable(app, "sv_blocked")
@@ -577,7 +601,7 @@ class Flow:
         target = (
             "demo_channel" if group else "demo_self" if d.service_self else "demo_user"
         )
-        if not self.a.profile.trial:
+        if self.sales.customer_owner:
             target = customer_product(self.sales, d, self.a.profile.user_id).target
         item = Product(k, target, d.service_units, d.winners if group else None)
         if sale and sale.product != item:
@@ -604,7 +628,7 @@ class Flow:
                 else ["sv_edit_product", "sv_edit_target"]
             )
             return _buttons(v, app, *edits, "sv_back", "sv_cancel")
-        statement = await wallet.statement(self.a, sandbox=True)
+        statement = await wallet.statement(self.a, sandbox=self.sales.sandbox)
         if not statement.matches:
             return unavailable(app)
         if sale is None:
@@ -614,7 +638,7 @@ class Flow:
             ):
                 raise PermissionError
             try:
-                if self.a.profile.trial:
+                if not self.sales.customer_owner:
                     sale = await self.sales.issue(self.a, uuid4(), item)
                 else:
                     sale = await self.sales.issue(
@@ -640,12 +664,18 @@ class Flow:
         if not await version.accepts(self.a.db, sale.revision, sale.product.kind):
             return await self.review(sale, "sv_changed")
         if (
-            cmd == "sv_confirm"
+            cmd == ("sv_confirm" if sale.order.sandbox else "fg_pay")
             and d.service_step == "quote"
             and statement.available >= sale.order.total
         ):
             try:
-                state = await self.sales.confirm(self.a, sale.order.id)
+                state = (
+                    await self.sales.confirm(
+                        self.a, sale.order.id, proposal=self.proposal
+                    )
+                    if sale.recipient
+                    else await self.sales.confirm(self.a, sale.order.id)
+                )
             except (ConflictError, ValueError):
                 raise ton_customer.Interrupted(
                     await self.review(sale, "sv_changed")

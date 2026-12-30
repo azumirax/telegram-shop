@@ -87,6 +87,7 @@ class Trial:
     def __init__(self, monkeypatch: pytest.MonkeyPatch):
         self.chat = ChatApp(OWNER)
         self.chat.store.trial = True
+        monkeypatch.setattr(self.chat.store, "trial_owner_id", OWNER, raising=False)
         self.balance = 2_000_000
         self.sales = MagicMock(spec=TrialSales)
         self.sales.data = PrivateData(SecretStr("cd" * 32))
@@ -514,7 +515,7 @@ def test_staging_owner_can_open_disabled_ton_without_runtime(
     async def scenario() -> None:
         c = ChatApp()
         c.store.verified = verified
-        c.store.trial = not verified
+        c.store.trial = True
         monkeypatch.setattr(c.store, "trial_owner_id", OWNER, raising=False)
         assert c.worker.customer.ton is None
         for page, action in (

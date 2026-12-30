@@ -29,11 +29,17 @@ pytestmark = pytest.mark.usefixtures(customer_store.__name__)
 
 
 class Trial:
+    customer_owner = 0
+    sandbox = True
+
+    def authorize(self, a: CustomerAction) -> None:
+        assert a.profile.trial
+
     def __init__(self, m: pytest.MonkeyPatch):
         self.c = ChatApp()
         self.c.store.snap = replace(self.c.store.snap, trial_owner_id=OWNER)
         m.setattr(self.c.store, "trial_owner_id", OWNER, raising=False)
-        self.c.store.verified = True
+        self.c.store.verified = self.c.store.trial = True
         self.c.worker.customer.data_key = SecretStr("ac" * 32)
         self.funds = 1000000
         self.clock = datetime.now(UTC)
@@ -70,7 +76,9 @@ class Trial:
             "",
         )
         m.setattr(
-            fragment_customer, "current", AsyncMock(side_effect=lambda db: self.version)
+            fragment_customer,
+            "current",
+            AsyncMock(side_effect=lambda db, **kwargs: self.version),
         )
         m.setattr(fragment_customer, "tracking", self.track)
         m.setattr(fragment_customer, "history", self.history)

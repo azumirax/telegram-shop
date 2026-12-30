@@ -30,7 +30,7 @@ class Demo:
         self.c = ChatApp()
         self.c.store.snap = replace(self.c.store.snap, trial_owner_id=OWNER)
         m.setattr(self.c.store, "trial_owner_id", OWNER, raising=False)
-        self.c.store.verified = True
+        self.c.store.verified = self.c.store.trial = True
         self.c.worker.customer.data_key = SecretStr("ac" * 32)
         self.k = k
         self.p = ServiceSettings(

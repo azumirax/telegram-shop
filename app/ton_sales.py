@@ -110,9 +110,15 @@ async def add_stock(
     confirmed: bool,
     terms: dict[str, str] | None = None,
 ) -> None:
+    from app.fragment_policy import LIVE_WALLET, PURCHASE_WALLET
+
     if (
         confirmed is not True
-        or actor != shop.trial_owner_id
+        or (
+            actor != shop.trial_owner_id
+            and wallet not in (PURCHASE_WALLET, LIVE_WALLET)
+        )
+        or (wallet == LIVE_WALLET and not shop.production_allowed)
         or type(source) is not bytes
         or len(source) != 32
         or any(type(v) is not int or not 0 < v < 2**63 for v in (nano, cost))
@@ -126,11 +132,12 @@ async def add_stock(
     created = await db.scalar(
         text("""
         INSERT INTO shop.ton_stock(source,wallet,sandbox,nano,cost,actor_id,reason)
-        VALUES (:source,:wallet,true,:nano,:cost,:actor,:reason)
+        VALUES (:source,:wallet,:sandbox,:nano,:cost,:actor,:reason)
         ON CONFLICT (source) DO NOTHING RETURNING source
     """),
         {
             "source": source,
+            "sandbox": wallet != LIVE_WALLET,
             "wallet": wallet,
             "nano": nano,
             "cost": cost,

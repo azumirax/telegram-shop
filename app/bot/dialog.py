@@ -176,6 +176,8 @@ class Dialog(BaseModel):
     join_unavailable: bool = False
     issued: list[str] = Field(default_factory=list)
     policy_revision: int = -1
+    sales_revision: int = -1
+    resume_sale: UUID | None = None
     challenge: int = 0
     case_id: int = 0
     case_revision: int = -1

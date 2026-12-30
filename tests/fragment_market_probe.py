@@ -14,7 +14,7 @@ from unittest.mock import Mock, patch
 from uuid import UUID
 
 from aiogram import Dispatcher
-from fragment_customer_probe import FAST, NEW, Customer, configure, trial
+from fragment_customer_probe import FAST, NEW, Customer, configure
 from pydantic import SecretStr
 from redis.asyncio import Redis
 from sqlalchemy import text
@@ -25,6 +25,7 @@ from app import fragment_api, orders
 from app.appearance import BUTTONS, MESSAGES
 from app.bot import Worker
 from app.config import Settings
+from app.customers import Customers
 from app.fragment_fulfilment import Chain, Delivery, Market, Plan
 from app.fragment_intents import Intents
 from app.fragment_sales import Offer
@@ -40,6 +41,7 @@ from app.fragment_source.service import Service
 from app.fragment_source.session import Identity, ServerSession
 from app.orders import Stage
 from app.private_data import PrivateData
+from app.sales_admin import command
 
 DEST = "0:" + "12" * 32
 TARGET = "ordinary_friend"
@@ -224,7 +226,21 @@ class Local:
 async def exercise(engine: AsyncEngine) -> None:
     await configure(engine, stock_nano=300 * 10**9, order_nano=110 * 10**9)
     secret = SecretStr(secrets.token_hex(32))
-    shop = trial(engine, NEW)
+    settings = Settings(owner_id=NEW, manager_id=FAST, data_key=secret)
+    shop = settings.shop(engine)
+    assert shop
+    await command(
+        shop,
+        settings,
+        {
+            "action": "set",
+            "mode": "test",
+            "grant_manager": True,
+            "revision": 1,
+            "confirmed": True,
+            "audience": [],
+        },
+    )
     async with engine.begin() as db:
         await db.execute(
             text("""UPDATE shop.customers SET phone_suffix='0000',
@@ -288,9 +304,9 @@ async def exercise(engine: AsyncEngine) -> None:
             return await orders.cancel(action, key)
 
     async def confirm(key: UUID) -> Stage:
-        async with engine.begin() as db:
-            action = await orders.worker_account(db, key)
-            return await market().worker().sales.confirm(action, key)
+        fresh = await market().quote(Product("stars", TARGET, 50), myself=None)
+        async with Customers(shop, c.bot).action(FAST) as action:
+            return await market().worker().sales.confirm(action, key, proposal=fresh)
 
     def future() -> datetime:
         return datetime.now(UTC) + timedelta(minutes=5)

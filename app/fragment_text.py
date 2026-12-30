@@ -1,4 +1,4 @@
-"""واژه‌های اختصاصی خرید آزمایشی فرگمنت در ویرایشگر مرکزی."""
+"""واژه‌های اختصاصی خرید فرگمنت در ویرایشگر مرکزی."""
 
 FRAGMENT_BUTTONS: list[list[tuple[str, str, str]]] = [
     [
@@ -14,11 +14,17 @@ FRAGMENT_BUTTONS: list[list[tuple[str, str, str]]] = [
     [("fg_winners", "تعداد برندگان", "")],
     [("fg_channel", "کانال", "")],
     [("fg_history", "سفارش‌های فرگمنت", "📦")],
+    [("fg_pay", "تأیید و پرداخت", "✅")],
     [("fg_check", "بررسی مجدد وضعیت", "🔎")],
 ]
 FRAGMENT_PRIMARY = tuple(k for row in FRAGMENT_BUTTONS for k, _, _ in row)
 
 FRAGMENT_TEXT: dict[str, tuple[str, str]] = {
+    "fg_live_receipt": ("رسید تحویل", "✅ تحویل انجام شد"),
+    "fg_live_paid": (
+        "وضعیت پرداخت",
+        "پرداخت به فرگمنت ثبت شده. هنوز تأیید تحویل نرسیده.",
+    ),
     "fg_verify": ("تایید بسته", "🔎 مشخصات بسته درسته؟"),
     "fg_confirm_debit": (
         "تأیید پرداخت",

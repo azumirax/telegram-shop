@@ -1,9 +1,9 @@
-"""ثبت پایدار پیش از ارسال ساختگی. بازیابی فقط با استعلام مدرک همان خرید."""
+"""ثبت پایدار پیش از ارسال. بازیابی فقط با استعلام مدرک همان خرید."""
 
 import asyncio
 from dataclasses import dataclass
 from hashlib import sha256
-from typing import TYPE_CHECKING
+from typing import Protocol
 from uuid import UUID
 
 from sqlalchemy import text
@@ -12,16 +12,26 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from app import orders
 from app.customers import CustomerAction
 from app.fragment_policy import PURCHASE_WALLET, audit, current, fault
-from app.fragment_sales import Sale, Sales
+from app.fragment_sales import Proposal, Sale, Sales
+from app.fragment_source import Product
 from app.orders import Stage
+from app.sales_mode import control
 from app.service_settings import trial_owner
 from app.shop import ConflictError, Shop
 from app.ton_allocation import allocate
 from app.ton_sales import inventory
 from app.wallet import _now
 
-if TYPE_CHECKING:
-    from app.fragment_fulfilment import Market
+
+class MarketPort(Protocol):
+    @property
+    def shop(self) -> Shop: ...
+    @property
+    def sandbox(self) -> bool: ...
+    def worker(self) -> "Dispatcher": ...
+    async def quote(self, product: Product, *, myself: int | None) -> Proposal: ...
+    async def process(self, worker: "Dispatcher", key: UUID) -> Stage: ...
+    async def follow(self, worker: "Dispatcher", key: UUID) -> Stage: ...
 
 
 async def release(
@@ -63,12 +73,10 @@ async def review_once(db: AsyncConnection, actor: int, key: UUID) -> None:
         await audit(db, actor, key, "unknown", alert=True)
 
 
-async def settle_trial(
-    account: CustomerAction, sale: Sale, proof: bytes, paid: int
-) -> Stage:
-    """فقط پس از تطبیق دو مدرک، زیر قفل همان سفارش آزمایشی."""
+async def settle(account: CustomerAction, sale: Sale, proof: bytes, paid: int) -> Stage:
+    """فقط پس از تطبیق دو مدرک، زیر قفل همان سفارش."""
     if (
-        not sale.order.sandbox
+        (not sale.order.sandbox and sale.recipient is None)
         or sale.order.state != Stage.UNKNOWN
         or len(proof) != 32
         or type(paid) is not int
@@ -76,10 +84,10 @@ async def settle_trial(
     ):
         raise ConflictError
     db = account.db
-    await current(db, lock=True)
-    stock = await inventory(db, PURCHASE_WALLET)
+    await current(db, lock=True, sandbox=sale.order.sandbox)
+    stock = await inventory(db, sale.wallet)
     cost, fee = stock.expense(sale.nano, paid)
-    detail = await allocate(db, PURCHASE_WALLET, cost, fee)
+    detail = await allocate(db, sale.wallet, cost, fee)
     await audit(db, sale.order.user_id, sale.order.id, "delivered")
     return await orders.finish(
         account,
@@ -110,7 +118,7 @@ async def lookup_allowed(db: AsyncConnection, key: UUID) -> bool:
     )
 
 
-async def wallet_busy(db: AsyncConnection) -> bool:
+async def wallet_busy(db: AsyncConnection, wallet: UUID = PURCHASE_WALLET) -> bool:
     """زیر قفل سیاست. فقط مصرف قطعی شماره کیف انتظار برای محصول را مستقل می‌کند."""
     return bool(
         await db.scalar(
@@ -124,7 +132,7 @@ async def wallet_busy(db: AsyncConnection) -> bool:
                     SELECT FROM shop.order_events e
                     JOIN shop.fragment_audit a ON a.order_id=e.order_id
                     LEFT JOIN shop.ton_simulated t ON t.payment_id=o.payment_id
-                    WHERE e.order_id=o.id AND e.state='unknown' AND s.sandbox AND o.sandbox
+                    WHERE e.order_id=o.id AND e.state='unknown' AND s.sandbox=o.sandbox
                         AND NOT (e.detail ? 'offline_attempt')
                         AND e.detail->>'fragment_wallet'=:name AND (
                             (s.recipient<>'customer' AND a.reason='transfer' AND a.actor=o.user_id
@@ -141,7 +149,7 @@ async def wallet_busy(db: AsyncConnection) -> bool:
             )
         )
         """),
-            {"wallet": PURCHASE_WALLET, "name": str(PURCHASE_WALLET)},
+            {"wallet": wallet, "name": str(wallet)},
         )
     )
 
@@ -150,22 +158,26 @@ async def wallet_busy(db: AsyncConnection) -> bool:
 class Dispatcher:
     shop: Shop
     sales: Sales
-    market: "Market | None" = None
+    market: MarketPort | None = None
 
     @property
     def actor(self) -> int:
-        return self.shop.trial_owner_id
+        return self.shop.owner_id if self.market else self.shop.trial_owner_id
 
     async def account(self, db: AsyncConnection, key: UUID) -> CustomerAction:
-        await trial_owner(self.shop, db, self.actor)
+        if (await control(db)).quarantine:
+            raise PermissionError
+        if self.market is None:
+            await trial_owner(self.shop, db, self.actor)
         account = await orders.worker_account(db, key)
         if self.market is not None:
             if (
                 self.market.shop is not self.shop
                 or self.sales.customer_owner != self.actor
+                or self.market.sandbox != self.sales.sandbox
+                or (not self.market.sandbox and not self.shop.production_allowed)
             ):
                 raise PermissionError
-            self.sales.authorize(account)
         elif account.profile.user_id != self.actor or self.sales.customer_owner:
             raise PermissionError
         return account
@@ -361,7 +373,7 @@ class Dispatcher:
                     fee=0,
                     fee_units=0,
                 )
-            return await settle_trial(account, sale, proof, transfer.fee)
+            return await settle(account, sale, proof, transfer.fee)
 
     async def process(self, key: UUID) -> Stage:
         if self.market is not None:
@@ -376,18 +388,37 @@ class Dispatcher:
                 return Stage.UNKNOWN
         return await self.status(key)
 
+    async def _unreachable(self, key: UUID) -> None:
+        """قطع سوکت پس از سفارش، مجوز پخش یا برگشت حدسی نیست."""
+        async with self.shop.engine.begin() as db:
+            account = await self.account(db, key)
+            sale = await self.sales.read(account, key)
+            if sale.order.state == Stage.RESERVED:
+                # امضا تنها بعد از ثبت unknown مجاز است و دوباره همین ردیف را قفل می‌کند.
+                scope = (await control(db)).scope(self.shop, sale.order.user_id)
+                if await _now(db) >= sale.order.expires_at:
+                    await release(account, sale, "expired")
+                elif (
+                    not scope.enabled
+                    or scope.sandbox != sale.order.sandbox
+                    or scope.revision != sale.sales_revision
+                ):
+                    await release(account, sale, "paused")
+            elif sale.order.state == Stage.UNKNOWN:
+                await review_once(db, self.actor, key)
+
     async def pending(self, after: UUID | None) -> UUID | None:
         async with self.shop.engine.connect() as db:
             keys = (
                 await db.scalars(
                     text("""
               SELECT o.id FROM shop.orders o JOIN shop.fragment_sales s ON s.order_id=o.id
-              WHERE s.wallet=:wallet AND ((:customer AND s.recipient='customer' AND o.user_id<>:actor)
+              WHERE s.wallet=:wallet AND ((:customer AND s.recipient='customer')
                  OR (NOT :customer AND s.recipient<>'customer' AND o.user_id=:actor)) AND o.state IN ('reserved','unknown')
               AND (CAST(:after AS uuid) IS NULL OR o.id>:after) ORDER BY o.id LIMIT 25
             """),
                     {
-                        "wallet": PURCHASE_WALLET,
+                        "wallet": self.sales.wallet,
                         "actor": self.actor,
                         "after": after,
                         "customer": self.market is not None,
@@ -403,7 +434,10 @@ class Dispatcher:
 
             async def process_one(key: UUID) -> None:
                 async with slots:
-                    await self.process(key)
+                    try:
+                        await self.process(key)
+                    except (ValueError, OSError, ConflictError):
+                        await self._unreachable(key)
 
             await asyncio.gather(*(process_one(key) for key in keys))
         return keys[-1] if len(keys) == 25 else None

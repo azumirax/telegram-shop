@@ -1,0 +1,13 @@
+# فقط بعد از نصب کارگزار مستقل. اتصال از طریق سوکت، بدون فایل نشست یا کلید.
+x-market: &market
+  type: bind
+  source: /run/starino-market
+  target: /run/starino-market
+  read_only: true
+  bind:
+    create_host_path: false
+services:
+  api:
+    volumes: [*market]
+  bot:
+    volumes: [*market]

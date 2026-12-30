@@ -2,7 +2,6 @@
 
 import base64
 import json
-import os
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta
@@ -16,7 +15,15 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from app import orders
 from app.customers import CustomerAction
 from app.fragment_intents import reference
-from app.fragment_policy import PURCHASE_WALLET, Policy, Version, audit, current, used
+from app.fragment_policy import (
+    LIVE_WALLET,
+    PURCHASE_WALLET,
+    Policy,
+    Version,
+    audit,
+    current,
+    used,
+)
 from app.fragment_source import Invoice, Product, prepare_transaction, telegram_user_id
 from app.orders import Order, Stage
 from app.private_data import PrivateData
@@ -128,6 +135,11 @@ class Sale:
     needs_approval: bool
     approval_blocked: bool = False
     recipient: Recipient | None = None
+    sales_revision: int | None = None
+
+    @property
+    def wallet(self) -> UUID:
+        return PURCHASE_WALLET if self.order.sandbox else LIVE_WALLET
 
     @property
     def trial_invoice(self) -> Invoice:
@@ -219,18 +231,24 @@ class Sales:
     data: PrivateData
     price: Callable[[Product, Stock], Offer] = simulation
     customer_owner: int = 0
+    sandbox: bool = True
+
+    @property
+    def wallet(self) -> UUID:
+        return PURCHASE_WALLET if self.sandbox else LIVE_WALLET
 
     def authorize(self, action: CustomerAction) -> None:
         profile = action.profile
+        if action.scope:
+            action.scope.require(self.sandbox)
         if self.customer_owner:
             if (
-                os.getenv("SHOP_ENVIRONMENT") != "test"
-                or profile.trial
+                not action.scope
+                or profile.trial != self.sandbox
                 or not profile.eligible
-                or profile.user_id == self.customer_owner
             ):
                 raise PermissionError
-        elif not profile.trial:
+        elif not profile.trial or not self.sandbox:
             raise PermissionError
 
     async def preview(self, action: CustomerAction, product: Product) -> int:
@@ -266,13 +284,13 @@ class Sales:
             if prior.product != product:
                 raise ConflictError
             return prior
-        version = await current(db, lock=True)
+        version = await current(db, lock=True, sandbox=self.sandbox)
         rules = version.active()
-        stock = await inventory(db, PURCHASE_WALLET)
+        stock = await inventory(db, self.wallet)
         if stock.nano <= stock.held:
             raise ConflictError
         estimate = proposal.price if proposal else self.price(product, stock)
-        total, _ = await _risk(db, rules, stock, product, estimate)
+        total, _ = await _risk(db, rules, stock, product, estimate, wallet=self.wallet)
         now = await _now(db)
         # اعتبار تراکنش بر حسب ثانیه کامل است. رزرو در کسری از ثانیه
         # پس از آن باعث رد سفارش تاییدشده در صف می‌شد.
@@ -303,9 +321,10 @@ class Sales:
             total,
             now,
             expires,
-            sandbox=True,
+            sandbox=self.sandbox,
             payment_id=payment,
         )
+        scope_revision = action.scope.revision if proposal and action.scope else None
         data = self.data.encrypt(
             json.dumps(
                 {
@@ -314,6 +333,8 @@ class Sales:
                     **(
                         {
                             "recipient": asdict(proposal.recipient),
+                            "sales_revision": scope_revision,
+                            "sandbox": self.sandbox,
                             "expires": int(expires.timestamp()),
                             "payment": payment.hex,
                             "unit": "toman",
@@ -331,12 +352,14 @@ class Sales:
         )
         await db.execute(
             text("""
-        INSERT INTO shop.fragment_sales(order_id,sandbox,wallet,revision,invoice,reference,recipient,amount,winners,nano,fee_reserve,fee_estimate,replacement)
-        VALUES(:id,true,:wallet,:rev,:invoice,:ref,:recipient,:amount,:winners,:nano,:reserve,:fee,:replacement)
+        INSERT INTO shop.fragment_sales(order_id,sandbox,wallet,revision,invoice,reference,recipient,amount,winners,nano,fee_reserve,fee_estimate,replacement,sales_revision)
+        VALUES(:id,:sandbox,:wallet,:rev,:invoice,:ref,:recipient,:amount,:winners,:nano,:reserve,:fee,:replacement,:scope_revision)
         """),
             dict(
                 id=key,
-                wallet=PURCHASE_WALLET,
+                wallet=self.wallet,
+                sandbox=self.sandbox,
+                scope_revision=scope_revision,
                 rev=version.revision,
                 invoice=data,
                 ref=reference(payment.hex),
@@ -359,10 +382,10 @@ class Sales:
             LEFT JOIN shop.fragment_audit a ON a.order_id=s.order_id AND a.reason='approved'
             WHERE s.order_id=:id AND s.wallet=:wallet
         """),
-                {"id": key, "wallet": PURCHASE_WALLET},
+                {"id": key, "wallet": self.wallet},
             )
         ).one_or_none()
-        if not row or not order.sandbox:
+        if not row or order.sandbox != self.sandbox:
             raise PermissionError
         data = json.loads(
             self.data.decrypt(
@@ -375,11 +398,12 @@ class Sales:
             raise PermissionError
         recipient = None
         if customer:
-            self.authorize(action)
             recipient = Recipient(**data["recipient"])
             if (
                 item.winners is not None
                 or data["unit"] != "toman"
+                or data.get("sandbox", True) is not self.sandbox
+                or data.get("sales_revision") != row.sales_revision
                 or data["payment"] != order.payment_id.hex
                 or order.expires_at.timestamp() != data["expires"]
             ):
@@ -423,6 +447,7 @@ class Sales:
             and order.state == Stage.RESERVED
             and expected.required_nanoton > policy.auto_nano,
             recipient=recipient,
+            sales_revision=row.sales_revision,
         )
         if not sale.needs_approval or not row.approved:
             return sale
@@ -440,28 +465,47 @@ class Sales:
         updated: Offer | None = None,
     ) -> tuple[Offer, bool]:
         rules = version.active()
-        if not await version.accepts(db, sale.revision, sale.product.kind):
+        if version.sandbox != self.sandbox or not await version.accepts(
+            db, sale.revision, sale.product.kind
+        ):
             raise ConflictError
-        stock = await inventory(db, PURCHASE_WALLET)
+        stock = await inventory(db, self.wallet)
         if sale.recipient:
             if sale.nano + sale.offer.reserve > rules.auto_nano:
                 raise ConflictError
             fresh = updated or sale.offer
         else:
             fresh = self.price(sale.product, stock)
-        _, warn = await _risk(db, rules, stock, sale.product, fresh, sale)
+        _, warn = await _risk(
+            db, rules, stock, sale.product, fresh, sale, wallet=self.wallet
+        )
         return fresh, warn
 
-    async def confirm(self, action: CustomerAction, key: UUID) -> Stage:
+    async def confirm(
+        self, action: CustomerAction, key: UUID, *, proposal: Proposal | None = None
+    ) -> Stage:
         self.authorize(action)
         sale = await self.read(action, key)
         if sale.order.state != Stage.QUOTED:
             return sale.order.state
         db = action.db
-        version = await current(db, lock=True)
+        if sale.recipient and (
+            not action.scope or action.scope.revision != sale.sales_revision
+        ):
+            raise ConflictError
+        version = await current(db, lock=True, sandbox=self.sandbox)
         now = await _now(db)
         if now >= sale.order.expires_at:
             return await orders.expire(action, sale.order)
+        if sale.recipient and (
+            not proposal
+            or proposal.product != sale.product
+            or proposal.recipient != sale.recipient
+            or proposal.price != sale.offer
+            or type(proposal.valid_until) is not int
+            or proposal.valid_until <= now.timestamp()
+        ):
+            raise ConflictError
         if sale.invoice and int(now.timestamp()) >= sale.invoice.valid_until:
             raise ConflictError
         _, warn = await self.recheck(db, version, sale)

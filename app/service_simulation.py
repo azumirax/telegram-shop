@@ -14,7 +14,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app import orders
-from app.fragment_fulfilment import Market
+from app.fragment_dispatch import MarketPort
 from app.private_data import PrivateData
 from app.service_contracts import (
     samaritan_request,
@@ -149,10 +149,38 @@ class Simulator:
 
 
 async def serve_services(
-    shop: Shop, data_key: SecretStr, *, market: "Market|None" = None
+    shop: Shop,
+    data_key: SecretStr,
+    *,
+    market: MarketPort | None = None,
+    live_market: MarketPort | None = None,
 ) -> None:
-    if not shop.trial_owner_id:
-        raise PermissionError
+    async with asyncio.TaskGroup() as group:
+        if shop.trial_owner_id:
+            group.create_task(_legacy(shop, data_key))
+        for supplier, sandbox in ((market, True), (live_market, False)):
+            if supplier is not None:
+                if supplier.shop is not shop or supplier.sandbox != sandbox:
+                    raise PermissionError
+                group.create_task(_customers(supplier))
+
+
+async def _customers(market: MarketPort) -> None:
+    worker = market.worker()
+    cursor = None
+    while True:
+        try:
+            cursor = await worker.pending(cursor)
+        except (SQLAlchemyError, OSError, ConflictError, ValueError) as exc:
+            logger.warning(
+                "customer_queue_unavailable trial=%s type=%s",
+                market.sandbox,
+                type(exc).__name__,
+            )
+        await asyncio.sleep(2)
+
+
+async def _legacy(shop: Shop, data_key: SecretStr) -> None:
     sales = TrialSales(PrivateData(data_key))
     worker = Dispatcher(
         shop.engine,
@@ -163,10 +191,6 @@ async def serve_services(
     from app.fragment_sales import Sales
 
     fragment = Fragment(shop, Sales(sales.data))
-    if market and market.shop is not shop:
-        raise PermissionError
-    customers = market.worker() if market else None
-    customer_cursor: UUID | None = None
     fragment_cursor: UUID | None = None
     cursor: UUID | None = None
     while True:
@@ -176,8 +200,6 @@ async def serve_services(
                 cursor = key
                 await worker.process(key)
             fragment_cursor = await fragment.pending(fragment_cursor)
-            if customers:
-                customer_cursor = await customers.pending(customer_cursor)
             if len(page) < 50:
                 cursor = None
         except (

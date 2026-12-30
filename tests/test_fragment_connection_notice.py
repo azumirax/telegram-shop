@@ -18,7 +18,7 @@ OWNER, MANAGER = 101, 202
 
 def _shop() -> tuple[MagicMock, AsyncMock]:
     shop = MagicMock(spec=Shop)
-    shop.trial_owner_id = OWNER
+    shop.trial_owner_id = shop.owner_id = OWNER
     shop.engine = MagicMock()
     shop.lock_policy.return_value = AccessPolicy(OWNER, MANAGER)
     db = AsyncMock()
@@ -77,7 +77,7 @@ def test_retry_same_event_after_unknown_commit() -> None:
 
 def test_owner_only_on_enqueue_and_claim() -> None:
     shop, db = _shop()
-    shop.trial_owner_id = MANAGER
+    shop.trial_owner_id = shop.owner_id = MANAGER
     notices = ConnectionNotices(shop)
     notices(Readiness.AUTH_REQUIRED)
     with pytest.raises(Unavailable, match="alert_unavailable"):

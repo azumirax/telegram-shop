@@ -1668,6 +1668,7 @@ def test_manual_credit_private_summary_double_confirmation(
                 "enabled": True,
                 "minimum": 1,
                 "maximum": 200000,
+                "sales_revision": 3,
                 "customer": {"verified_at": "ok", "remaining": 99000, "balance": 4000},
             }
         )
@@ -1691,7 +1692,14 @@ def test_manual_credit_private_summary_double_confirmation(
         first, second = c.tap("f_match"), c.tap("f_match")
         await asyncio.gather(c.feed(first), c.feed(second))
         post.assert_awaited_once_with(
-            c.store, OWNER, 1234567, ref, 12345, "SAMPLE123456", "bank checked"
+            c.store,
+            OWNER,
+            1234567,
+            ref,
+            12345,
+            "SAMPLE123456",
+            "bank checked",
+            sales_revision=3,
         )
         assert not c.dialog.finance_data
 
@@ -2184,6 +2192,7 @@ def test_trial_greeting_respects_service_flags_and_hidden_routes(
     async def scenario() -> None:
         c = ChatApp()
         c.store.trial = True
+        monkeypatch.setattr(c.store, "trial_owner_id", OWNER, raising=False)
         c.worker.customer.ton = cast(TonRuntime, object())
         config = trial_defaults().model_copy(
             update={"sale_enabled": True, "deposit_enabled": True}

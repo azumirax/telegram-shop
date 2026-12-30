@@ -1,7 +1,6 @@
 """ثبت قصد قبل از ایجاد فاکتور. شناسه پرداخت پیش از رزرو هم پایدار است."""
 
 import json
-import os
 from dataclasses import asdict, dataclass
 from hashlib import sha256
 from uuid import UUID
@@ -11,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.fragment_source import Product, request_id
 from app.private_data import PrivateData
+from app.sales_mode import require_paid
 from app.shop import ConflictError, Shop
 
 
@@ -24,12 +24,19 @@ class Intents:
     data: PrivateData
     actor: int
     customer_orders: bool = False
+    sandbox: bool = True
 
     def _authorize(self) -> None:
         if (
             not self.actor
-            or self.actor != self.shop.trial_owner_id
-            or (self.customer_orders and os.getenv("SHOP_ENVIRONMENT") != "test")
+            or self.actor
+            != (
+                self.shop.owner_id if self.customer_orders else self.shop.trial_owner_id
+            )
+            or (
+                not self.sandbox
+                and (not self.customer_orders or not self.shop.production_allowed)
+            )
         ):
             raise PermissionError
 
@@ -52,18 +59,19 @@ class Intents:
             await db.execute(
                 text("""
             SELECT o.id,o.user_id FROM shop.orders o JOIN shop.fragment_sales s ON s.order_id=o.id
-            WHERE o.payment_id=:payment AND o.sandbox AND s.recipient='customer'
+            WHERE o.payment_id=:payment AND o.sandbox=:sandbox AND s.recipient='customer'
         """),
-                {"payment": payment},
+                {"payment": payment, "sandbox": self.sandbox},
             )
         ).one_or_none()
-        if row is None or row.user_id == self.actor:
+        if row is None:
             raise PermissionError
         if product is not None:
             action = await orders.worker_account(db, row.id)
-            sales = Sales(self.data, customer_owner=self.actor)
+            sales = Sales(self.data, customer_owner=self.actor, sandbox=self.sandbox)
+            await require_paid(db, row.id, self.sandbox)
             sale = await sales.read(action, row.id)
-            version = await current(db, lock=True)
+            version = await current(db, lock=True, sandbox=self.sandbox)
             if (
                 sale.product != product
                 or sale.order.state != orders.Stage.RESERVED

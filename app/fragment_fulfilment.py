@@ -1,8 +1,7 @@
-"""تأمین تکی در صف فرگمنت. فقط تزریق وابستگی در محیط آزمون، بدون کلید و مجوز عمومی."""
+"""تأمین تکی در صف فرگمنت. مسیر مشترک با مرز تأمین مستقل."""
 
 import asyncio
 import json
-import os
 import time
 from dataclasses import asdict, dataclass, replace
 from hashlib import sha256
@@ -19,11 +18,11 @@ from app.fragment_dispatch import (
     lookup_allowed,
     release,
     review_once,
-    settle_trial,
+    settle,
     wallet_busy,
 )
 from app.fragment_intents import Intents
-from app.fragment_policy import PURCHASE_WALLET, audit, current, fault
+from app.fragment_policy import LIVE_WALLET, PURCHASE_WALLET, audit, current, fault
 from app.fragment_sales import Offer, Proposal, Recipient, Sale, Sales
 from app.fragment_source import Invoice, Product, confirmation, prepare_transaction
 from app.fragment_source.inspection import (
@@ -34,6 +33,8 @@ from app.fragment_source.inspection import (
 )
 from app.fragment_source.service import Quote, Service
 from app.orders import Stage
+from app.private_data import PrivateData
+from app.sales_mode import control, require_paid
 from app.shop import ConflictError, Shop
 from app.wallet import _now
 
@@ -112,21 +113,87 @@ def _proof(value: bytes) -> bool:
     return type(value) is bytes and len(value) == 32 and any(value)
 
 
+def _quote(sale: Sale, destinations: tuple[str, ...]) -> Quote:
+    user = sale.recipient
+    if user is None:
+        raise PermissionError
+    return Quote(
+        sale.order.payment_id,
+        sale.product,
+        user.telegram_id,
+        user.token,
+        destinations,
+        sale.nano,
+        sale.offer.reserve,
+        sale.nano + sale.offer.reserve,
+    )
+
+
+def restore_plan(
+    sale: Sale,
+    sealed: str,
+    data: PrivateData,
+    sender: str,
+    destinations: tuple[str, ...],
+) -> Plan:
+    order = sale.order
+    contents = json.loads(
+        data.decrypt(
+            bytes.fromhex(sealed),
+            purpose=f"fragment-plan:{order.id}",
+            user_id=order.user_id,
+        )
+    )
+    q = _quote(sale, destinations)
+    invoice = prepare_transaction(
+        contents["invoice"],
+        product=q.product,
+        req_id=contents["request"],
+        sender_address=sender,
+        payment_nanoton=q.price,
+        now=0,
+    )
+    expected = InvoiceExpectation(
+        q.payment,
+        q.product,
+        q.telegram_id,
+        q.recipient,
+        invoice.req_id,
+        sender,
+        q.allowed_destinations,
+        q.price,
+        q.fee_limit,
+        q.total_limit,
+    )
+    fee = contents["estimate"]
+    fee["digest"] = bytes.fromhex(fee["digest"])
+    plan = Plan(
+        invoice, expected, FeeEstimate(**fee), PaymentEvidence(**contents["evidence"])
+    )
+    plan.check(plan.estimate.checked_at)
+    return plan
+
+
 @dataclass(frozen=True, repr=False)
 class Market:
     shop: Shop
     service: Service
     supplier: Supplier
     destinations: tuple[str, ...]
+    sandbox: bool = True
+
+    @property
+    def wallet(self) -> UUID:
+        return PURCHASE_WALLET if self.sandbox else LIVE_WALLET
 
     def __post_init__(self) -> None:
         intents = self.service.intents
         if (
-            os.getenv("SHOP_ENVIRONMENT") != "test"
-            or not self.shop.trial_owner_id
+            (not self.sandbox and not self.shop.production_allowed)
             or not isinstance(intents, Intents)
             or intents.shop is not self.shop
-            or intents.actor != self.shop.trial_owner_id
+            or intents.actor != self.shop.owner_id
+            or intents.sandbox != self.sandbox
             or not intents.customer_orders
             or not self.destinations
         ):
@@ -137,7 +204,9 @@ class Market:
         if not isinstance(store, Intents):
             raise PermissionError
         return Dispatcher(
-            self.shop, Sales(store.data, customer_owner=self.shop.trial_owner_id), self
+            self.shop,
+            Sales(store.data, customer_owner=self.shop.owner_id, sandbox=self.sandbox),
+            self,
         )
 
     async def quote(self, product: Product, *, myself: int | None) -> Proposal:
@@ -150,28 +219,22 @@ class Market:
             raise ConflictError
         return Proposal(product, Recipient(token, uid), offer, until)
 
-    def _quote(self, sale: Sale) -> Quote:
-        user = sale.recipient
-        if user is None:
-            raise PermissionError
-        return Quote(
-            sale.order.payment_id,
-            sale.product,
-            user.telegram_id,
-            user.token,
-            self.destinations,
-            sale.nano,
-            sale.offer.reserve,
-            sale.nano + sale.offer.reserve,
-        )
-
     async def _begin(self, worker: Dispatcher, key: UUID) -> Sale | None:
         async with self.shop.engine.begin() as db:
             action = await worker.account(db, key)
             sale = await worker.sales.read(action, key)
             if sale.order.state != Stage.RESERVED:
                 return None
-            version = await current(db, lock=True)
+            state = await control(db)
+            scope = state.scope(self.shop, sale.order.user_id)
+            if (
+                not scope.enabled
+                or scope.sandbox != self.sandbox
+                or sale.sales_revision != scope.revision
+            ):
+                await release(action, sale, "paused")
+                return None
+            version = await current(db, lock=True, sandbox=self.sandbox)
             if not await orders.prepaid(db, sale.order):
                 raise ConflictError
             if await _now(db) >= sale.order.expires_at:
@@ -180,7 +243,7 @@ class Market:
             if not await version.accepts(db, sale.revision, sale.product.kind):
                 await release(action, sale, "paused")
                 return None
-            if await wallet_busy(db):
+            if await wallet_busy(db, self.wallet):
                 return None
             await worker.sales.recheck(db, version, sale)
             await audit(db, worker.actor, key, "preparing")
@@ -197,7 +260,11 @@ class Market:
     ) -> None:
         action = await worker.account(db, sale.order.id)
         order = await orders.get_order(action, sale.order.id)
-        version = await current(db, lock=True)
+        (await control(db)).scope(self.shop, order.user_id).require(
+            self.sandbox, sale.sales_revision
+        )
+        await require_paid(db, order.id, self.sandbox)
+        version = await current(db, lock=True, sandbox=self.sandbox)
         if order.state != stage or not await orders.prepaid(db, order):
             raise ConflictError
         await worker.sales.recheck(
@@ -217,7 +284,7 @@ class Market:
     async def _send(self, worker: Dispatcher, sale: Sale) -> None:
         key = sale.order.id
         invoice, expected = await self.service.prepare_once(
-            self._quote(sale), customer=True
+            _quote(sale, self.destinations), customer=True
         )
         confirmation.validate_confirmation(invoice, expected=expected)
         if len(invoice.messages) != 1 or invoice.messages[0].amount != sale.nano:
@@ -234,7 +301,7 @@ class Market:
                 SELECT max((detail->>'seqno')::bigint) FROM shop.fragment_audit
                 WHERE reason='customer_submit' AND detail->>'wallet'=:wallet
             """),
-                {"wallet": str(PURCHASE_WALLET)},
+                {"wallet": str(self.wallet)},
             )
             if previous is not None and evidence.seqno <= previous:
                 raise ConflictError
@@ -250,7 +317,7 @@ class Market:
                 {
                     "customer_plan": sealed.hex(),
                     "customer_seqno": evidence.seqno,
-                    "fragment_wallet": str(PURCHASE_WALLET),
+                    "fragment_wallet": str(self.wallet),
                 },
             )
         # هیچ مسیر بازیابی مجاز به بازگشت به امضا یا ارسال نیست.
@@ -282,7 +349,7 @@ class Market:
                 key,
                 "customer_submit",
                 {
-                    "wallet": str(PURCHASE_WALLET),
+                    "wallet": str(self.wallet),
                     "seqno": evidence.seqno,
                     "packet": sealed.hex(),
                     "digest": sha256(packet).hexdigest(),
@@ -316,7 +383,7 @@ class Market:
             action = await worker.account(db, key)
             sale = await worker.sales.read(action, key)
             if sale.order.state == Stage.RESERVED:
-                await current(db, lock=True)
+                await current(db, lock=True, sandbox=self.sandbox)
                 await fault(db, worker.actor, key)
                 return await release(action, sale, "unavailable")
             if sale.order.state == Stage.UNKNOWN:
@@ -334,45 +401,6 @@ class Market:
         except (OSError, ValueError, ConflictError):
             return await self._stop(worker, key)
         return await self.follow(worker, key)
-
-    def _restore(self, worker: Dispatcher, sale: Sale, sealed: str) -> Plan:
-        order = sale.order
-        data = json.loads(
-            worker.sales.data.decrypt(
-                bytes.fromhex(sealed),
-                purpose=f"fragment-plan:{order.id}",
-                user_id=order.user_id,
-            )
-        )
-        q = self._quote(sale)
-        sender = self.service.identity.payer.address
-        invoice = prepare_transaction(
-            data["invoice"],
-            product=q.product,
-            req_id=data["request"],
-            sender_address=sender,
-            payment_nanoton=q.price,
-            now=0,
-        )
-        expected = InvoiceExpectation(
-            q.payment,
-            q.product,
-            q.telegram_id,
-            q.recipient,
-            invoice.req_id,
-            sender,
-            q.allowed_destinations,
-            q.price,
-            q.fee_limit,
-            q.total_limit,
-        )
-        fee = data["estimate"]
-        fee["digest"] = bytes.fromhex(fee["digest"])
-        plan = Plan(
-            invoice, expected, FeeEstimate(**fee), PaymentEvidence(**data["evidence"])
-        )
-        plan.check(plan.estimate.checked_at)
-        return plan
 
     async def follow(self, worker: Dispatcher, key: UUID) -> Stage:
         try:
@@ -399,7 +427,13 @@ class Market:
                     {"key": key},
                 )
             ).one()
-            plan = self._restore(worker, sale, event.detail["customer_plan"])
+            plan = restore_plan(
+                sale,
+                event.detail["customer_plan"],
+                worker.sales.data,
+                self.service.identity.payer.address,
+                self.destinations,
+            )
             if (
                 event.reference != plan.estimate.digest
                 or event.detail["customer_seqno"] != plan.evidence.seqno
@@ -458,7 +492,7 @@ class Market:
                 order = await orders.get_order(action, key)
                 if order.state != Stage.UNKNOWN:
                     return order.state
-                await current(db, lock=True)
+                await current(db, lock=True, sandbox=self.sandbox)
                 prior = await _record(db, key, "customer_chain")
                 if prior and prior != chain:
                     raise ConflictError
@@ -484,7 +518,7 @@ class Market:
             if proof is None:
                 await review_once(db, worker.actor, key)
                 return Stage.UNKNOWN
-            await current(db, lock=True)
+            await current(db, lock=True, sandbox=self.sandbox)
             if (
                 not isinstance(proof, Delivery)
                 or proof.delivered is not True
@@ -519,7 +553,7 @@ class Market:
                 "customer_delivery",
                 {"receipt": proof.receipt.hex()},
             )
-            return await settle_trial(action, sale, proof.receipt, int(chain["fee"]))
+            return await settle(action, sale, proof.receipt, int(chain["fee"]))
 
     async def _report(
         self, worker: Dispatcher, key: UUID, plan: Plan, packet: bytes

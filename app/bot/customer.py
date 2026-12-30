@@ -1,6 +1,6 @@
 """Private customer navigation. Store operation IDs, never codes or payment data, in Redis."""
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from html import escape
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
@@ -16,7 +16,7 @@ from aiogram.types import (
 )
 from pydantic import SecretStr
 
-from app import cards, identity, wallet
+from app import cards, identity, orders, wallet
 from app.appearance import CUSTOMER, MESSAGES, Appearance
 from app.bot import (
     checkout,
@@ -63,7 +63,7 @@ from app.ton_settings import load_settings
 from app.wallet import Deposit, State, Statement
 
 if TYPE_CHECKING:
-    from app.fragment_fulfilment import Market
+    from app.fragment_dispatch import MarketPort
     from app.ton_runtime import TonRuntime
 
 __all__ = ["CustomerFlow", "Screen", "is_form", "membership", "parse_amount", "step"]
@@ -107,7 +107,14 @@ def can_close(r: Deposit) -> bool:
 def step(d: Dialog, command: str, app: Appearance) -> None:
     """Only invoked after matching the issued callback, message and nonce."""
     d.hint = ""
-    if command.startswith(("fg_", "fg.")) or (
+    if command == "sv_resume" and d.resume_sale:
+        d.start("services")
+        d.goto("services_trial")
+        d.fragment = True
+        d.service_id = d.resume_sale
+        d.resume_sale = None
+        d.service_step = "resume"
+    elif command.startswith(("fg_", "fg.")) or (
         d.fragment
         and (
             command == "sv_resume"
@@ -255,7 +262,10 @@ class Screen:
         table(
             view,
             app,
-            ("acct_funds", money(funds.balance, app)),
+            (
+                "acct_trial_balance" if p.trial else "acct_funds",
+                money(funds.balance, app),
+            ),
             ("welcome_status", phrase(app, _level(p)).plain),
         )
         actions = False
@@ -274,8 +284,8 @@ class Screen:
                     or app.buttons["ton_amount"].visible
                 )
             )
-            if settings.sale_enabled or settings.deposit_enabled:
-                line(view, app, "welcome_trial")
+        if p.trial:
+            line(view, app, "welcome_trial")
         line(view, app, "welcome_actions" if actions else "welcome_menu")
         return view
 
@@ -603,7 +613,30 @@ class CustomerFlow:
     data_key: SecretStr = _NO_KEY
     gateway: BezanCard | None = None
     ton: "TonRuntime | None" = None
-    market: "Market|None" = None
+    market: "MarketPort | None" = None
+    live_market: "MarketPort | None" = None
+
+    def supplier(self, a: CustomerAction) -> "MarketPort | None":
+        market = self.market if a.profile.trial else self.live_market
+        if market and (
+            market.shop is not self.shop or market.sandbox != a.profile.trial
+        ):
+            raise PermissionError
+        return market
+
+    @staticmethod
+    def sync(action: CustomerAction, d: Dialog) -> bool:
+        if not action.scope:
+            return True
+        old = d.sales_revision
+        d.sales_revision = action.scope.revision
+        if old == d.sales_revision:
+            return True
+        d.resume_sale = None
+        if d.page in {"services_trial", "ton", "amount", "quote", "payment", "unpaid"}:
+            d.start()
+            return False
+        return True
 
     async def render(
         self,
@@ -619,39 +652,66 @@ class CustomerFlow:
     ) -> View | None:
         customers = Customers(self.shop, bot)
         try:
-            if cmd in {"gw_create", "gw_check"}:
-                return await self._gateway(customers, actor, d, snap, cmd)
             if d.page == "kyc":
                 return await verification.process(
                     customers, self.verification_service, actor, name, d, snap, cmd, msg
                 )
             proposal = None
             if (
-                self.market
-                and self.market.shop is self.shop
-                and actor != self.shop.trial_owner_id
+                (self.market or self.live_market)
                 and d.page == "services_trial"
                 and d.fragment
+                and d.service_key in ("stars", "premium")
                 and (
                     (cmd == "sv_quote" and d.service_step == "verify")
                     or d.service_step == "renew"
+                    or (cmd in {"sv_confirm", "fg_pay"} and d.service_step == "quote")
                 )
             ):
                 try:
-                    sales = self.market.worker().sales
                     async with customers.action(actor) as account:
+                        if not self.sync(account, d):
+                            raise ConflictError
+                        market = self.supplier(account)
+                        if not market:
+                            raise PermissionError
+                        sales = market.worker().sales
                         sales.authorize(account)
                         product = fragment_customer.customer_product(sales, d, actor)
-                        version = await fragment_policy(account.db)
+                        version = await fragment_policy(
+                            account.db, sandbox=market.sandbox
+                        )
                         version.active().limits(product)
-                    # درخواست خواندنی خارج از قفل حساب. مجوزها در تراکنش صدور دوباره بررسی می‌شوند.
-                    proposal = await self.market.quote(
+                    proposal = await market.quote(
                         product, myself=actor if d.service_self else None
                     )
-                except (ConflictError, PermissionError, ValueError, OSError):
+                except (ConflictError, ValueError, OSError):
                     return service_customer.unavailable(
                         snap.appearance, "fg_unavailable"
                     )
+            if (
+                cmd in ("get_card", "gw_create") or d.page == "topup"
+            ) and self.live_market:
+                from app.fragment_provider import readiness
+                from app.sales_mode import control
+
+                async with self.shop.engine.connect() as db:
+                    scope = (await control(db)).scope(self.shop, actor)
+                if (
+                    scope.enabled
+                    and not scope.sandbox
+                    and await readiness(self.shop, self.data_key, sandbox=False)
+                ):
+                    return checkout.unavailable(snap.appearance)
+            if cmd in {"gw_create", "gw_check"}:
+                result = await self._gateway(customers, actor, d, snap, cmd)
+                if result and d.resume_sale and d.deposit:
+                    async with customers.action(actor) as account:
+                        if (
+                            await wallet.get_deposit(account, d.deposit)
+                        ).state == State.SETTLED:
+                            service_customer.return_to_quote(snap.appearance, result)
+                return result
             photo = None
             if (
                 msg
@@ -672,6 +732,36 @@ class CustomerFlow:
                     except (ValueError, OSError):
                         d.hint = "pay_photo_error"
             async with customers.action(actor) as action:
+                if not self.sync(action, d):
+                    return service_customer.unavailable(snap.appearance, "sv_changed")
+                if (
+                    d.page == "services_trial"
+                    and d.fragment
+                    and d.service_step == "resume"
+                    and d.service_id
+                    and (market := self.supplier(action))
+                ):
+                    prior = await market.worker().sales.read(action, d.service_id)
+                    if (
+                        prior.recipient is None
+                        or not action.scope
+                        or prior.sales_revision != action.scope.revision
+                    ):
+                        raise PermissionError
+                    d.service_key = prior.product.kind
+                    d.service_units = prior.product.amount
+                    d.service_self = prior.recipient.telegram_id == actor
+                    d.fragment_target = (
+                        market.worker()
+                        .sales.data.encrypt(
+                            prior.product.target,
+                            purpose="fragment-target",
+                            user_id=actor,
+                        )
+                        .hex()
+                    )
+                    d.service_id = None
+                    d.service_step = "verify"
                 if d.page in {"contact", "otp"} and action.profile.eligible:
                     d.start("account")
                 rules = action.policy.rules
@@ -741,7 +831,7 @@ class CustomerFlow:
         service, key, app = self.gateway, d.deposit, snap.appearance
         create = cmd == "gw_create"
         async with customers.action(actor) as a:
-            if not (key and service and d.page == "payment"):
+            if not self.sync(a, d) or not (key and service and d.page == "payment"):
                 return checkout.unavailable(app)
             screen = Screen(app, d, a.policy.rules)
             if create:
@@ -816,6 +906,8 @@ class CustomerFlow:
     async def _card(
         self, action: CustomerAction, record: Deposit | None = None
     ) -> Card:
+        if action.profile.trial:
+            return cards.EMPTY
         if record and (
             not record.destination
             or record.state != State.OPEN
@@ -937,51 +1029,61 @@ class CustomerFlow:
         username: str | None = None,
     ) -> View | None:
         d, app, rules = screen.dialog, screen.app, screen.rules
-        # Only trial purchases can use a short-lived profile copy. Verification, normal
-        # checkout and the real journal must keep the original profile.
-        show_ton = a.profile.trial or (
-            a.profile.user_id
+        show_ton = (
+            a.profile.trial
+            and a.profile.user_id
             == snap.policy.owner_id
             == getattr(self.shop, "trial_owner_id", 0)
         )
         if d.page == "home":
             return await screen.home(a, snap, name, show_ton and self.ton is not None)
-        trial_services = bool(self.data_key.get_secret_value()) and (
-            a.profile.user_id
-            == snap.policy.owner_id
-            == snap.trial_owner_id
-            == getattr(self.shop, "trial_owner_id", 0)
+        trial_services = (
+            bool(self.data_key.get_secret_value())
+            and show_ton
+            and snap.trial_owner_id == snap.policy.owner_id
         )
+        market = self.supplier(a)
+        enabled = not a.scope or a.scope.enabled
         if (
-            self.market
-            and self.market.shop is self.shop
-            and snap.trial_owner_id == self.shop.trial_owner_id
-            and a.profile.user_id != snap.policy.owner_id
-            and a.profile.eligible
-            and not a.profile.trial
+            d.page == "services_trial"
+            and d.fragment
+            and market
+            and (
+                d.service_key in ("stars", "premium")
+                or d.service_step
+                in (
+                    "history",
+                    "track",
+                    "receipt",
+                    "unknown",
+                    "waiting",
+                    "saved",
+                    "failed",
+                )
+            )
         ):
-            sales = self.market.worker().sales
-            sales.authorize(a)
-            if d.page == "services_trial" and d.fragment:
+            sales = market.worker().sales
+            if d.service_step == "credit" and d.service_id:
+                sales.authorize(a)
+                previous = await sales.read(a, d.service_id)
+                if not a.scope or previous.sales_revision != a.scope.revision:
+                    raise PermissionError
+                await orders.cancel(a, d.service_id)
+                d.resume_sale = d.service_id
+                d.start("topup")
+            else:
                 return await fragment_customer.process(
                     a, d, app, sales, cmd, msg, proposal=proposal, username=username
                 )
-            if d.page in {"services", "orders"}:
-                extra = await fragment_customer.menu_rows(a, app, d.page, customer=True)
-                if extra:
-                    view = ton_customer._menu(snap, name, d.page)
-                    view.keys.extend(extra)
-                    return service_customer._buttons(view, app, "home")
         if d.page == "services_trial":
-            if not trial_services:
+            if not trial_services or not enabled:
                 return service_customer.unavailable(app, "sv_blocked")
-            trial = replace(a, profile=replace(a.profile, trial=True))
             if d.fragment:
                 return await fragment_customer.process(
-                    trial, d, app, Sales(PrivateData(self.data_key)), cmd, msg
+                    a, d, app, Sales(PrivateData(self.data_key)), cmd, msg
                 )
             flow = service_customer.Flow(
-                trial, d, app, TrialSales(PrivateData(self.data_key))
+                a, d, app, TrialSales(PrivateData(self.data_key))
             )
             try:
                 return await flow.process(cmd, msg)
@@ -993,24 +1095,52 @@ class CustomerFlow:
                 raise ton_customer.Interrupted(
                     service_customer.unavailable(app)
                 ) from None
-        if d.page == "ton" or (show_ton and d.page in {"services", "orders"}):
-            if show_ton and self.ton is not None and not a.profile.trial:
-                a = replace(a, profile=replace(a.profile, trial=True))
+        if d.page == "ton" or (
+            (show_ton or market) and d.page in {"services", "orders"}
+        ):
+            if d.page == "ton" and not show_ton:
+                return service_customer.unavailable(app, "sv_blocked")
             extra = []
+            if (
+                market
+                and d.page in {"services", "orders"}
+                and (enabled or d.page == "orders")
+            ):
+                if not a.profile.eligible and d.page == "services":
+                    v = heading(app, "pay_confirm_phone")
+                    screen.add(v, "verify_phone")
+                    return screen.back(v)
+                if a.profile.eligible:
+                    extra = await fragment_customer.menu_rows(
+                        a, app, d.page, customer=True
+                    )
             if trial_services and d.page in {"services", "orders"}:
-                trial = replace(a, profile=replace(a.profile, trial=True))
-                extra = list(await fragment_customer.menu_rows(trial, app, d.page))
+                legacy = await fragment_customer.menu_rows(a, app, d.page)
+                if market:
+                    extra.extend(
+                        [item for item in row if item.action == "fg_group"]
+                        for row in legacy
+                        if any(item.action == "fg_group" for item in row)
+                    )
+                else:
+                    extra = list(legacy)
                 live = {
                     button.action.removeprefix("fg_buy_")
                     for row in extra
                     for button in row
                 }
-                for group in await service_customer.menu_rows(trial, app, d.page):
+                for group in await service_customer.menu_rows(a, app, d.page):
                     kept = [
                         b for b in group if b.action.removeprefix("sv_buy_") not in live
                     ]
                     if kept:
                         extra.append(kept)
+            if not show_ton:
+                if not extra:
+                    return None
+                view = ton_customer._menu(snap, name, d.page)
+                view.keys.extend(extra)
+                return service_customer._buttons(view, app, "home")
             view = await ton_customer.process(
                 a, d, snap, name, self.ton, cmd, msg, bool(extra)
             )
@@ -1102,7 +1232,10 @@ class CustomerFlow:
                     d.hint = "pay_bad_photo"
             if record.sandbox != a.profile.trial:
                 s = await wallet.statement(a, sandbox=record.sandbox)
-            return screen.payment(record, await self._card(a, record), s)
+            view = screen.payment(record, await self._card(a, record), s)
+            if d.resume_sale and record.state == State.SETTLED:
+                service_customer.return_to_quote(app, view)
+            return view
         pending = (
             await self._pending(a, sandbox=a.profile.trial) if s.reserved else None
         )
@@ -1135,12 +1268,20 @@ class CustomerFlow:
             if show_ton:
                 screen.add(v, "ton_deposit", "ton_invoices")
             return screen.back(v)
+        if not enabled:
+            return checkout.unavailable(app)
+        if not a.profile.eligible and sms and Method.GATEWAY in rules.methods:
+            v = heading(app, "pay_confirm_phone")
+            screen.add(v, "verify_phone")
+            return screen.back(v)
         destination = (
-            await self._card(a) if Method.CARD in rules.methods else cards.EMPTY
+            await self._card(a)
+            if Method.CARD in rules.methods and not a.profile.trial
+            else cards.EMPTY
         )
         card = (
             Method.CARD in rules.methods
-            and destination.ready
+            and (a.profile.trial or destination.ready)
             and bool(self.data_key.get_secret_value())
             and bool(a.profile.eligible or sms)
         )
@@ -1179,6 +1320,14 @@ class CustomerFlow:
             return screen.back(v)
         if cmd == "get_card" and d.deposit:
             try:
+                if a.profile.trial and a.scope:
+                    record = await wallet.test_credit(a, d.deposit, d.amount)
+                    view = screen.payment(
+                        record, cards.EMPTY, await wallet.statement(a)
+                    )
+                    if d.resume_sale:
+                        service_customer.return_to_quote(app, view)
+                    return view
                 record = await wallet.invoice(
                     a,
                     d.deposit,

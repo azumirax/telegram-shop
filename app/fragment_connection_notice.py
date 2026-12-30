@@ -47,7 +47,11 @@ class ConnectionNotices:
         async with self._lock:
             while self._pending:
                 state, event = next(iter(self._pending.items()))
-                actor = self._shop.trial_owner_id
+                actor = (
+                    self._shop.owner_id
+                    if getattr(self._shop, "production_allowed", False)
+                    else self._shop.trial_owner_id
+                )
                 try:
                     async with self._shop.engine.begin() as db:
                         await owner_only(self._shop, db, actor)

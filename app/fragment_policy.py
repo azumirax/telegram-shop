@@ -1,4 +1,4 @@
-"""سیاست خرید آزمایشی. یک قفل کوتاه برای مجموع تعهدات، بدون فراخوانی شبکه."""
+"""سیاست خرید هر دامنه. یک قفل کوتاه برای مجموع تعهدات، بدون فراخوانی شبکه."""
 
 import json
 from dataclasses import dataclass
@@ -17,6 +17,7 @@ from app.ton_pricing import Nonnegative, Positive
 from app.ton_queue import enqueue
 
 PURCHASE_WALLET = UUID("af916ba5-62d6-49f2-a64b-1906b01bcb53")
+LIVE_WALLET = UUID("0008cdf2-ffe1-4d80-bc34-448900f3ad9c")
 KINDS: tuple[Kind, ...] = get_args(Kind)
 
 
@@ -184,6 +185,7 @@ class Version:
     at: datetime | None = None
 
     partial: Draft | None = None
+    sandbox: bool = True
 
     def draft(self) -> Draft:
         return Draft.from_policy(self.value) if self.value else self.partial or Draft()
@@ -205,15 +207,15 @@ class Version:
             return True
         result = await db.scalar(
             text("""
-            SELECT count(*)=:expected AND bool_and(
+            SELECT min(revision)=:first AND max(revision)=:last AND bool_and(
                 NOT paused AND value - 'products' = snapshot - 'products'
                 AND coalesce((value->'products'->CAST(:kind AS text)) =
                              (snapshot->'products'->CAST(:kind AS text)), false))
             FROM shop.fragment_policy CROSS JOIN (SELECT CAST(:snapshot AS jsonb) AS snapshot) x
-            WHERE revision BETWEEN :first AND :last
+            WHERE sandbox=:sandbox AND revision BETWEEN :first AND :last
         """),
             {
-                "expected": self.revision - revision + 1,
+                "sandbox": self.sandbox,
                 "first": revision,
                 "last": self.revision,
                 "kind": kind,
@@ -228,23 +230,30 @@ class Version:
         return self.value
 
 
-async def current(db: AsyncConnection, *, lock: bool = False) -> Version:
+async def current(
+    db: AsyncConnection, *, lock: bool = False, sandbox: bool = True
+) -> Version:
     if lock:
         await db.execute(
             text("SELECT pg_advisory_xact_lock(hashtext('shop.fragment_policy'))")
         )
     row = (
         await db.execute(
-            text("SELECT * FROM shop.fragment_policy ORDER BY revision DESC LIMIT 1")
+            text(
+                "SELECT * FROM shop.fragment_policy WHERE sandbox=:sandbox ORDER BY revision DESC LIMIT 1"
+            ),
+            {"sandbox": sandbox},
         )
     ).one_or_none()
     if not row:
-        return Version()
+        return Version(sandbox=sandbox)
     partial = unpack_policy(row.value) if "draft" in row.value else None
     policy = Policy.model_validate(row.value) if row.value and not partial else None
     if not row.paused and not policy:
         raise ConflictError
-    return Version(row.revision, policy, row.paused, row.cause, row.at, partial)
+    return Version(
+        row.revision, policy, row.paused, row.cause, row.at, partial, sandbox
+    )
 
 
 async def emergency(db: AsyncConnection) -> bool:
@@ -263,7 +272,7 @@ async def save(
     value: Part | None = None,
     change_id: UUID | None = None,
 ) -> None:
-    if version != await current(db, lock=True):
+    if version != await current(db, lock=True, sandbox=version.sandbox):
         raise ConflictError
     draft = version.draft()
     policy = version.value
@@ -291,11 +300,11 @@ async def save(
     )
     await db.execute(
         text("""
-    INSERT INTO shop.fragment_policy(revision,actor,value,paused,cause,action,reason)
-    VALUES(:v,:actor,CAST(:data AS jsonb),:paused,:cause,:action,:reason)
+    INSERT INTO shop.fragment_policy(revision,actor,value,paused,cause,action,reason,sandbox)
+    SELECT coalesce(max(revision),0)+1,:actor,CAST(:data AS jsonb),:paused,:cause,:action,:reason,:sandbox FROM shop.fragment_policy
     """),
         {
-            "v": version.revision + 1,
+            "sandbox": version.sandbox,
             "actor": actor,
             "data": json.dumps(raw),
             "paused": bool(cause),
@@ -357,7 +366,11 @@ async def audit(
 async def fault(
     db: AsyncConnection, actor: int, key: UUID, *, security: bool = False
 ) -> None:
-    version = await current(db, lock=True)
+    sandbox = await db.scalar(
+        text("SELECT sandbox FROM shop.fragment_sales WHERE order_id=:key"),
+        {"key": key},
+    )
+    version = await current(db, lock=True, sandbox=sandbox is not False)
     cause = "security" if security else "failures"
     await audit(db, actor, key, cause, alert=True)
     rules = version.value
@@ -366,12 +379,12 @@ async def fault(
     if not security and rules:
         count = await db.scalar(
             text("""
-            SELECT count(DISTINCT order_id) FROM shop.fragment_audit WHERE reason='failures'
-            AND at>=COALESCE((SELECT max(at) FROM shop.fragment_policy WHERE action='resume'), '-infinity')
+            SELECT count(DISTINCT order_id) FROM shop.fragment_audit JOIN shop.fragment_sales USING(order_id) WHERE sandbox=:sandbox AND reason='failures'
+            AND at>=COALESCE((SELECT max(at) FROM shop.fragment_policy WHERE sandbox=:sandbox AND action='resume'), '-infinity')
             AND at>clock_timestamp()-make_interval(secs=>:seconds)
-            AND id>COALESCE((SELECT max(id) FROM shop.fragment_audit WHERE reason='delivered'),0)
+            AND id>COALESCE((SELECT max(id) FROM shop.fragment_audit JOIN shop.fragment_sales USING(order_id) WHERE sandbox=:sandbox AND reason='delivered'),0)
         """),
-            {"seconds": rules.window_seconds},
+            {"seconds": rules.window_seconds, "sandbox": version.sandbox},
         )
         if count < rules.failures:
             return
