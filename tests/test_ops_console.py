@@ -671,3 +671,15 @@ def test_retained_env_is_frozen_and_read_only() -> None:
                 os.write(int(Path(path).name), b"changed")
         finally:
             os.close(int(Path(path).name))
+
+
+def test_retained_proxy_start_keeps_the_installed_mount(host: Host) -> None:
+    with (
+        patch.object(Host, "snapshot", return_value=display.Snapshot()),
+        patch.object(Host, "operate") as operate,
+        patch("deploy.operations.secure.private_terminal", return_value=True),
+        patch("deploy.operations.menu.choose", side_effect=["panel-proxy", "start"]),
+        patch("builtins.input", side_effect=["4", "2", "YES"]),
+    ):
+        menu.service(replace(host, https=True, retained_env="/proc/1/fd/7"))
+    operate.assert_called_once_with("panel-proxy", "start", recreate=False)

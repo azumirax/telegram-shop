@@ -403,7 +403,11 @@ def service(host: Host) -> None:
     else:
         name = "bot"
         action = {"1": "start", "2": "stop", "3": "restart"}[key]
-    refresh = action == "start" and name not in ("postgres", "redis")
+    refresh = (
+        action == "start"
+        and name not in ("postgres", "redis")
+        and not (name == "panel-proxy" and host.retained_env)
+    )
     summary = ACTIONS[action] + " " + SERVICES[name] + "."
     if refresh:
         summary += " Apply current settings with the installed image."
