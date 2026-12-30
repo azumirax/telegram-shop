@@ -35,7 +35,11 @@ DATABASE = {
     "SHOP_DB_PASSWORD": "shop",
 }
 BOOTSTRAP = {"SHOP_OWNER_ID", "SHOP_MANAGER_ID", "SHOP_DATA_KEY", "SHOP_PHONE_SECRET"}
-REVOCABLE = {k for k in LABELS if k.endswith(("_HASH", "_USERNAME", "_TOKEN"))}
+REVOCABLE = {
+    k
+    for k in LABELS
+    if k.endswith(("_HASH", "_USERNAME", "_TOKEN")) or k.startswith("MARKET_")
+}
 ASSIGN = re.compile(r"^([A-Z][A-Z0-9_]*)=(.*)$")
 
 
@@ -110,35 +114,67 @@ def _codec(host: Host, mode: str, data: bytes) -> bytes:
     )
 
 
+_PSQL = (
+    "exec",
+    "-T",
+    "-u",
+    "postgres",
+    "postgres",
+    "psql",
+    "-X",
+    "-q",
+    "-v",
+    "ON_ERROR_STOP=1",
+    "-d",
+    "shop",
+)
+
+
+def _market_check(host: Host, key: str, *, enabled: bool | None = None) -> None:
+    if not host.market or not key.startswith("MARKET_"):
+        raise PermissionError
+    role = DATABASE[key]
+    # Only a restricted role that has been provisioned on the customer database.
+    query = f"""
+      SELECT rolcanlogin FROM pg_roles r WHERE rolname='{role}'
+        AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)
+        AND NOT EXISTS (SELECT FROM pg_auth_members m WHERE m.member=r.oid)
+        AND NOT EXISTS (SELECT FROM pg_stat_activity WHERE usename='{role}')
+        AND to_regclass('shop.fragment_owner_scope') IS NULL
+        AND to_regclass('shop.sales_control') IS NOT NULL
+        AND has_table_privilege(r.oid,'shop.sales_control','SELECT')
+    """
+    result = host.command(*_PSQL, "-U", "postgres", "-At", "-c", query).strip()
+    if result not in (b"t", b"f") or (
+        enabled is not None and (result == b"t") != enabled
+    ):
+        raise Unavailable
+
+
 def _database(host: Host, key: str, value: str) -> None:
+    role = DATABASE[key]
+    admin = (*_PSQL, "-U", "postgres")
+    market = key.startswith("MARKET_")
+    if market:
+        _market_check(host, key)
+        if not value:
+            host.command(*admin, "-c", f"ALTER ROLE {role} NOLOGIN PASSWORD NULL")
+            _market_check(host, key, enabled=False)
+            return
     if not re.fullmatch("[0-9a-f]{64}", value):
         raise ValueError
-    role = DATABASE[key]
     # psql hashes locally using the server's password_encryption. No ALTER statement with raw text.
-    base = (
-        "exec",
-        "-T",
-        "-u",
-        "postgres",
-        "postgres",
-        "psql",
-        "-X",
-        "-q",
-        "-v",
-        "ON_ERROR_STOP=1",
-        "-d",
-        "shop",
-    )
+    login = ("-c", f"ALTER ROLE {role} LOGIN") if market else ()
     host.command(
-        *base,
-        "-U",
-        "postgres",
+        *admin,
+        "--single-transaction",
         "-c",
         r"\password " + role,
+        *login,
         data=(value + "\n").encode() * 2,
     )
     host.command(
-        *base,
+        *_PSQL,
         "-h",
         "127.0.0.1",
         "-U",
@@ -255,8 +291,12 @@ def save(
         value = item["old"]
     else:
         value = encode(key, raw, values, revoke=revoke)
-    if (key in DATABASE or key == "SHOP_REDIS_PASSWORD") and not re.fullmatch(
-        "[a-f0-9]{64}", old
+    if key.startswith("MARKET_"):
+        _market_check(host, key, enabled=bool(old))
+    if (
+        (key in DATABASE or key == "SHOP_REDIS_PASSWORD")
+        and not (key.startswith("MARKET_") and not old)
+        and not re.fullmatch("[a-f0-9]{64}", old)
     ):
         raise ValueError
     after = replace(prior, key, value)

@@ -551,6 +551,15 @@ class Providers:
                 raw = ""
             key_id = row["key_id"]
             previous_gateway = GatewayConfig.model_validate(row["gateway"])
+            if (
+                gateway
+                and not credentials_only
+                and not previous_gateway.return_url
+                and not previous_gateway.callback_url
+            ):
+                # Initial private provisioning has no web form to save the two
+                # server-defined endpoints. Compare with the same validated defaults.
+                previous_gateway = endpoints(previous_gateway, self.panel_origin)
             rid = await _signing(
                 db, self.cipher, actor, row, "return", return_secret, reason
             )

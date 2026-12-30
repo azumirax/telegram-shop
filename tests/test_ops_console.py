@@ -337,3 +337,27 @@ def test_maintenance_commands_keep_database_password_in_stdin(host: Host) -> Non
         assert token not in repr(call.args)
         assert call.kwargs["data"].decode().strip().splitlines()[0] == token
     assert r"\password shop" in invoke.call_args_list[0].args
+
+
+def test_market_roles_need_dedicated_setup_and_revocation(host: Host) -> None:
+    market = replace(host, market=True)
+    key = "MARKET_AUTHORITY_PASSWORD"
+    with (
+        patch.object(Host, "command", return_value=b"") as denied,
+        pytest.raises(Unavailable),
+    ):
+        credentials._database(market, key, "b" * 64)
+    assert denied.call_count == 1
+    with patch.object(Host, "command", side_effect=[b"f", b"", b"1"]) as registration:
+        credentials._database(market, key, "b" * 64)
+    assert "ALTER ROLE market_authority LOGIN" in registration.call_args_list[1].args
+    with patch.object(Host, "command", side_effect=[b"t", b"", b"f"]) as revocation:
+        credentials._database(market, key, "")
+    assert (
+        "ALTER ROLE market_authority NOLOGIN PASSWORD NULL"
+        in revocation.call_args_list[1].args
+    )
+    assert (
+        "compose.market.yaml" in market.compose
+        and "compose.market.yaml" not in host.compose
+    )

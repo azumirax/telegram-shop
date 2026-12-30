@@ -2,12 +2,15 @@
 
 import asyncio
 
+import httpx
 from pydantic import SecretStr
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.config import Settings
 from app.ops_private import Command, execute
+from app.providers import Providers
+from app.rules import change_policy, load_policy
 from app.shop import ConflictError
 
 
@@ -71,3 +74,83 @@ async def exercise(engine: AsyncEngine) -> None:
                 text("SELECT jsonb_agg(to_jsonb(c))::text FROM shop.provider_changes c")
             )
             assert token not in history
+
+    # A fresh web form no longer writes credentials, so the first activation must
+    # work after private setup without a hidden settings write in the browser.
+    async with engine.connect() as db:
+        before = await load_policy(db)
+    await change_policy(
+        shop,
+        settings.owner_id,
+        before.revision,
+        before.rules.model_copy(update={"minimum": 1000, "maximum": 500000}),
+        "test",
+    )
+    for field, token in (
+        ("api_key", "sk_test_demo"),
+        ("return_secret", "rds_demo"),
+        ("webhook_secret", "whsec_demo"),
+    ):
+        target = {"service": "gateway", "environment": "sandbox", "field": field}
+        initial = await execute(
+            settings, shop, Command.model_validate({**target, "action": "status"})
+        )
+        await execute(
+            settings,
+            shop,
+            Command.model_validate(
+                {
+                    **target,
+                    "action": "replace",
+                    "revision": initial["revision"],
+                    "value": token,
+                    "confirmed": True,
+                }
+            ),
+        )
+    panel = Providers(
+        shop, settings.data_key, phone_ready=False, panel_origin="https://panel.invalid"
+    )
+    state = await panel.state(settings.owner_id, "gateway")
+
+    def account(req: httpx.Request) -> httpx.Response:
+        assert req.method == "GET" and req.url.path == "/v1/account"
+        return httpx.Response(
+            200,
+            json={
+                "object": "account",
+                "id": "acct_demo",
+                "livemode": False,
+                "status": "active",
+                "capabilities": {"api": True},
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(account)) as client:
+        verified = await panel.check(
+            settings.owner_id, "gateway", state["revision"], "test", client
+        )
+    assert verified["can_enable"]
+    enabled = await panel.save(
+        settings.owner_id,
+        "gateway",
+        verified["revision"],
+        "test",
+        enabled=True,
+        sms=None,
+        gateway=verified["gateway"],
+    )
+    assert enabled["enabled"]
+    offline = await execute(
+        settings,
+        shop,
+        Command.model_validate(
+            {
+                **target,
+                "action": "revoke",
+                "confirmed": True,
+                "revision": enabled["revision"],
+            }
+        ),
+    )
+    assert not offline["enabled"] and not offline["configured"]

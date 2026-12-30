@@ -259,6 +259,12 @@ def environment(host: Host) -> None:
             value = hidden("مقدار تازه را وارد کنید.")
             if not value or value != hidden("همان مقدار را تکرار کنید."):
                 raise ValueError
+    if key.startswith("MARKET_"):
+        title += {
+            "replace": " و فعال کردن ورود نقش محدود پایگاه",
+            "revoke": " و بستن ورود نقش پایگاه",
+            "restore": " و بازگردانی وضعیت ورود نقش پایگاه",
+        }[action]
     with change(
         host.state,
         action + "_" + key.lower(),
