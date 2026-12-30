@@ -82,12 +82,15 @@ def test_failure_reschedules_without_losing_older_backup(tmp_path: Path) -> None
         backup.Schedule(recipient="age1" + "a" * 58, minutes=10, due=1, keep=1),
     )
     with (
-        patch("deploy.operations.host.run", return_value=bytes(tmp_path)),
+        patch(
+            "deploy.operations.host.run",
+            return_value=b"1" * 64 + b"\tpostgres\t" + bytes(tmp_path) + b"\n",
+        ),
         patch.object(shutil, "disk_usage", return_value=Mock(free=0)) as capacity,
         pytest.raises(RuntimeError),
     ):
         backup.tick(tmp_path, "isolated", [], tmp_path)
-    capacity.assert_called_once()
+    capacity.assert_called_once_with(directory)
     plan = backup._load(directory)
     assert plan.due > time.time() and plan.result == "failed"
     backup.tick(tmp_path, "isolated", [], tmp_path)

@@ -28,6 +28,12 @@ def panel(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     shop.trial_owner_id = OWNER
     monkeypatch.setattr(fragment_api, "_scope", AsyncMock(return_value=(True, 1)))
     shop.engine = MagicMock()
+    db = shop.engine.begin.return_value.__aenter__.return_value
+    # scalar is awaited. SQLAlchemy's Result.one() is synchronous after execute().
+    db.scalar = AsyncMock(return_value=False)
+    state = MagicMock()
+    state.one.return_value = ("test", 1, None, [], False)
+    db.execute = AsyncMock(return_value=state)
     shop.lock_policy.return_value = AccessPolicy(OWNER, MANAGER)
     service = AsyncMock()
     service.begin.return_value = {
@@ -101,6 +107,12 @@ def test_bound(panel: AsyncMock, monkeypatch: pytest.MonkeyPatch) -> None:
     assert client.post(url + "status", json={"order_id": str(key)}).status_code == 200
     worker.status.assert_awaited_once_with(key)
     worker.process.assert_not_called()
+    db = app.state.shop.engine.begin.return_value.__aenter__.return_value
+    db.scalar.assert_awaited_once()
+    assert db.scalar.await_args.args[1]["key"] == key
+    db.scalar.return_value = None
+    assert client.post(url + "status", json={"order_id": str(key)}).status_code == 403
+    worker.status.assert_awaited_once_with(key)
     manager = browser(MANAGER)
     for route, data in (
         ("change", body),
