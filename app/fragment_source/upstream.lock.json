@@ -22,6 +22,7 @@
     "FragmentAPI/methods/batches.py": "8fae27ac43f186b3d7e1ae7f07f80168a4209fd3b9c04c72f047934fe594da25",
     "FragmentAPI/utils/wallet.py": "497167ca28b61e0a486fadcccbf3e3ba0c08f498dc71bad0ea906e741fe1eb43",
     "FragmentAPI/utils/validation.py": "f9d99bb2a4fd5389a44693911eddd174cf2363250a86d9a61f83cecee06916c1",
+    "FragmentAPI/utils/html.py": "e2dfcbc9d32a966516e7fdce1631e3b1288164f960f5d0892fc19b561b49753f",
     "FragmentAPI/utils/http.py": "e00660b8ef52f9324da69288310695be4b06bebfadf65741b4e5af072a7af841",
     "FragmentAPI/tests/test_preparation.py": "dbcbce7a1f8a99e9192ff52af2a7c6ffa828e6b3c5ef08371247be779a8b10f5",
     "FragmentAPI/tests/test_purchase_flows.py": "1a835f1859a5bb77c6b1905b7bde062dd9d7c354945b5f0bdb8aa2d96e915db4",

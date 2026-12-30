@@ -657,3 +657,81 @@ def test_storage_failure_after_init_stops_without_retry_or_raw_error() -> None:
         assert sum(m.startswith("init") for m, _ in api.calls) == 1
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "product",
+    [STARS, *(Product("premium", "demo_friend", term) for term in (3, 6, 12))],
+)
+def test_customer_search_binds_token_and_observed_identity(product: Product) -> None:
+    class Customer(Simulation):
+        customer_orders = True
+        found: dict[str, object]
+
+        async def call(
+            self, page: str, method: str, fields: Mapping[str, str | int]
+        ) -> tuple[int, bytes]:
+            code, data = await super().call(page, method, fields)
+            if method.startswith("search"):
+                assert fields == {
+                    "query": product.target,
+                    **(
+                        {"quantity": ""}
+                        if product.kind == "stars"
+                        else {"months": product.amount}
+                    ),
+                }
+                data = json.dumps({"found": self.found}).encode()
+            return code, data
+
+    async def run() -> None:
+        # پاسخ نسخهٔ تثبیت‌شده فیلد نام نمایشی و توکن دارد.
+        found: dict[str, object] = {"name": "Example", "recipient": TOKEN}
+        for change in (
+            {"telegram_id": 123},
+            {"recipient_id": None},
+            {"recipient": "other"},
+            {"username": "another_user"},
+            {"telegram_id": 123, "recipient_id": 456},
+            {},
+        ):
+            api = Customer()
+            api.found = found
+            client = api.client()
+            assert await client.resolve_customer(product) == (TOKEN, None)
+            api.found = found | change
+            payment = uuid4()
+            if change:
+                with pytest.raises(Unavailable):
+                    await client.prepare_once(payment, product, recipient=TOKEN)
+                assert not api.claimed
+            else:
+                invoice = await client.prepare_once(payment, product, recipient=TOKEN)
+                assert invoice.req_id == REF
+                assert api.calls[-2][1]["recipient"] == TOKEN
+        with pytest.raises(Unavailable, match="recipient"):
+            await Simulation().client().resolve_customer(product)
+
+    asyncio.run(run())
+
+
+def test_premium_already_subscribed_does_not_stop_other_customer_searches() -> None:
+    class Customer(Simulation):
+        customer_orders = True
+
+        async def call(
+            self, page: str, method: str, fields: Mapping[str, str | int]
+        ) -> tuple[int, bytes]:
+            if method == "searchPremiumGiftRecipient":
+                return 200, b'{"error":"Already subscribed"}'
+            return await super().call(page, method, fields)
+
+    async def run() -> None:
+        api = Customer()
+        client = api.client()
+        with pytest.raises(ReviewError, match="recipient"):
+            await client.resolve_customer(Product("premium", STARS.target, 6))
+        assert await client.resolve_customer(STARS) == (TOKEN, None)
+        assert not api.alerts and not api.claimed
+
+    asyncio.run(run())

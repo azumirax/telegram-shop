@@ -270,8 +270,6 @@ def _check_recipient(
     *,
     step: ReviewStep = "invoice",
 ) -> None:
-    if telegram_id is None:
-        return
     for field in ("telegram_id", "recipient_id"):
         if field not in response:
             continue
@@ -354,7 +352,13 @@ class UnsignedClient:
         ):
             raise Unavailable("session")
         if data.get("error"):
-            raise ReviewError(step, _rejection(data["error"]))
+            issue = _rejection(data["error"])
+            if getattr(self._intents, "customer_orders", False) is True:
+                if step == "search" and issue == "subscribed":
+                    raise ReviewError(step, issue, "recipient")
+                if step == "prices" and issue in {"package", "limit"}:
+                    raise ReviewError(step, issue, "price_changed")
+            raise ReviewError(step, issue)
         if data.get("evm") or data.get("payment_method", "ton") != "ton":
             raise ReviewError(step, "currency")
         if data.get("ok", True) is not True:
@@ -383,7 +387,8 @@ class UnsignedClient:
             raise ReviewError("search", "missing", "recipient")
         if not isinstance(found, dict):
             raise ReviewError("search", "found")
-        _check_recipient(found, telegram_id, step="search")
+        if telegram_id is not None:
+            _check_recipient(found, telegram_id, step="search")
         if myself and found.get("myself") is not True:
             raise ReviewError("search", "self", "recipient")
         if found.get("username", product.target) != product.target:
@@ -397,25 +402,37 @@ class UnsignedClient:
         self, product: Product, telegram_id: int | None = None, *, myself: bool = False
     ) -> str:
         token, found = await self._recipient(product, telegram_id, myself=myself)
-        # در مسیر مشتری نشان عددی اولیه در بررسی دوباره نیز باید حضور داشته باشد.
-        if getattr(self._intents, "customer_orders", False) is True and (
-            telegram_id is None or not {"telegram_id", "recipient_id"} & found.keys()
-        ):
+        # اگر جست‌وجوی نخست فقط توکن داده بود، ورود شناسه نیز بازقیمت می‌خواهد.
+        if getattr(
+            self._intents, "customer_orders", False
+        ) is True and telegram_id != self._customer_id(found):
             raise Unavailable("recipient")
         return token
 
-    async def resolve_customer(self, product: Product) -> tuple[str, int]:
+    @staticmethod
+    def _customer_id(found: dict[str, object]) -> int | None:
+        if not {"telegram_id", "recipient_id"} & found.keys():
+            return None
+        try:
+            target = telegram_user_id(
+                found.get("recipient_id", found.get("telegram_id"))
+            )
+        except ValueError:
+            raise Unavailable("recipient") from None
+        _check_recipient(found, target, step="search")
+        return target
+
+    async def resolve_customer(self, product: Product) -> tuple[str, int | None]:
         if product.kind not in {"stars", "premium"}:
             raise Unavailable("recipient")
         async with self._connection.operation():
             token, found = await self._recipient(product)
-            try:
-                target = telegram_user_id(
-                    found.get("recipient_id", found.get("telegram_id"))
-                )
-            except ValueError:
-                raise Unavailable("recipient") from None
-            _check_recipient(found, target, step="search")
+            target = self._customer_id(found)
+            if (
+                target is None
+                and getattr(self._intents, "customer_orders", False) is not True
+            ):
+                raise Unavailable("recipient")
             return token, target
 
     async def resolve_self(self, product: Product, telegram_id: int) -> str:
@@ -504,7 +521,9 @@ class UnsignedClient:
             except Exception:  # noqa: BLE001 - در نتیجه نامعلوم ایجاد تکرار نشود
                 raise ReviewError("intent", "remember") from None
             _check_echo(initialized, product, recipient, step="init")
-            _check_recipient(initialized, telegram_id, step="init")
+            customer = getattr(self._intents, "customer_orders", False) is True
+            if telegram_id is not None or customer:
+                _check_recipient(initialized, telegram_id, step="init")
             try:
                 principal = _principal(initialized.get("amount"))
             except Unavailable:
@@ -520,6 +539,8 @@ class UnsignedClient:
                 show_sender=1,
             )
             _check_echo(raw, product, recipient, step="link")
+            if customer:
+                _check_recipient(raw, telegram_id, step="link")
             try:
                 return prepare_transaction(
                     raw,

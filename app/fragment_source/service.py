@@ -28,7 +28,7 @@ from app.fragment_source.vault import Vault
 class Quote:
     payment: UUID
     product: Product
-    telegram_id: int
+    telegram_id: int | None
     recipient: str
     allowed_destinations: tuple[str, ...]
     price: int
@@ -75,17 +75,37 @@ class Service:
     async def resolve_self(self, product: Product) -> str:
         return await self._client.resolve_self(product, self.identity.telegram_id)
 
+    async def _stars_price_locked(self, amount: int) -> int:
+        data = await self._client._call(
+            "/stars/buy", "updateStarsPrices", stars="0", quantity=amount
+        )
+        try:
+            return quantity_price(data, amount)
+        except Unavailable:
+            raise Unavailable("price_changed") from None
+
+    async def probe_price(self, kind: str, amount: int) -> int:
+        """قیمت یک گزینهٔ مجاز، بدون جست‌وجوی گیرنده یا ایجاد قصد خرید."""
+        if (
+            getattr(self._intents, "customer_orders", False) is not True
+            or type(amount) is not int
+        ):
+            raise Unavailable("changed")
+        async with self._session.connection.operation():
+            if kind == "stars" and 50 <= amount <= 10_000_000:
+                return await self._stars_price_locked(amount)
+            if kind == "premium" and amount in (3, 6, 12):
+                return await self._session._option_locked(kind, amount, probe=True)
+            raise Unavailable("price_changed")
+
     async def customer_price_locked(self, product: Product) -> int:
         if product.kind == "stars":
-            data = await self._client._call(
-                "/stars/buy", "updateStarsPrices", stars="0", quantity=product.amount
-            )
-            return quantity_price(data, product.amount)
+            return await self._stars_price_locked(product.amount)
         if product.kind != "premium":
             raise Unavailable("changed")
         return await self._session._price_locked(product)
 
-    async def customer_quote(self, product: Product) -> tuple[str, int, int]:
+    async def customer_quote(self, product: Product) -> tuple[str, int | None, int]:
         token, target = await self._client.resolve_customer(product)
         async with self._session.connection.operation():
             return token, target, await self.customer_price_locked(product)
@@ -104,8 +124,12 @@ class Service:
             or not customer
             and item.product.kind == "stars"
             and item.product.amount != 50
-            or type(item.telegram_id) is not int
-            or item.telegram_id <= 0
+            or not (
+                customer
+                and item.telegram_id is None
+                or type(item.telegram_id) is int
+                and item.telegram_id > 0
+            )
             or not item.allowed_destinations
             or not item.recipient
             or any(
@@ -141,6 +165,7 @@ class Service:
             item.price,
             item.fee_limit,
             item.total_limit,
+            customer_token=customer and item.telegram_id is None,
         )
         return invoice, expected
 

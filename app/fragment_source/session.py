@@ -381,18 +381,32 @@ class ServerSession:
 
     async def _price_locked(self, product: Product) -> int:
         """خواندن قیمت در عملیات جاری، بدون گرفتن دوباره قفل اتصال."""
+        return await self._option_locked(product.kind, product.amount)
+
+    async def _option_locked(
+        self, kind: str, amount: int, *, probe: bool = False
+    ) -> int:
+        if kind not in {"premium", "stars"}:
+            raise Unavailable("changed")
         wire = self._wire
         try:
             if not self._ready:
                 raise Unavailable("session")
             before = wire.cookies.copy(), wire.expires
             await wire.connection.before_request(retry=False)
-            html = await wire.request(ROOT + _FLOWS[product.kind][0][1:], login=False)
+            html = await wire.request(ROOT + _FLOWS[kind][0][1:], login=False)
             self._identity(html)
             await self._persist_rotation(before)
-            return display_price(html, product.kind, product.amount)
+            try:
+                return display_price(html, kind, amount)
+            except Unavailable:
+                # نبود قیمت این گزینه پس از احراز هویت دلیل ابطال کل نشست نیست.
+                if probe:
+                    raise Unavailable("price_changed") from None
+                raise
         except Unavailable as exc:
-            await self._stop(exc)
+            if exc.reason != "price_changed":
+                await self._stop(exc)
             raise
 
     async def heartbeat(self) -> None:

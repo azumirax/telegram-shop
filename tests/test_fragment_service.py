@@ -310,3 +310,49 @@ def test_estimator_unavailable_or_invoice_changed() -> None:
         fee.assert_awaited_once()
 
     asyncio.run(run())
+
+
+def test_customer_probe_uses_each_product_without_search_or_purchase() -> None:
+    class Pricing(Provider):
+        def handle(self, request: httpx.Request) -> httpx.Response:
+            response = super().handle(request)
+            if request.method == "GET" and request.url.path == "/premium/gift":
+                rows = "".join(
+                    f'<label class="tm-form-radio-item"><input name="months" type="radio" value="{term}">'
+                    f'<div class="icon-ton">{term}.1</div></label>'
+                    for term in (3, 6, 12)
+                )
+                return httpx.Response(200, text=response.text + rows)
+            if request.method == "POST" and self.posts[-1] == "updateStarsPrices":
+                return httpx.Response(
+                    200,
+                    json={
+                        "ok": True,
+                        "quantity": 250,
+                        "cur_price": '<span class="icon-ton">5.125</span>',
+                    },
+                )
+            return response
+
+    async def run() -> None:
+        p = Pricing()
+        await p.login()
+        service = Service(p.session, p.records)
+        with pytest.raises(Unavailable, match="changed"):
+            await service.probe_price("premium", 3)
+        with patch.object(p.records, "customer_orders", True, create=True):
+            for months in (3, 6, 12):
+                assert (
+                    await service.probe_price("premium", months)
+                    == months * 10**9 + 10**8
+                )
+            with pytest.raises(Unavailable, match="price_changed"):
+                await service.probe_price("stars", 500)
+            assert await service.probe_price("stars", 250) == 5_125_000_000
+            assert p.connection.state == Readiness.READY
+            assert not any(
+                name.startswith(("search", "init", "get")) for name in p.posts
+            )
+            assert not p.records.claimed
+
+    asyncio.run(run())

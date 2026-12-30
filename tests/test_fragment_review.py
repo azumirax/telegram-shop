@@ -44,6 +44,7 @@ from app.ton_sales import Stock
 def _orders() -> tuple[ReviewOrders, Mock]:
     service = Mock(spec=Service)
     service.resolve_self.return_value = TOKEN
+    assert EXPECTED.telegram_id is not None
     service.identity = Identity(EXPECTED.telegram_id, replace(PAYER, state_init="YQ=="))
     service.intents = MagicMock(actor=456)
     service.intents.prior = AsyncMock(return_value=REF)

@@ -118,11 +118,16 @@ async def _bound(
     identity: Identity,
     invoice: Invoice,
     expected: InvoiceExpectation | None,
-) -> int:
+) -> int | None:
     if (
         not isinstance(payment, UUID)
         or not payment.int
         or (expected is not None and expected.payment != payment)
+        or (
+            expected is not None
+            and expected.customer_token
+            and getattr(intents, "customer_orders", False) is not True
+        )
         or session.identity != identity
         or session.payer != identity.payer
         or account_id(invoice.sender_address) != account_id(identity.payer.address)

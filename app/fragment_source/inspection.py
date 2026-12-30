@@ -17,7 +17,7 @@ class InvoiceExpectation:
 
     payment: UUID
     product: Product
-    telegram_id: int
+    telegram_id: int | None
     recipient: str
     req_id: str
     sender_address: str
@@ -25,6 +25,7 @@ class InvoiceExpectation:
     payment_nanoton: int
     fee_limit_nanoton: int
     total_limit_nanoton: int
+    customer_token: bool = False
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -61,7 +62,7 @@ class MessageReview:
 class InvoiceReview:
     payment: UUID
     product: Product
-    telegram_id: int
+    telegram_id: int | None
     sender_address: str
     messages: tuple[MessageReview, ...]
     payment_nanoton: int
@@ -91,7 +92,14 @@ def _validate(
     if (
         not isinstance(expected.payment, UUID)
         or not expected.payment.int
-        or not _positive(expected.telegram_id)
+        or not (
+            purchase
+            and expected.customer_token is True
+            and expected.telegram_id is None
+            or expected.customer_token is False
+            and expected.telegram_id is not None
+            and _positive(expected.telegram_id)
+        )
         or not isinstance(expected.recipient, str)
         or not re.fullmatch("[!-~]{1,512}", expected.recipient)
         or not isinstance(product, Product)
@@ -308,6 +316,9 @@ def inspect_payment(
 
 def _digest(invoice: Invoice, expected: InvoiceExpectation, prefix: bytes) -> bytes:
     context = asdict(expected)
+    # تعهدهای پیشین و مسیر مالک باید عیناً همان اثر نسخهٔ قبلی را بدهند.
+    if not expected.customer_token:
+        context.pop("customer_token")
     context["payment"] = expected.payment.hex
     context["gas_reserve"] = invoice.gas_reserve_nanoton
     # ترتیب تمام پیام‌ها و قالب اصلی مقادیر از جمله مقصد، مبلغ و داده حفظ می‌شود.

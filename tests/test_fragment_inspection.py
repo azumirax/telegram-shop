@@ -335,3 +335,22 @@ def test_fee_limits_and_clock() -> None:
     )
     with pytest.raises(Unavailable, match="expired"):
         inspect_invoice(invoice, EXPECTED, fresh, now=NOW + 30)
+
+
+def test_customer_token_is_explicit_and_cannot_replace_owner_id() -> None:
+    from app.fragment_source.inspection import payment_scope
+
+    invoice = one(fixture(), reserve=50)
+    by_token = replace(EXPECTED, telegram_id=None, customer_token=True)
+    assert payment_scope(invoice, by_token) != payment_scope(invoice, EXPECTED)
+    with pytest.raises(Unavailable, match="changed"):
+        invoice_digest(invoice, by_token)
+    for invalid in (
+        replace(by_token, customer_token=False),
+        replace(by_token, telegram_id=EXPECTED.telegram_id),
+    ):
+        with pytest.raises(Unavailable, match="changed"):
+            payment_scope(invoice, invalid)
+    for value in (101, None, False):
+        with pytest.raises(Unavailable, match="changed"):
+            payment_scope(one(fixture() | {"telegram_id": value}, reserve=50), by_token)
