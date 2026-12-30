@@ -422,7 +422,7 @@ async def _orders(shop: Shop, service: Providers, old_key: str) -> None:
                 assert await gw.enabled(a)
                 record = await gw.reserve(a, k, 50000)
                 assert record.sandbox and record == await gw.reserve(a, k, 50000)
-                assert (await statement(a)).reserved == 0
+                assert (await statement(a, sandbox=False)).reserved == 0
                 assert (await statement(a, sandbox=True)).reserved > 0
             await asyncio.gather(*(gw.dispatch(k) for _ in range(3)))
         assert len(creates) == len(keys)
@@ -500,7 +500,10 @@ async def _orders(shop: Shop, service: Providers, old_key: str) -> None:
             assert await gw.dispatch(k) == State.SETTLED
         assert len(creates) == len(keys)
         async with users.action(_OWNER) as a:
-            real, test = await statement(a), await statement(a, sandbox=True)
+            real, test = (
+                await statement(a, sandbox=False),
+                await statement(a, sandbox=True),
+            )
             assert real.matches and real.balance == real.reserved == 0
             # Six unsettled payments plus the ambiguous 409 from _conflicts.
             assert test.matches and test.balance == 150000 and test.reserved == 350000
@@ -513,7 +516,19 @@ async def _orders(shop: Shop, service: Providers, old_key: str) -> None:
                 )
             ).one()
             assert b"https" not in rows.checkout and b"reference" not in rows.request
-        await _production(shop, service, original)
+        async with engine.begin() as db:
+            await db.execute(
+                text("UPDATE shop.sales_control SET mode='public',revision=revision+1")
+            )
+        await _production(
+            Shop(engine, _OWNER, _MANAGER, "مالک", "مدیر", production_allowed=True),
+            service,
+            original,
+        )
+        async with engine.begin() as db:
+            await db.execute(
+                text("UPDATE shop.sales_control SET mode='test',revision=revision+1")
+            )
         async with engine.connect() as db:
             current = await load_policy(db)
         if current.rules != previous.rules:
@@ -586,7 +601,10 @@ async def _conflicts(engine: AsyncEngine, users: Customers) -> None:
             for key in (refused, pending):
                 payment = await gw.payment(a, key)
                 assert payment and not payment.url
-            real, test = await statement(a), await statement(a, sandbox=True)
+            real, test = (
+                await statement(a, sandbox=False),
+                await statement(a, sandbox=True),
+            )
             assert real.matches and real.reserved == real.balance == 0
             assert test.matches and test.reserved == 50000 and test.balance == 0
 

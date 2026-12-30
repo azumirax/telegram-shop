@@ -78,7 +78,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 else ""
             )
             logger.info("startup environment=%s", settings.environment)
-            if not settings.data_key.get_secret_value():
+            if not app.state.shop or not settings.data_key.get_secret_value():
                 yield
             else:
                 async with (

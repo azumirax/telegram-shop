@@ -8,6 +8,7 @@ from sqlalchemy import text
 from app.access import Permission, Role
 from app.customers import TRIAL_LIMIT, CustomerAction, locked_profile
 from app.rules import Policy, load_policy, owner_only
+from app.sales_mode import control
 from app.shop import Shop
 from app.wallet import ORDER_CHARGES, State, start_of_day
 
@@ -39,7 +40,7 @@ _ACCOUNTS = f"""
             - COALESCE(j.credited,0) - COALESCE(d.reserved,0)) AS remaining
     FROM (
         SELECT user_id,created_at,verified_at,full_at,phone_suffix,
-            (user_id=CAST(:trial_uid AS bigint) AND verified_at IS NULL) AS trial
+            (user_id=ANY(CAST(:trial_users AS bigint[]))) AS trial
         FROM shop.customers
     ) c
     LEFT JOIN (
@@ -140,7 +141,13 @@ async def report(
             "offset": (page - 1) * size,
             "owner": policy.role_for(actor) == Role.OWNER,
             "since": start_of_day(now, rules.day_start_minutes),
-            "trial_uid": shop.trial_owner_id if kind == Report.CUSTOMERS else 0,
+            "trial_users": [
+                uid
+                for uid in (shop.owner_id, shop.manager_id)
+                if uid
+                and kind == Report.CUSTOMERS
+                and (await control(db)).scope(shop, uid).sandbox
+            ],
             "trial_limit": TRIAL_LIMIT,
             "phone": rules.phone_limit or 0,
             "full": rules.full_limit or 0,
@@ -179,9 +186,17 @@ async def credit_info(shop: Shop, actor: int, user_id: int) -> dict[str, object]
     async with shop.engine.begin() as db:
         (await shop.lock_policy(db)).require(actor, Permission.MANUAL_CREDIT)
         policy = await load_policy(db)
-        p = await locked_profile(db, user_id, trial_owner_id=shop.trial_owner_id)
+        state = await control(db)
+        scope = state.scope(shop, user_id)
+        if scope.sandbox:
+            state.scope(shop, actor).require(True)
+        scope.require(scope.sandbox)
+        p = await locked_profile(
+            db, user_id, trial_owner_id=user_id if scope.sandbox else 0
+        )
         info = await statement(CustomerAction(db, p, policy))
         return {
+            "sales_revision": scope.revision,
             "customer": {
                 "user_id": user_id,
                 "created_at": p.created_at,

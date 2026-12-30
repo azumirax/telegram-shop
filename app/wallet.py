@@ -16,6 +16,7 @@ from app.access import Permission
 from app.customers import TRIAL_LIMIT, CustomerAction, Profile, locked_profile
 from app.receipts import Photo, attach, record_event
 from app.rules import Method, Rules, load_policy, owner_only
+from app.sales_mode import control
 from app.shop import ConflictError, Shop, _clean
 
 
@@ -298,7 +299,7 @@ async def find_deposit(db: AsyncConnection, key: UUID, uid: int) -> Deposit | No
 
 async def get_deposit(action: CustomerAction, key: UUID) -> Deposit:
     record = await find_deposit(action.db, key, action.profile.user_id)
-    if record is None:
+    if record is None or (action.scope and record.sandbox != action.scope.sandbox):
         raise PermissionError
     return record
 
@@ -346,6 +347,8 @@ async def _reserve(
             raise PermissionError
     else:
         sandbox = profile.trial
+    if action.scope:
+        action.scope.require(sandbox)
     now = await _now(db)
     wallet = await _statement(action, now, sandbox)
     old = await find_deposit(db, key, profile.user_id)
@@ -461,11 +464,16 @@ async def history(
     result = await action.db.execute(
         text(
             _CUSTOMER_DEPOSITS
-            + """ WHERE user_id=:uid
+            + """ WHERE user_id=:uid AND sandbox=:scope
         ORDER BY created_at DESC,id DESC LIMIT :limit OFFSET :offset
     """
         ),
-        {"uid": action.profile.user_id, "limit": size + 1, "offset": (page - 1) * size},
+        {
+            "uid": action.profile.user_id,
+            "scope": action.profile.trial,
+            "limit": size + 1,
+            "offset": (page - 1) * size,
+        },
     )
     rows = [_deposit(row) for row in result.mappings()]
     return rows[:size], len(rows) > size
@@ -530,7 +538,9 @@ async def _post(
         raise DuplicateTransfer(used)
     allowed = {
         Method.MANUAL: (State.OPEN,),
-        Method.CARD: (State.REVIEW,),
+        Method.CARD: (State.OPEN,)
+        if record.sandbox and action.scope and action.scope.sandbox and actor is None
+        else (State.REVIEW,),
         Method.GATEWAY: (State.SENDING, State.UNKNOWN),
     }
     if record.state not in allowed[record.method]:
@@ -561,15 +571,41 @@ async def _post(
     return State.SETTLED
 
 
+async def test_credit(action: CustomerAction, key: UUID, amount: int) -> Deposit:
+    """تأیید شبیه‌ساز فقط در دفتر تمرین، بدون نمایش کارت، تأیید رسید یا تماس بیرونی."""
+    if not action.scope or not action.profile.trial:
+        raise PermissionError
+    action.scope.require(True)
+    record = await invoice(action, key, Method.CARD, amount)
+    await _post(action, record, key.hex, None, "تسویه خودکار آزمایشی")
+    return await get_deposit(action, key)
+
+
 async def _staff_account(
     shop: Shop, db: AsyncConnection, actor: int, user_id: int, permission: Permission
 ) -> CustomerAction:
     (await shop.lock_policy(db)).require(actor, permission)
     policy = await load_policy(db)
+    state = await control(db)
+    scope = state.scope(shop, user_id)
+    if state.quarantine:
+        raise PermissionError
+    if permission == Permission.REVIEW_RECEIPT:
+        if actor == user_id:
+            raise PermissionError
+        # پرونده باز همیشه در دامنه ثبت‌شده تسویه می‌شود.
+        return CustomerAction(db, await locked_profile(db, user_id), policy)
+    if scope.sandbox:
+        state.scope(shop, actor).require(True)
+    if actor == user_id and not (scope.sandbox and actor == shop.owner_id):
+        raise PermissionError
     return CustomerAction(
         db,
-        await locked_profile(db, user_id, trial_owner_id=shop.trial_owner_id),
+        await locked_profile(
+            db, user_id, trial_owner_id=user_id if scope.sandbox else 0
+        ),
         policy,
+        scope,
     )
 
 
@@ -581,11 +617,16 @@ async def manual_credit(
     amount: int,
     transfer: str,
     reason: str,
+    *,
+    sales_revision: int | None = None,
 ) -> State:
     async with shop.engine.begin() as db:
         account = await _staff_account(
             shop, db, actor, user_id, Permission.MANUAL_CREDIT
         )
+        if not account.scope:
+            raise PermissionError
+        account.scope.require(account.profile.trial, sales_revision)
         record = await _reserve(account, key, Method.MANUAL, amount, actor)
         return await _post(account, record, transfer, actor, reason)
 

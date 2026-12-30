@@ -121,8 +121,6 @@ async def exercise(engine: AsyncEngine) -> None:
     for office, uid in (
         (shop, _OTHER),
         (_shop(engine, owner=_OTHER), _OWNER),
-        (_shop(engine, owner=_OTHER), _OTHER),
-        (_shop(engine, production=True), _OWNER),
     ):
         async with Customers(office, api.bot).action(uid) as a:
             assert not a.profile.eligible and not a.profile.trial
@@ -192,16 +190,18 @@ async def exercise(engine: AsyncEngine) -> None:
     assert all(
         d["sandbox"] and d["level"] == 1 for d in (await page(Report.DEPOSITS))["items"]
     )
-    for office, actor in (
-        (_shop(engine, owner=_OTHER), _OTHER),
+    # تغییر نام محیط هویت صاحب جاری مجوز آزمون را عوض نمی‌کند.
+    for office, uid in (
         (_shop(engine, production=True), _OWNER),
+        (_shop(engine, owner=_OTHER), _OTHER),
     ):
-        info = cast(
-            dict[str, Any], (await credit_info(office, actor, _OWNER))["customer"]
+        async with Customers(office, api.bot).action(uid) as a:
+            assert a.profile.trial and not a.profile.verified_at
+            assert (await statement(a, sandbox=False)).balance == 0
+    with _rejects(PermissionError):
+        await manual_credit(
+            _shop(engine, owner=_OTHER), _OTHER, _OWNER, uuid4(), 1, "TRIAL104", "trial"
         )
-        assert not info["trial"] and info["balance"] == info["remaining"] == 0
-        with _rejects(PermissionError):
-            await manual_credit(office, actor, _OWNER, uuid4(), 1, "TRIAL104", "trial")
     async with engine.connect() as db:
         assert await db.scalar(
             text("""

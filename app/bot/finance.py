@@ -212,7 +212,14 @@ async def _decide(
     uid, amount = d.finance_user, d.finance_amount
     if kind == "m":
         status = await wallet.manual_credit(
-            shop, actor, uid, key, amount, transfer, reason
+            shop,
+            actor,
+            uid,
+            key,
+            amount,
+            transfer,
+            reason,
+            sales_revision=d.finance_revision,
         )
     elif kind in {"i", "x"}:
         await wallet.discrepancy(
@@ -302,6 +309,9 @@ async def _form(
         info = cast(
             dict[str, Any], await operations.credit_info(shop, actor, d.finance_user)
         )
+        if msg and d.finance_revision != info["sales_revision"]:
+            raise ConflictError
+        d.finance_revision = info["sales_revision"]
         customer = info["customer"]
         if (
             not info["enabled"]
@@ -317,7 +327,14 @@ async def _form(
                 uid=str(d.finance_user),
                 remaining=money(customer["remaining"], app),
             )
-            table(v, app, ("acct_funds", money(customer["balance"], app)))
+            table(
+                v,
+                app,
+                (
+                    "acct_trial_balance" if customer.get("trial") else "acct_funds",
+                    money(customer["balance"], app),
+                ),
+            )
             if msg:
                 v.notice("admin_invalid", app)
             return _buttons(v, app, "cancel")

@@ -39,7 +39,9 @@ async def mode(
     ):
         return None
     selected = await service.mode(a)
-    if selected == "sandbox" and a.profile.user_id != snap.policy.owner_id:
+    if selected == "sandbox" and not (
+        a.profile.trial if a.scope else a.profile.user_id == snap.policy.owner_id
+    ):
         return None
     if selected == "production" and a.profile.trial:
         return None

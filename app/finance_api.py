@@ -42,6 +42,7 @@ class Payment(Confirmed):
 
 
 class Credit(Payment):
+    sales_revision: int = Field(strict=True, gt=0)
     transfer: Reference
 
 
@@ -159,6 +160,7 @@ async def credit(request: Request, user: Current, body: Credit) -> dict[str, str
         body.amount,
         body.transfer,
         body.reason,
+        sales_revision=body.sales_revision,
     )
     return {"state": state.value}
 

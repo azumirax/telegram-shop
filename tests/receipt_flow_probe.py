@@ -204,7 +204,13 @@ async def login(client: AsyncClient, name: str, password: str) -> None:
 async def exercise(engine: AsyncEngine) -> None:
     config = Settings()
     assert config.environment == "test" and not config.production_allowed
-    shop = Shop(engine, _OWNER, _REVIEWER, "مالک", "بررسی‌کننده")
+    async with engine.begin() as db:
+        await db.execute(
+            text("UPDATE shop.sales_control SET mode='public',revision=revision+1")
+        )
+    shop = Shop(
+        engine, _OWNER, _REVIEWER, "مالک", "بررسی‌کننده", production_allowed=True
+    )
     password = uuid4().hex
     digest = hash_password(password)
     accounts = (
@@ -242,6 +248,11 @@ async def exercise(engine: AsyncEngine) -> None:
             pass
         tg.bot.reset_mock()
         await flow(tg, owner, reviewer)
+
+    async with engine.begin() as db:
+        await db.execute(
+            text("UPDATE shop.sales_control SET mode='test',revision=revision+1")
+        )
 
 
 async def flow(tg: Telegram, owner: AsyncClient, reviewer: AsyncClient) -> None:
