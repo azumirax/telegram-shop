@@ -37,7 +37,7 @@ def status() -> dict[str, object]:
         "queued": 3,
         "audience_count": 0,
         "quarantine": False,
-        "schema": "0020",
+        "schema": "0021",
         "reasons": ["موجودی کافی نیست", "private=synthetic"],
     }
 
