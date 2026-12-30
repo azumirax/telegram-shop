@@ -11,9 +11,9 @@ from uuid import UUID
 from sqlalchemy import text
 
 from app.fragment_fulfilment import Market, Plan
-from app.fragment_policy import LIVE_WALLET, OFF, Policy, audit, current
+from app.fragment_policy import LIVE_WALLET, OFF, Caps, Policy, audit, current, used
 from app.fragment_provider import APP_UID, BROKER, SERVICES, ServiceKind, request
-from app.fragment_sales import Offer, direct_total
+from app.fragment_sales import FeeLimitError, Offer, direct_total
 from app.fragment_source import Invoice, Product, telegram_user_id
 from app.fragment_source.connection import Readiness, Unavailable
 from app.fragment_source.inspection import InvoiceExpectation
@@ -59,6 +59,19 @@ def _check_wallet(address: str, raw: dict[str, object]) -> tuple[_Wallet, int]:
     return wallet, _amount(raw["balance"])
 
 
+def _remaining(caps: Caps, spent: dict[str, int]) -> int:
+    # سقف خودکار از سقف یک سفارش بزرگ‌تر نیست. تعهدات باز در used لحاظ شده‌اند.
+    return max(
+        0,
+        min(
+            caps.auto_nano,
+            caps.minute_nano - spent["minute_nano"],
+            caps.hour_nano - spent["hour_nano"],
+            caps.day_nano - spent["day_nano"],
+        ),
+    )
+
+
 def _price(
     kind: ServiceKind,
     units: int,
@@ -68,9 +81,10 @@ def _price(
     stock: Stock,
     rules: Policy,
     rate: Rate,
+    remaining: int,
 ) -> tuple[int | None, str]:
     """همان کنترل‌های عرضه برای هر گزینه، بدون صدور پیشنهاد یا رزرو."""
-    if nano + cap > rules.auto_nano:
+    if nano + cap > remaining:
         return None, "limit"
     if nano + cap > min(stock.available(rules.direct.reserve_nano), balance):
         return None, "inventory"
@@ -79,6 +93,8 @@ def _price(
     try:
         offer, _ = rate.offer(nano, cap)
         return direct_total(rules, stock, kind, units, offer), ""
+    except FeeLimitError:
+        return None, "fee_toman"
     except ValueError:
         return None, "policy"
 
@@ -115,11 +131,14 @@ class ProductionProvider:
             "wallet_changed",
         )
 
-    async def _stock(self, balance: int, kind: ServiceKind) -> tuple[Stock, Policy]:
+    async def _stock(
+        self, balance: int, kind: ServiceKind
+    ) -> tuple[Stock, Policy, int]:
         async with self.shop.engine.begin() as db:
             version = await current(db, sandbox=False)
             rules = version.active()
             stock = await inventory(db, LIVE_WALLET)
+            remaining = _remaining(rules, await used(db, wallet=LIVE_WALLET))
         await self.rates.stock_alert(stock, rules, balance)
         check(
             stock.nano > 0
@@ -129,7 +148,7 @@ class ProductionProvider:
             "balance",
         )
         check(rules.auto_nano > 0 and rules.products[kind].enabled, "limit")
-        return stock, rules
+        return stock, rules, remaining
 
     async def ready(self, kind: ServiceKind, service: Service) -> tuple[str, ...]:
         try:
@@ -145,12 +164,12 @@ class ProductionProvider:
         except Exception:  # noqa: BLE001
             return ("wallet",)
         try:
-            stock, rules = await self._stock(balance, kind)
+            stock, rules, remaining = await self._stock(balance, kind)
             limits = rules.products[kind]
             options = (limits.min_units,) if kind == "stars" else (3, 6, 12)
             cap = self._fee_cap()
             maximum = min(
-                stock.available(rules.direct.reserve_nano), rules.auto_nano, balance
+                stock.available(rules.direct.reserve_nano), remaining, balance
             )
             check(maximum > cap, "balance")
         except Exception:  # noqa: BLE001
@@ -169,10 +188,12 @@ class ProductionProvider:
                 except Exception:  # noqa: BLE001 - رد یک دوره، بدون تفسیر موفقیت سایر دوره‌ها
                     issue = "rate"
                     continue
-                _, issue = _price(kind, units, nano, cap, balance, stock, rules, rate)
+                _, issue = _price(
+                    kind, units, nano, cap, balance, stock, rules, rate, remaining
+                )
                 if not issue:
                     return ()
-        return ("inventory" if issue == "limit" else issue,)
+        return ("policy" if issue in ("limit", "fee_toman") else issue,)
 
     @staticmethod
     def _fee_cap() -> int:
@@ -184,15 +205,13 @@ class ProductionProvider:
         self.session.connection.check()
         await self._signer()
         _, _, balance = await self._wallet()
-        stock, rules = await self._stock(balance, product.kind)
+        stock, rules, remaining = await self._stock(balance, product.kind)
         rules.limits(product)
         check(
             0 < reserve <= self._fee_cap()
             and 0 < nano
             and nano + reserve
-            <= min(
-                balance, stock.available(rules.direct.reserve_nano), rules.auto_nano
-            ),
+            <= min(balance, stock.available(rules.direct.reserve_nano), remaining),
             "balance",
         )
         self.session.connection.check()
@@ -315,7 +334,12 @@ class Broker:
             check(not (await control(db)).quarantine, "scope")
             version = await current(db, sandbox=False)
             stock = await inventory(db, LIVE_WALLET)
-        draft = version.draft()
+            draft = version.draft()
+            remaining = (
+                _remaining(draft.limits, await used(db, wallet=LIVE_WALLET))
+                if draft.limits
+                else None
+            )
         direct = draft.direct
         session = runtime.monitor.session if runtime.monitor else None
         issues = []
@@ -359,7 +383,7 @@ class Broker:
             cap = ProductionProvider._fee_cap()
         except Exception:  # noqa: BLE001
             issues.append("fee_cap")
-        if version.paused or not version.value:
+        if not version.value:
             issues.append("policy")
         if (
             stock.nano <= stock.held
@@ -389,9 +413,13 @@ class Broker:
             "rate": rate is not None,
             "rate_toman": rate.rate_toman if rate else None,
             "rate_at": rate.rate_at if rate else None,
-            "policy": "policy" not in issues,
+            "policy": version.value is not None and not version.paused,
+            "policy_issue": "paused" if version.value and version.paused else None,
             "fee_cap": cap is not None,
+            "fee_cap_nano": cap,
+            "remaining_nano": remaining,
         }
+        estimates = []
         service = Service(session, runtime.intents) if session else None
         stars = draft.products.get("stars", OFF)
         for kind, units in (
@@ -423,17 +451,37 @@ class Broker:
                     errors.append("price")
                 if not errors:
                     total, issue = _price(
-                        kind, units, price, cap, balance, stock, version.value, rate
+                        kind,
+                        units,
+                        price,
+                        cap,
+                        balance,
+                        stock,
+                        version.value,
+                        rate,
+                        remaining,
                     )
                     if issue:
                         errors.append(issue)
-            result["stars" if kind == "stars" else f"premium_{units}"] = {
+            # برآورد خصوصی در توقف، مجوز صدور یا خرید نیست.
+            if version.value and version.paused:
+                errors.append("paused")
+            row = {
                 "units": units,
                 "price_nano": price,
                 "sale_toman": total,
                 "recipient": recipient,
                 "issues": errors,
             }
+            result["stars" if kind == "stars" else f"premium_{units}"] = row
+            estimates.append(row)
+        # زمان خواندن چهار گزینه ممکن است از مهلت باقی‌ماندهٔ نرخ بگذرد.
+        if rate and not rate.rate_at <= time.time() < rate.valid_until:
+            result.update(rate=False, rate_issue="rate", rate_toman=None, rate_at=None)
+            for row in estimates:
+                row["sale_toman"] = None
+                if "rate" not in row["issues"]:
+                    row["issues"].append("rate")
         result["session"] = bool(
             session and session.connection.state == Readiness.READY
         )

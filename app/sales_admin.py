@@ -7,14 +7,15 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.access import _validate_user_id
 from app.cards import destination
 from app.config import Settings
 from app.fragment_policy import LIVE_WALLET, current
 from app.fragment_provider import ServiceKind, product_status
-from app.providers import _load, sms_enabled
-from app.rules import Method, load_policy
+from app.providers import GatewayConfig, _limits, _load, connection_issues, endpoints
+from app.rules import Method, Rules, load_policy
 from app.sales_mode import control
 from app.shop import ConflictError, Shop
 from app.ton_sales import inventory
@@ -25,6 +26,7 @@ class Report(BaseModel):
     products: dict[ServiceKind, tuple[str, ...]] = {}
     policy_revision: int = 0
     checks: dict[str, bool] = {}
+    blockers: dict[str, list[str]] = {}
 
     @property
     def ready(self) -> set[ServiceKind]:
@@ -45,6 +47,59 @@ class Change(BaseModel):
     policy_revision: int | None = Field(default=None, ge=0)
 
 
+async def _funding(
+    db: AsyncConnection, settings: Settings, rules: Rules
+) -> dict[str, list[str]]:
+    phone = connection_issues(await _load(db, "sms"))
+    if not settings.phone_ready:
+        phone.append("environment")
+    if not rules.sms.template_id:
+        phone.append("template")
+
+    ceiling = max(rules.phone_limit, rules.full_limit)
+    limits = bool(rules.minimum and rules.maximum and rules.minimum <= ceiling)
+    card = []
+    if Method.CARD not in rules.methods:
+        card.append("disabled")
+    elif not (await destination(db, settings.data_key)).ready:
+        card.append("card")
+    if not limits:
+        card.append("limits")
+
+    # A selected sandbox account never proves a production key or webhook.
+    row = await _load(db, "gateway")
+    selected = row["gateway"].get("environment") == "production"
+    if not selected:
+        row = await _load(db, "gateway", standby=True)
+    gateway = connection_issues(row)
+    if not selected:
+        gateway.append("environment")
+    if Method.GATEWAY not in rules.methods and "disabled" not in gateway:
+        gateway.append("disabled")
+    if not row["gateway"].get("merchant"):
+        gateway.append("merchant")
+    if not row["return_id"]:
+        gateway.append("return_key")
+    if not row["webhook_id"]:
+        gateway.append("webhook")
+    if not _limits(rules) or not limits or ceiling < 1000:
+        gateway.append("limits")
+    try:
+        config = GatewayConfig.model_validate(row["gateway"])
+        valid = endpoints(config, settings.panel_origin) == config
+    except ValueError:
+        valid = False
+    if not valid:
+        gateway.append("https")
+
+    return {
+        "phone": phone,
+        "card": card,
+        "gateway": gateway,
+        "deposit": ["method"] if card and gateway else [],
+    }
+
+
 async def issues(shop: Shop, settings: Settings) -> Report:
     errors = []
     if not shop.production_allowed:
@@ -55,42 +110,16 @@ async def issues(shop: Shop, settings: Settings) -> Report:
         if (await control(db)).quarantine:
             return Report(reasons=["quarantine"])
         policy = (await load_policy(db)).rules
-        phone = bool(
-            settings.phone_ready
-            and policy.sms.template_id
-            and await sms_enabled(db)
-            and policy.phone_limit
-            and not (await _load(db, "sms"))["throttled"]
-        )
-        if not phone:
-            errors.append("phone")
-        gateway = await _load(db, "gateway")
-        card = (
-            Method.CARD in policy.methods
-            and (await destination(db, settings.data_key)).ready
-        )
-        online = bool(
-            Method.GATEWAY in policy.methods
-            and gateway["enabled"]
-            and gateway["gateway"].get("merchant")
-            and gateway["last_test_result"] == "ok"
-            and gateway["gateway"].get("environment") == "production"
-            and not gateway["throttled"]
-            and gateway["key_id"]
-            and gateway["return_id"]
-            and gateway["webhook_id"]
-            and settings.panel_origin.startswith("https://")
-        )
-        deposit = bool(policy.minimum and policy.maximum and (card or online))
-        if not deposit:
-            errors.append("deposit")
+        blockers = await _funding(db, settings, policy)
+        errors.extend(name for name in ("phone", "deposit") if blockers[name])
         version = await current(db, sandbox=False)
         stock = await inventory(db, LIVE_WALLET)
         if stock.nano <= stock.held or not stock.cost:
             errors.append("inventory")
     return Report(
         reasons=errors,
-        checks={"phone": phone, "card": card, "gateway": online, "deposit": deposit},
+        checks={name: not missing for name, missing in blockers.items()},
+        blockers=blockers,
         policy_revision=version.revision,
         products=await product_status(shop, settings.data_key, version),
     )

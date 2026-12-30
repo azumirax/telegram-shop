@@ -262,3 +262,134 @@ def test_restricted_key_requires_sandbox_account(livemode: bool | int | None) ->
             )
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("result", [None, "template_rejected", "forbidden"])
+def test_failed_recheck_blocks_new_sms(result: str | None) -> None:
+    from unittest.mock import AsyncMock, Mock, patch
+
+    from app.phone import PhoneResult
+    from app.providers import PanelSms, sms_enabled
+    from app.rules import Policy, Rules
+
+    async def run() -> None:
+        row = {
+            "enabled": True,
+            "key_id": 1,
+            "last_test_result": result,
+            "throttled": False,
+        }
+        policy = SmsPolicy(template_id=2)
+        db = AsyncMock()
+        with (
+            patch(
+                "app.providers.load_policy", return_value=Policy(1, Rules(sms=policy))
+            ),
+            patch("app.providers._load", return_value=row),
+            patch("app.providers.decrypt_key") as decrypt,
+        ):
+            sender = PanelSms(
+                AsyncMock(), SecretStr("12" * 32), AsyncMock(spec=httpx.AsyncClient)
+            )
+            assert await sender.prepare(db, policy) == PhoneResult.DISABLED
+            decrypt.assert_not_called()
+            db.execute.return_value = Mock()
+            db.execute.return_value.mappings.return_value.one.return_value = row
+            assert not await sms_enabled(db)
+
+    asyncio.run(run())
+
+
+def test_readiness_checks_production_profile_and_actual_top_up_routes() -> None:
+    from unittest.mock import AsyncMock, patch
+
+    from app.cards import EMPTY
+    from app.config import Settings
+    from app.providers import endpoints
+    from app.rules import Method, Rules
+    from app.sales_admin import _funding
+
+    async def run() -> None:
+        settings = Settings.model_validate(
+            {
+                "environment": "test",
+                "db_password": "x" * 32,
+                "redis_password": "y" * 32,
+                "phone_ready": "true",
+                "panel_origin": "https://shop.invalid",
+            }
+        )
+        rules = Rules(
+            sms=SmsPolicy(template_id=2),
+            methods=(Method.CARD, Method.GATEWAY),
+            minimum=1_000,
+            maximum=200_000,
+        )
+        active = {
+            "enabled": True,
+            "key_id": 1,
+            "last_test_result": "ok",
+            "throttled": False,
+        }
+        sandbox = {
+            **active,
+            "gateway": {"environment": "sandbox", "merchant": "acct_test"},
+        }
+        standby = {
+            **active,
+            "enabled": False,
+            "gateway": {"environment": "production"},
+            "key_id": None,
+            "return_id": None,
+            "webhook_id": None,
+            "last_test_result": None,
+        }
+        with (
+            patch(
+                "app.sales_admin._load", side_effect=[active, sandbox, standby]
+            ) as load,
+            patch("app.sales_admin.destination", return_value=EMPTY),
+        ):
+            flagged = await _funding(AsyncMock(), settings, rules)
+            assert load.await_args and load.await_args.kwargs["standby"]
+            assert flagged["phone"] == [] and flagged["card"] == ["card"]
+            assert flagged["deposit"] == ["method"]
+            assert set(flagged["gateway"]) == {
+                "disabled",
+                "environment",
+                "return_key",
+                "webhook",
+                "test",
+                "api_key",
+                "merchant",
+                "https",
+            }
+            assert "acct_" not in str(flagged)
+
+        config = endpoints(
+            GatewayConfig(environment="production", merchant="acct_demo"),
+            settings.panel_origin,
+        )
+        live = {
+            **active,
+            "gateway": config.model_dump(),
+            "return_id": 2,
+            "webhook_id": 3,
+        }
+        only_gateway = rules.model_copy(update={"methods": (Method.GATEWAY,)})
+        with patch("app.sales_admin._load", side_effect=[active, live] * 3):
+            ready = await _funding(AsyncMock(), settings, only_gateway)
+            assert ready["gateway"] == ready["deposit"] == []
+            assert ready["card"] == ["disabled"]
+            stale = settings.model_copy(update={"panel_origin": "https://new.invalid"})
+            assert (await _funding(AsyncMock(), stale, only_gateway))["gateway"] == [
+                "https"
+            ]
+            small = only_gateway.model_copy(
+                update={"phone_limit": 100, "full_limit": 500}
+            )
+            assert (await _funding(AsyncMock(), settings, small))["gateway"] == [
+                "limits"
+            ]
+
+    asyncio.run(run())

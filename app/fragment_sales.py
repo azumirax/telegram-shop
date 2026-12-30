@@ -234,10 +234,14 @@ class Sale:
         ).hexdigest()
 
 
+class FeeLimitError(ValueError):
+    """هزینهٔ شبکه از سقف تومانی خدمت بیشتر است."""
+
+
 def _direct_price(
     rules: Policy, stock: Stock, kind: str, amount: int, offer: Offer
 ) -> tuple[int, dict[str, str | int]]:
-    if kind not in ("stars", "premium") or stock.nano <= 0 or stock.cost < 0:
+    if kind not in ("stars", "premium") or stock.nano <= 0 or stock.cost <= 0:
         raise ValueError("Invalid direct quote")
     # تنها کارمزد مصرفی در هزینه وارد می‌شود. ذخیرهٔ نقدینگی فقط سقف برداشت است.
     units = offer.nano + offer.fee
@@ -246,7 +250,7 @@ def _direct_price(
     cost = max(book, replacement)
     limit = rules.products["stars" if kind == "stars" else "premium"]
     if cost * offer.fee / units > limit.max_fee_toman:
-        raise ValueError("Fee limit")
+        raise FeeLimitError("Fee limit")
     total = rules.direct.price(kind, amount, cost)
     return total, {
         "rate_source": offer.rate_source or "sandbox",

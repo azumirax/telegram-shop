@@ -7,6 +7,7 @@ import os
 import tempfile
 import unittest
 from contextlib import asynccontextmanager, redirect_stdout
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
 from fractions import Fraction
@@ -178,6 +179,11 @@ class Contract(unittest.IsolatedAsyncioTestCase):
                 broker, "current", return_value=Version(sandbox=False)
             ) as policy,
             patch.object(broker, "inventory", return_value=Stock(0, 0, 0)) as stock,
+            patch.object(
+                broker,
+                "used",
+                return_value={"minute_nano": 0, "hour_nano": 0, "day_nano": 0},
+            ) as usage,
             patch.object(broker, "purchase_wallet", return_value=(case.address, False)),
             patch.object(
                 broker, "_post", return_value=case.info | {"balance": 50 * 10**9}
@@ -242,6 +248,55 @@ class Contract(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result["premium_3"]["issues"], ["recipient"])
             self.assertEqual(result["premium_6"]["issues"], ["price"])
             self.assertGreater(result["premium_12"]["sale_toman"], 0)
+            usage.assert_awaited_once_with(
+                shop.engine.begin.return_value.__aenter__.return_value,
+                wallet=broker.LIVE_WALLET,
+            )
+
+            async def inspect():
+                service.provider.next_rpc = 0
+                return await service.inspect(None)
+
+            # قیمت پیش‌نمایش در توقف، با تمام کنترل‌های مالی و بدون مجوز فروش.
+            price.side_effect = None
+            price.return_value = 10**9
+            policy.return_value = Version(value=rules, paused=True, sandbox=False)
+            result = await inspect()
+            self.assertFalse(result["policy"])
+            self.assertEqual(result["policy_issue"], "paused")
+            self.assertFalse(result["signing"])
+            self.assertEqual(result["fee_cap_nano"], 10**6)
+            for option, expected in zip(
+                ("stars", "premium_3", "premium_6", "premium_12"),
+                (211201, 231201, 241201, 251201),
+                strict=True,
+            ):
+                self.assertEqual(result[option]["sale_toman"], expected)
+                self.assertEqual(result[option]["issues"], ["paused"])
+            self.assertEqual(resolve.await_count, 4)
+            for period in ("minute_nano", "hour_nano", "day_nano"):
+                usage.return_value[period] = rules.day_nano - 10**9
+                result = await inspect()
+                self.assertEqual(result["remaining_nano"], 10**9)
+                self.assertIsNone(result["stars"]["sale_toman"])
+                self.assertIn("limit", result["stars"]["issues"])
+                usage.return_value[period] = 0
+            get.return_value = replace(rate, valid_until=now)
+            result = await inspect()
+            self.assertFalse(result["rate"])
+            self.assertIsNone(result["rate_toman"])
+            self.assertIsNone(result["stars"]["sale_toman"])
+            get.return_value = rate
+            os.environ["MARKET_FEE_CAP_NANO"] = "25000001"
+            result = await inspect()
+            self.assertIsNone(result["stars"]["sale_toman"])
+            self.assertIn("fee_toman", result["stars"]["issues"])
+            stock.return_value = Stock(50 * 10**9, 0, 10**9)
+            result = await inspect()
+            self.assertIsNone(result["stars"]["sale_toman"])
+            self.assertIn("inventory", result["stars"]["issues"])
+            with self.assertRaises(Stop):
+                await service.handle({"action": "quote"})
 
     async def test_customer_console_has_no_owner_route(self) -> None:
         from .runtime import Runtime

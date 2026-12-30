@@ -741,14 +741,35 @@ class Providers:
             return await self._state(db, name, templates)
 
 
+def connection_issues(row: RowMapping) -> list[str]:
+    # The operator's switch can stay on after a later account/template check fails.
+    issues = []
+    if not row["enabled"]:
+        issues.append("disabled")
+    if not row["key_id"]:
+        issues.append("api_key")
+    if row["last_test_result"] != "ok":
+        issues.append("test")
+    if row["throttled"]:
+        issues.append("throttled")
+    return issues
+
+
 async def sms_enabled(db: AsyncConnection) -> bool:
-    return bool(
-        await db.scalar(
-            text("""
-        SELECT enabled AND key_id IS NOT NULL FROM shop.providers WHERE name='sms'
+    row = (
+        (
+            await db.execute(
+                text("""
+        SELECT enabled, key_id, last_test_result,
+               coalesce(retry_at>clock_timestamp(),false) AS throttled
+        FROM shop.providers WHERE name='sms'
     """)
+            )
         )
+        .mappings()
+        .one()
     )
+    return not connection_issues(row)
 
 
 async def operation(
@@ -779,10 +800,13 @@ class PanelSms:
     ) -> Sender | PhoneResult:
         current = await load_policy(db)
         row = await _load(db, "sms")
-        if not row["enabled"] or current.rules.sms != policy:
+        if current.rules.sms != policy or not policy.template_id:
             return PhoneResult.DISABLED
-        if row["throttled"]:
-            return PhoneResult.LIMITED
+        issues = connection_issues(row)
+        if issues:
+            return (
+                PhoneResult.LIMITED if issues == ["throttled"] else PhoneResult.DISABLED
+            )
         key = decrypt_key(
             self.cipher, "sms", row["key_id"], row["owner_id"], row["encrypted"]
         )

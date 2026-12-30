@@ -761,6 +761,27 @@ def test_retained_market_separate_settings_and_service_guards(host: Host) -> Non
             account.market_inspect()
 
 
+def test_readiness_explains_funding_without_printing_provider_data(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    data = status()
+    data.update(
+        checks={"phone": False, "card": False, "gateway": False, "deposit": False},
+        blockers={
+            "phone": ["environment", "template", "test"],
+            "card": ["limits"],
+            "gateway": ["environment", "private-error", "webhook"],
+            "deposit": ["method"],
+        },
+    )
+    assert menu.show(data) == []
+    out = capsys.readouterr().out
+    assert "private-error" not in out and "private=synthetic" not in out
+    assert "SMS is off" in out and "approved SMS template" in out
+    assert "Production gateway not selected" in out and "webhook secret" in out
+    assert "user limits" in out and "Check card transfer" in out
+
+
 def test_supply_report_filters_private_text(
     host: Host, capsys: pytest.CaptureFixture[str]
 ) -> None:

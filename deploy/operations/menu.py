@@ -27,6 +27,20 @@ KEYS = {
     "webhook_secret": "Webhook secret",
 }
 PRODUCTS = {"stars": "Stars", "premium": "Premium"}
+FUNDING = {
+    "disabled": "Off. Check the service and top-up methods in the panel.",
+    "template": "Choose an approved SMS template in the panel.",
+    "api_key": "Missing API key. Use Settings.",
+    "test": "No successful current check. Review the provider in the panel.",
+    "throttled": "Provider busy. Wait before checking again.",
+    "card": "Check the receiving card in the panel.",
+    "merchant": "Check the production merchant in the panel.",
+    "webhook": "Missing webhook secret. Use Settings.",
+    "return_key": "Missing return secret. Use Settings.",
+    "https": "Check the HTTPS callback and return addresses.",
+    "limits": "Check deposit amounts and user limits in the panel.",
+    "method": "Check card transfer or gateway settings first.",
+}
 ISSUES = {
     "broker": "Broker offline. Check the broker service.",
     "session": "Fragment session missing or expired. Check the session monitor.",
@@ -47,6 +61,8 @@ ISSUES = {
     "settings": "Open Settings and finish the interrupted change.",
     "market": "Stop market services first using their private controls.",
     "fee_cap": "Set the network fee limit in Settings.",
+    "fee_toman": "Network cost exceeds the product fee limit. Check the panel.",
+    "paused": "Policy paused. Estimates only. Check sales in the panel.",
     "limit": "Check the product and spending limits.",
     "price": "Price unavailable. Check the session and product.",
     "swapwallet": "No fresh toman rate from Swap Wallet. Check access.",
@@ -103,6 +119,21 @@ def show(data: dict[str, Any], *, readiness: bool = True) -> list[str]:
                 label + (" - Configured" if configured else " - Check settings"),
                 "ok" if configured else "warn",
             )
+            for code in data.get("blockers", {}).get(name, []):
+                if code == "environment":
+                    say(
+                        "SMS is off on this host. Check server settings."
+                        if name == "phone"
+                        else "Production gateway not selected. Check the panel.",
+                        "warn",
+                    )
+                else:
+                    say(
+                        FUNDING.get(code, UNKNOWN)
+                        if isinstance(code, str)
+                        else UNKNOWN,
+                        "warn",
+                    )
     reasons = data.get("reasons")
     if not isinstance(reasons, list):
         raise Unavailable
@@ -173,6 +204,8 @@ def supply(host: Host) -> None:
         ("low_nano", "Low alert"),
         ("auto_nano", "Auto limit"),
         ("order_nano", "Order limit"),
+        ("remaining_nano", "Available under limits"),
+        ("fee_cap_nano", "Network fee limit"),
     ):
         if record.get(name) is not None:
             whole, part = divmod(count(record, name), 10**9)
@@ -197,7 +230,9 @@ def supply(host: Host) -> None:
         if row.get("sale_toman") is not None:
             say(f"Estimate {count(row, 'sale_toman')} toman")
         for code in row["issues"]:
-            if code not in ("session", "signer", "wallet", "rate", "policy", "fee_cap"):
+            if code == "policy" and record.get("policy") is False:
+                continue
+            if code not in ("session", "signer", "wallet", "rate", "paused", "fee_cap"):
                 issue(code)
     say("Use Settings to check an approved recipient. Sales permissions are separate.")
 
