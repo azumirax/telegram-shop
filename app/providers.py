@@ -474,11 +474,34 @@ class Providers:
         reason: str,
         *,
         enabled: bool,
+        sms: SmsPolicy | None,
+        gateway: GatewayConfig | None,
+    ) -> dict[str, Any]:
+        return await self._save(
+            actor,
+            name,
+            revision,
+            reason,
+            enabled=enabled,
+            api_key=_EMPTY,
+            sms=sms,
+            gateway=gateway,
+        )
+
+    async def _save(
+        self,
+        actor: int,
+        name: Service,
+        revision: int,
+        reason: str,
+        *,
+        enabled: bool,
         api_key: SecretStr,
         sms: SmsPolicy | None,
         gateway: GatewayConfig | None,
         return_secret: SecretStr = _EMPTY,
         webhook_secret: SecretStr = _EMPTY,
+        revoke: Literal["api_key", "return_secret", "webhook_secret"] | None = None,
     ) -> dict[str, Any]:
         async with self.shop.engine.begin() as db:
             await owner_only(self.shop, db, actor)
@@ -532,10 +555,16 @@ class Providers:
                     raw,
                     gateway.environment if gateway else "sandbox",
                 )
+            if revoke == "api_key":
+                key_id = None
+            elif revoke == "return_secret":
+                rid = None
+            elif revoke == "webhook_secret":
+                wid = None
             old_sms = policy.rules.sms
             new_sms = sms or old_sms
             changed = bool(
-                raw
+                key_id != row["key_id"]
                 or rid != row["return_id"]
                 or wid != row["webhook_id"]
                 or (gateway and gateway != previous_gateway)
@@ -607,7 +636,7 @@ class Providers:
             await _audit_change(
                 db, selected, actor, reason, old_sms, new_sms, profile=row
             )
-            if raw and row["key_id"]:
+            if key_id != row["key_id"] and row["key_id"]:
                 await db.execute(
                     text("""
                     DELETE FROM shop.provider_keys k WHERE id=:id

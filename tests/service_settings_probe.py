@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from app.private_data import PrivateData
 from app.service_settings import (
     Versioned,
+    _write_settings,
     change_settings,
     settings_for,
     settings_history,
@@ -27,7 +28,7 @@ async def exercise(engine: AsyncEngine) -> None:
     data = SecretStr(secrets.token_hex(32))
 
     async def write() -> Versioned:
-        return await change_settings(
+        return await _write_settings(
             shop,
             owner,
             "stars",

@@ -169,6 +169,31 @@ async def change_settings(
     reason: str,
     *,
     confirmed: bool,
+    data_key: SecretStr | None = None,
+) -> Versioned:
+    """Only non-sensitive terms can be changed by the panel."""
+    return await _write_settings(
+        shop,
+        actor,
+        service,
+        revision,
+        value,
+        reason,
+        confirmed=confirmed,
+        api_key=None,
+        data_key=data_key,
+    )
+
+
+async def _write_settings(
+    shop: Shop,
+    actor: int,
+    service: Service,
+    revision: int,
+    value: ServiceSettings,
+    reason: str,
+    *,
+    confirmed: bool,
     api_key: SecretStr | None = None,
     data_key: SecretStr | None = None,
 ) -> Versioned:

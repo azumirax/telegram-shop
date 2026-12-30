@@ -1,11 +1,10 @@
 """درگاه تنظیمات شبیه‌سازها. مقادیر صحیح در مرز وب رشته‌اند."""
 
 import re
-from hashlib import sha256
 from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, field_validator
 
 from app.finance_api import Confirmed
 from app.owner_proof import Proof
@@ -32,7 +31,6 @@ def _integer(value: object) -> int:
 class Update(Confirmed):
     revision: int = Field(ge=0, lt=2**63, strict=True)
     value: ServiceSettings
-    api_key: SecretStr | None = Field(default=None, max_length=38, repr=False)
 
     @field_validator("revision", mode="before")
     @classmethod
@@ -56,17 +54,9 @@ class Update(Confirmed):
         self.value.check_service(service)
         if "trial_" in _clean(self.reason, 1, 160).lower():
             raise ValueError("Private audit data")
-        # خروجی SecretStr همه کلیدها را یکسان می‌کند. حذف، حفظ و هر مقدار جدید متفاوت‌اند.
-        fingerprint = None
-        if self.api_key is not None:
-            raw = self.api_key.get_secret_value()
-            if raw and not re.fullmatch(r"trial_[0-9a-f]{32}", raw):
-                raise ValueError("Only simulated credentials are supported")
-            fingerprint = sha256(raw.encode()).hexdigest()
         return {
             "scope": f"/api/services/{service}/settings",
-            "change": self.model_dump(mode="json", exclude={"api_key", "proof"}),
-            "key_digest": fingerprint,
+            "change": self.model_dump(mode="json", exclude={"proof"}),
         }
 
 
@@ -134,7 +124,6 @@ async def update(
         body.value,
         body.reason,
         confirmed=body.confirmed,
-        api_key=body.api_key,
         data_key=request.app.state.data_key,
     )
     return _settings(saved)

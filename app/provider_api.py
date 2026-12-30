@@ -4,7 +4,7 @@ from typing import Any
 
 import httpx
 from fastapi import APIRouter, Request
-from pydantic import Field, SecretStr, StrictBool
+from pydantic import Field, StrictBool
 
 from app.bezanbecard import Environment
 from app.finance_api import Confirmed
@@ -23,11 +23,6 @@ class TestRequest(Confirmed):
 class ProviderChange(TestRequest):
     reason: str = Field(min_length=1, max_length=160)
     enabled: StrictBool
-    api_key: SecretStr = Field(default=SecretStr(""), max_length=1024, repr=False)
-    return_secret: SecretStr = Field(default=SecretStr(""), max_length=1024, repr=False)
-    webhook_secret: SecretStr = Field(
-        default=SecretStr(""), max_length=1024, repr=False
-    )
     sms: SmsPolicy | None = None
     gateway: GatewayConfig | None = None
 
@@ -63,9 +58,6 @@ async def save(
         body.revision,
         body.reason,
         enabled=body.enabled,
-        api_key=body.api_key,
-        return_secret=body.return_secret,
-        webhook_secret=body.webhook_secret,
         sms=body.sms,
         gateway=body.gateway,
     )

@@ -104,7 +104,7 @@ async def exercise(engine: AsyncEngine) -> None:
         actor: int = _OWNER,
         settings: SmsPolicy = policy,
     ) -> dict[str, Any]:
-        return await service.save(
+        return await service._save(
             actor,
             "sms",
             revision,
@@ -226,7 +226,7 @@ async def exercise(engine: AsyncEngine) -> None:
             await service.initialize(_OWNER, "gateway", SecretStr("replacement"))
         for same in ("", gateway_secret):
             with _fails(ValueError):
-                await service.save(
+                await service._save(
                     _OWNER,
                     "gateway",
                     1,
@@ -236,7 +236,7 @@ async def exercise(engine: AsyncEngine) -> None:
                     sms=None,
                     gateway=_GATE.model_copy(update={"environment": "live"}),
                 )
-        saved = await service.save(
+        saved = await service._save(
             _OWNER,
             "gateway",
             1,
@@ -251,7 +251,7 @@ async def exercise(engine: AsyncEngine) -> None:
         assert check["last_test_result"] == "ok" and not check["can_enable"]
         assert calls == ["GET", "GET", "POST", "account"]
         with _fails(ValueError):
-            await service.save(
+            await service._save(
                 _OWNER,
                 "gateway",
                 3,
@@ -296,7 +296,7 @@ async def _orders(shop: Shop, service: Providers, old_key: str) -> None:
     async def save(
         rev: int, enabled: bool = False, token: str = "", r: str = "", w: str = ""
     ) -> dict[str, Any]:
-        return await service.save(
+        return await service._save(
             _OWNER,
             "gateway",
             rev,
@@ -726,7 +726,7 @@ async def _production(shop: Shop, service: Providers, sandbox_reference: UUID) -
         enable: bool = False,
         svc: Providers = api,
     ) -> dict[str, Any]:
-        return await svc.save(
+        return await svc._save(
             _OWNER,
             "gateway",
             revision,

@@ -1,5 +1,6 @@
 """درگاه مالک با نشست ساختگی، کنترل نسخه و محرمانگی کلید."""
 
+import asyncio
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -16,6 +17,7 @@ from app.access import AccessPolicy, Permission
 from app.auth import Account, Auth, _csrf
 from app.config import Settings
 from app.main import app
+from app.ops_private import Command, execute
 from app.owner_proof import OwnerProof
 from app.private_data import PrivateData
 from app.service_settings import ServiceSettings
@@ -199,21 +201,38 @@ def test_product_units(db: AsyncMock) -> None:
     assert client.post("/api/services/gift/settings", json=proposal).status_code == 422
 
 
-def test_credentials_bound_to_service_revision_and_owner(db: AsyncMock) -> None:
+@pytest.mark.parametrize("key", [FAKE_KEY, "", None])
+def test_no_web_secret_even_with_owner_proof(db: AsyncMock, key: str | None) -> None:
     client = browser()
-    data = {**body(client), "api_key": FAKE_KEY}
-    result = client.post(PATH, json=authorize(client, data))
-    assert result.status_code == 200 and result.headers["cache-control"] == "no-store"
-    assert FAKE_KEY not in result.text
-    assert result.json() == {
-        "revision": "1",
-        "trial": True,
-        "value": data["value"],
-        "has_key": True,
-    }
+    proposal = body(client)
+    signed = authorize(client, proposal)
+    for path, data in [(PATH + "/challenge", proposal), (PATH, signed)]:
+        result = client.post(path, json={**data, "api_key": key})
+        assert result.status_code == 422 and FAKE_KEY not in result.text
+    assert all("INSERT" not in str(c.args[0]) for c in db.execute.await_args_list)
+
+
+def test_credentials_bound_to_service_revision_and_owner(
+    db: AsyncMock, settings: Settings
+) -> None:
+    client = browser()
+    command = Command(
+        service="stars",
+        field="api_key",
+        action="replace",
+        revision=0,
+        value=SecretStr(FAKE_KEY),
+        confirmed=True,
+    )
+    assert FAKE_KEY not in repr(command)
+    private = settings.model_copy(
+        update={"data_key": app.state.data_key, "owner_id": OWNER}
+    )
+    result = asyncio.run(execute(private, app.state.shop, command))
+    assert result == {"revision": 1, "enabled": False, "configured": True}
     assert "pg_advisory_xact_lock(" in str(db.execute.await_args_list[-3].args[0])
     saved = db.execute.await_args.args[1]
-    assert saved["reason"] == "شبیه‌سازی" and FAKE_KEY not in str(saved)
+    assert saved["reason"] == "تعویض از پایانه خصوصی" and FAKE_KEY not in str(saved)
     encrypted = saved["encrypted"]
     cipher = PrivateData(app.state.data_key)
     purpose = "service:stars:trial-a:1"
@@ -226,8 +245,9 @@ def test_credentials_bound_to_service_revision_and_owner(db: AsyncMock) -> None:
     ]:
         with pytest.raises(ValueError):
             cipher.decrypt(encrypted, purpose=wrong, user_id=actor)
-    app.state.data_key = SecretStr("")
-    assert client.post(PATH, json=authorize(client, data)).status_code == 422
+    private.data_key = SecretStr("")
+    with pytest.raises(ValueError):
+        asyncio.run(execute(private, app.state.shop, command))
     db.execute.return_value = [
         SimpleNamespace(
             revision=2,
@@ -262,22 +282,14 @@ def test_proof_required_and_consumed_once(db: AsyncMock) -> None:
     assert sum("INSERT" in str(c.args[0]) for c in db.execute.await_args_list) == 1
 
 
-@pytest.mark.parametrize(
-    "change", ["replace", "delete", "keep", "reason", "value", "service"]
-)
+@pytest.mark.parametrize("change", ["reason", "value", "service"])
 def test_passkey_rejects_substitution(db: AsyncMock, change: str) -> None:
     client = browser()
-    proposal = {**body(client), "api_key": FAKE_KEY}
+    proposal = body(client)
     signed = authorize(client, proposal)
     tampered = signed.copy()
     path = PATH
-    if change == "replace":
-        tampered["api_key"] = "trial_" + "c" * 32
-    elif change == "delete":
-        tampered["api_key"] = ""
-    elif change == "keep":
-        del tampered["api_key"]
-    elif change == "reason":
+    if change == "reason":
         tampered["reason"] = "تغییر دوم"
     elif change == "value":
         tampered["value"] = {**client.get(PATH).json()["value"], "stock": "2"}

@@ -163,16 +163,20 @@ def test_payment_urls_are_confined_to_panel(url: str) -> None:
         GatewayConfig(callback_url=url).validate_origin("https://shop.invalid")
 
 
-def test_write_only_key_confirmed_and_no_unknown_fields() -> None:
+def test_no_web_credentials_or_unknown_fields() -> None:
     fields = {
         "revision": 0,
         "confirmed": True,
         "reason": "test",
-        "api_key": "secret-key",
         "enabled": False,
         "sms": {},
     }
-    assert "secret-key" not in repr(ProviderChange.model_validate(fields))
+    assert ProviderChange.model_validate(fields).confirmed
+    for key in ("api_key", "return_secret", "webhook_secret"):
+        for value in ("", None, "secret-key"):
+            with pytest.raises(ValidationError) as caught:
+                ProviderChange.model_validate({**fields, key: value})
+            assert "secret-key" not in str(caught.value)
     invalid_values: list[dict[str, object]] = [
         {"confirmed": False},
         {"enabled": "true"},
