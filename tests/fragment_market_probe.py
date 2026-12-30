@@ -72,6 +72,7 @@ class Local:
         self.reject = False
         self.interrupt = False
         self.revoke = False
+        self.numeric = True
         self.wrong = False
         self.seqno = 7
 
@@ -89,7 +90,11 @@ class Local:
             data["found"] = {
                 "username": target,
                 "recipient": "token_" + str(target),
-                "recipient_id": FAST if target == "ordinary_buyer" else 333,
+                **(
+                    {"recipient_id": FAST if target == "ordinary_buyer" else 333}
+                    if self.numeric
+                    else {"name": "Example", "myself": False}
+                ),
             }
         elif method == "updateStarsPrices":
             assert fields["stars"] == "0"
@@ -217,9 +222,12 @@ class Local:
             expected.payment,
             expected.req_id,
             expected.product,
-            expected.telegram_id + int(self.wrong),
+            expected.telegram_id + int(self.wrong)
+            if expected.telegram_id is not None
+            else None,
             digest("delivery" + expected.req_id),
             True,
+            recipient_hash=digest("another" if self.wrong else expected.recipient),
         )
 
 
@@ -368,6 +376,12 @@ async def exercise(engine: AsyncEngine) -> None:
             c.dialog.service_step == "unknown"
             and MESSAGES["fg_debited"].plain in c.bot.body
         )
+        await quote("premium", 3, myself=True)
+        original = c.user
+        c.user = c.user.model_copy(update={"username": "changed_buyer"})
+        await c.click("sv_confirm")
+        assert await balance() == after and len(local.references) == 1
+        c.user = original
         await quote("premium", 3, myself=True)
         second = await c.accept(0)
         local.received = True

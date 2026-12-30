@@ -3,6 +3,7 @@
 import asyncio
 import os
 import secrets
+import time
 from contextlib import nullcontext
 from dataclasses import asdict
 from datetime import UTC, datetime
@@ -96,6 +97,7 @@ async def exercise(engine: AsyncEngine) -> None:
             )
         )
     local = Local(engine)
+    local.numeric = False
     local.lost = False
     local.received = local.settled = True
     boundary = Market(
@@ -111,28 +113,39 @@ async def exercise(engine: AsyncEngine) -> None:
         sandbox=False,
     )
     calls = []
+    problems: dict[str, list[str]] = {"stars": [], "premium": ["delivery"]}
 
     async def broker(request: dict[str, Any]) -> dict[str, object]:
         action = request["action"]
         calls.append(action)
         if action == "ready":
-            return {"issues": []}
+            return {"kind": request["kind"], "issues": problems[request["kind"]]}
         if action == "quote":
-            return asdict(
-                await boundary.quote(
-                    Product(**request["product"]), myself=request["myself"]
-                )
-            )
+            item = Product(**request["product"])
+            if problems[item.kind]:
+                raise OSError
+            return asdict(await boundary.quote(item, myself=request["myself"])) | {
+                "observed_until": int(time.time()) + 5
+            }
         return {"stage": await boundary.worker().process(UUID(request["key"]))}
 
     revision = 1
 
     async def mode(name: str, *, grant: bool = False, success: bool = True) -> None:
         nonlocal revision
+        approval: dict[str, object] = {}
+        if name in {"limited", "public"}:
+            status = await command(shop, settings, {"action": "status"})
+            products = cast(dict[str, list[str]], status["products"])
+            approval = {
+                "policy_revision": status["policy_revision"],
+                "products": [k for k, v in products.items() if not v],
+            }
         state = await command(
             shop,
             settings,
             {
+                **approval,
                 "action": "set",
                 "mode": name,
                 "revision": revision,
@@ -230,12 +243,40 @@ async def exercise(engine: AsyncEngine) -> None:
                 SELECT :fresh,:wallet,false,nano,cost,actor_id,reason FROM shop.ton_stock WHERE sandbox"""),
                 {"wallet": LIVE_WALLET, "fresh": secrets.token_bytes(32)},
             )
+        snapshot = await command(shop, settings, {"action": "status"})
+        assert snapshot["products"] == problems and snapshot["ready"]
+        problems.update(stars=["rate"], premium=[])
+        denied = await command(
+            shop,
+            settings,
+            {
+                "action": "set",
+                "mode": "limited",
+                "revision": revision,
+                "confirmed": True,
+                "grant_manager": False,
+                "audience": [FAST],
+                "products": ["stars"],
+                "policy_revision": snapshot["policy_revision"],
+            },
+        )
+        assert (
+            not denied["ok"]
+            and denied["reasons"] == ["changed"]
+            and denied["revision"] == revision
+            and denied["mode"] == "stopped"
+        )
+        problems.update(stars=[], premium=["delivery"])
         await mode("limited")
         buyer.bot.joined = False
         await buyer.say(BUTTONS["services"].label)
         assert buyer.dialog.page == "join"
         buyer.bot.joined = True
         await buyer.click("check_join")
+        assert (
+            "fg_buy_stars" in buyer.dialog.issued
+            and "fg_buy_premium" not in buyer.dialog.issued
+        )
         before_credit = await quote(buyer)
         assert "fg_pay" not in buyer.dialog.issued
         async with Customers(shop, buyer.bot).action(FAST) as a:
@@ -321,7 +362,33 @@ async def exercise(engine: AsyncEngine) -> None:
         await buyer.click("fg_history")
         await buyer.say(str(live))
         assert buyer.dialog.service_step == "receipt" and str(live) in buyer.bot.body
+        problems.update(stars=["rate"], premium=[])
         await mode("public")
+        await buyer.say(BUTTONS["services"].label)
+        assert (
+            "fg_buy_premium" in buyer.dialog.issued
+            and "fg_buy_stars" not in buyer.dialog.issued
+        )
+        problems.update(stars=[], premium=["delivery"])
+        await buyer.say(BUTTONS["services"].label)
+        await buyer.click("fg_buy_stars")
+        await buyer.say("5000")
+        await buyer.say("@" + TARGET)
+        await buyer.click("sv_quote")
+        await buyer.click("sv_credit")
+        await buyer.click("card")
+        await buyer.say("300000")
+        assert buyer.dialog.resume_sale
+        problems.update(stars=["rate"], premium=[])
+        await buyer.click("get_card")
+        assert calls[-1] == "quote"
+        async with engine.connect() as db:
+            assert (
+                await db.scalar(
+                    text("SELECT count(*) FROM shop.deposits WHERE NOT sandbox")
+                )
+                == 1
+            )
         await mode("test")
         async with engine.begin() as db:
             assert (

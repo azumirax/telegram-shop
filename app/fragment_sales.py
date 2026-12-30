@@ -7,6 +7,7 @@ from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta
 from fractions import Fraction
 from hashlib import sha256
+from math import ceil
 from uuid import UUID, uuid4
 
 from sqlalchemy import text
@@ -18,6 +19,7 @@ from app.fragment_intents import reference
 from app.fragment_policy import (
     LIVE_WALLET,
     PURCHASE_WALLET,
+    Limits,
     Policy,
     Version,
     audit,
@@ -104,12 +106,17 @@ def _invoice(
 @dataclass(frozen=True, repr=False)
 class Recipient:
     token: str
-    telegram_id: int
+    telegram_id: int | None
+    self_purchase: bool = False
 
     def __post_init__(self) -> None:
         if (
-            type(self.telegram_id) is not int
-            or telegram_user_id(self.telegram_id) != self.telegram_id
+            type(self.self_purchase) is not bool
+            or self.telegram_id is not None
+            and (
+                type(self.telegram_id) is not int
+                or telegram_user_id(self.telegram_id) != self.telegram_id
+            )
             or not isinstance(self.token, str)
             or not 1 <= len(self.token) <= 512
             or not all(33 <= ord(c) <= 126 for c in self.token)
@@ -123,6 +130,20 @@ class Proposal:
     recipient: Recipient
     price: Offer
     valid_until: int
+    observed_until: int | None = None
+
+    def current(self, timestamp: float) -> bool:
+        return (
+            type(self.valid_until) is int
+            and timestamp < self.valid_until
+            and (
+                self.observed_until is None
+                or (
+                    type(self.observed_until) is int
+                    and timestamp < self.observed_until <= self.valid_until
+                )
+            )
+        )
 
 
 @dataclass(frozen=True)
@@ -182,6 +203,25 @@ class Sale:
         ).hexdigest()
 
 
+def offer_total(
+    limits: Limits,
+    stock: Stock,
+    offer: Offer,
+    *,
+    wallet: UUID,
+    locked: int | None = None,
+) -> int:
+    cost = max(stock.estimate(offer.nano), offer.replacement)
+    # ذخیره نقدینگی از هزینه جداست. سقف و سود در هر برآورد تازه کنترل می‌شوند.
+    fee = stock.estimate(offer.fee)
+    if wallet == LIVE_WALLET:
+        # سهم هزینهٔ جایگزینی کارمزد از پیشنهاد همان حجم با گرد کردن به بالا.
+        fee = max(fee, ceil(Fraction(offer.replacement * offer.fee, offer.nano)))
+    total = locked if locked is not None else charge(Fraction(cost + fee), limits)
+    check_cost(total, cost, fee, limits)
+    return total
+
+
 async def _risk(
     db: AsyncConnection,
     rules: Policy,
@@ -218,11 +258,9 @@ async def _risk(
         if value + extra > cap:
             raise ConflictError
         alert |= (value + extra) * 10000 >= cap * rules.warn_bps
-    cost = max(stock.estimate(offer.nano), offer.replacement)
-    # ذخیره نقدینگی از هزینه جداست. سقف و سود در هر برآورد تازه کنترل می‌شوند.
-    fee = stock.estimate(offer.fee)
-    total = sale.order.total if sale else charge(Fraction(cost + fee), limits)
-    check_cost(total, cost, fee, limits)
+    total = offer_total(
+        limits, stock, offer, wallet=wallet, locked=sale.order.total if sale else None
+    )
     return total, alert
 
 
@@ -259,6 +297,26 @@ class Sales:
         )
         return total
 
+    async def assess(
+        self, db: AsyncConnection, product: Product, proposal: Proposal | None
+    ) -> tuple[Version, Offer, int]:
+        """برآورد مشترک صدور قیمت و کنترل تأمین قبل از شارژ مرتبط، بدون ثبت سفارش."""
+        if self.customer_owner and (not proposal or proposal.product != product):
+            raise PermissionError
+        version = await current(db, lock=True, sandbox=self.sandbox)
+        rules = version.active()
+        stock = await inventory(db, self.wallet)
+        if stock.nano <= stock.held:
+            raise ConflictError
+        estimate = proposal.price if proposal else self.price(product, stock)
+        total, _ = await _risk(db, rules, stock, product, estimate, wallet=self.wallet)
+        if proposal and (
+            estimate.nano + estimate.reserve > rules.auto_nano
+            or not proposal.current((await _now(db)).timestamp())
+        ):
+            raise ConflictError
+        return version, estimate, total
+
     async def issue(
         self,
         action: CustomerAction,
@@ -272,6 +330,12 @@ class Sales:
             proposal and (proposal.product != product or product.winners is not None)
         ):
             raise PermissionError
+        if (
+            proposal
+            and proposal.recipient.self_purchase
+            and proposal.recipient.telegram_id not in (None, action.profile.user_id)
+        ):
+            raise PermissionError
         db = action.db
         if await db.scalar(
             text("SELECT EXISTS(SELECT FROM shop.orders WHERE id=:id)"), {"id": key}
@@ -280,13 +344,8 @@ class Sales:
             if prior.product != product:
                 raise ConflictError
             return prior
-        version = await current(db, lock=True, sandbox=self.sandbox)
+        version, estimate, total = await self.assess(db, product, proposal)
         rules = version.active()
-        stock = await inventory(db, self.wallet)
-        if stock.nano <= stock.held:
-            raise ConflictError
-        estimate = proposal.price if proposal else self.price(product, stock)
-        total, _ = await _risk(db, rules, stock, product, estimate, wallet=self.wallet)
         now = await _now(db)
         # اعتبار تراکنش بر حسب ثانیه کامل است. رزرو در کسری از ثانیه
         # پس از آن باعث رد سفارش تاییدشده در صف می‌شد.
@@ -295,11 +354,6 @@ class Sales:
         )
         payment = uuid4()
         if proposal:
-            if (
-                type(proposal.valid_until) is not int
-                or estimate.nano + estimate.reserve > rules.auto_nano
-            ):
-                raise ConflictError
             expires = min(
                 expires, datetime.fromtimestamp(proposal.valid_until, now.tzinfo)
             )
@@ -500,14 +554,17 @@ class Sales:
             not proposal
             or proposal.product != sale.product
             or proposal.recipient != sale.recipient
-            or proposal.price != sale.offer
-            or type(proposal.valid_until) is not int
-            or proposal.valid_until <= now.timestamp()
+            or (self.sandbox and proposal.price != sale.offer)
+            or not proposal.current(now.timestamp())
         ):
             raise ConflictError
         if sale.invoice and int(now.timestamp()) >= sale.invoice.valid_until:
             raise ConflictError
-        _, warn = await self.recheck(db, version, sale)
+        _, warn = await self.recheck(
+            db, version, sale, updated=proposal.price if proposal else None
+        )
+        if proposal and not proposal.current((await _now(db)).timestamp()):
+            raise ConflictError
         state = await orders.reserve(action, sale.order)
         if state == Stage.RESERVED:
             if (

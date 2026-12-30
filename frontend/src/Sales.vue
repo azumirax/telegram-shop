@@ -40,6 +40,11 @@ const outcomes: Record<string, string> = {
   expired: 'مهلت سفارش تموم شده', price: 'هزینه سفارش تغییر کرده', paused: 'پرداخت تازه متوقفه', unavailable: 'خدمت در دسترس نیست',
 }
 const configured = computed(() => data.value?.ready === true)
+const brokerStatus = computed(() => {
+  const states = data.value?.products
+  const names = [states?.stars && 'استارز', states?.premium && 'پرمیوم'].filter(Boolean)
+  return data.value?.connected && names.length ? 'آماده برای ' + names.join(' و ') : 'آمادگی تأیید نشده'
+})
 const current = computed(() => tab.value === 'limits' || tab.value === 'drift' || tab.value === 'circuit'
   ? tab.value : selected.value)
 const prepared = computed(() => products.filter(k => data.value?.value.products[k].enabled))
@@ -359,7 +364,7 @@ function decide(item: Order, action: 'approve' | 'reject') {
           </section>
           <section class="panel">
             <h2>خرید از فرگمنت</h2>
-            <div class="detail"><span>اتصال بیرونی</span>{{ data.trial ? 'قطع · شبیه‌سازی' : data.connected ? 'کارگزار آماده' : 'آمادگی تأیید نشده' }}</div>
+            <div class="detail"><span>اتصال بیرونی</span>{{ data.trial ? 'قطع · شبیه‌سازی' : brokerStatus }}</div>
             <div v-for="(name,k) in kinds" :key="k" class="detail">
               <span>{{ name }}</span>{{ !data.value.products[k].enabled ? 'خاموش' :
                 data.paused || !configured ? 'آماده · پرداخت متوقفه' : 'فعال در سیاست این دامنه' }}</div>
@@ -370,7 +375,7 @@ function decide(item: Order, action: 'approve' | 'reject') {
         </div>
         <section v-else-if="tab === 'connection'" class="panel">
           <h3>مسیر مستقیم فرگمنت</h3>
-          <div class="detail"><span>وضعیت اتصال بیرونی</span>{{ data.trial ? 'غیرفعال' : data.connected ? 'کارگزار آماده' : 'آمادگی تأیید نشده' }}</div>
+          <div class="detail"><span>وضعیت اتصال بیرونی</span>{{ data.trial ? 'غیرفعال' : brokerStatus }}</div>
           <div class="detail"><span>آخرین بررسی پنل به وقت تهران</span>{{ checked }}</div>
           <div v-if="data.trial" class="detail"><span>آخرین پاسخ واقعی فرگمنت</span>ثبت نشده</div>
           <p v-if="!data.trial" class="warning mt-4">آمادگی اتصال مجوز فروش نیست. دامنه مجاز و دلیل توقف را در منوی خصوصی سرور بررسی کنید.</p>

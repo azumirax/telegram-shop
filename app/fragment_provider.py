@@ -12,7 +12,7 @@ from contextvars import ContextVar
 from dataclasses import asdict, dataclass
 from hashlib import sha256
 from pathlib import Path
-from typing import cast
+from typing import Literal, cast
 from uuid import UUID, uuid4
 
 from pydantic import SecretStr
@@ -21,7 +21,7 @@ from sqlalchemy import text
 from app.fragment_dispatch import Dispatcher, MarketPort
 from app.fragment_fulfilment import Chain, Delivery, Market, Plan
 from app.fragment_intents import Intents
-from app.fragment_policy import PURCHASE_WALLET
+from app.fragment_policy import PURCHASE_WALLET, Version
 from app.fragment_sales import Offer, Proposal, Recipient, Sale, Sales, simulation
 from app.fragment_source import Invoice, Product, decode_response, telegram_user_id
 from app.fragment_source.client import Payer
@@ -38,6 +38,8 @@ from app.private_data import PrivateData
 from app.shop import Shop
 from app.ton_sales import Stock, inventory
 
+type ServiceKind = Literal["stars", "premium"]
+SERVICES: tuple[ServiceKind, ...] = ("stars", "premium")
 BROKER = "/run/starino-market/broker.sock"
 APP_UID = 10001
 _LIMIT = 16384
@@ -136,18 +138,25 @@ class RemoteMarket:
             price = response["price"]
             recipient = response["recipient"]
             expires = response["valid_until"]
+            observed = response["observed_until"]
             if (
                 response["product"] != asdict(product)
                 or not isinstance(price, dict)
                 or not isinstance(recipient, dict)
                 or type(expires) is not int
-                or expires <= time.time()
+                or type(observed) is not int
+                or not time.time() < observed <= expires
+                or observed > time.time() + 5
             ):
                 raise ValueError
             user = Recipient(**recipient)
-            if myself is not None and user.telegram_id != myself:
+            if user.self_purchase != (myself is not None) or (
+                myself is not None
+                and user.telegram_id is not None
+                and user.telegram_id != myself
+            ):
                 raise ValueError
-            return Proposal(product, user, Offer(**price), expires)
+            return Proposal(product, user, Offer(**price), expires, observed)
         except (TypeError, KeyError, ValueError):
             raise Unavailable("changed") from None
 
@@ -186,7 +195,12 @@ class _TrialMarket(Market):
             _RECIPIENT.reset(context)
 
     async def _send(self, worker: Dispatcher, sale: Sale) -> None:
-        if not self.sandbox or not sale.order.sandbox or not sale.recipient:
+        if (
+            not self.sandbox
+            or not sale.order.sandbox
+            or not sale.recipient
+            or sale.recipient.telegram_id is None
+        ):
             raise PermissionError
         context = _RECIPIENT.set(sale.recipient.telegram_id)
         try:
@@ -364,8 +378,10 @@ def build_market(shop: Shop, data_key: SecretStr, *, sandbox: bool) -> MarketPor
 
 
 async def readiness(
-    shop: Shop, data_key: SecretStr, *, sandbox: bool
+    shop: Shop, data_key: SecretStr, *, sandbox: bool, kind: ServiceKind
 ) -> tuple[str, ...]:
+    if kind not in SERVICES:
+        raise ValueError("Unknown product")
     try:
         market = build_market(shop, data_key, sandbox=sandbox)
         if isinstance(market, _TrialMarket):
@@ -374,11 +390,36 @@ async def readiness(
         if isinstance(market, RemoteMarket):
             if not shop.production_allowed:
                 return ("production",)
-            failures = (await market._call({"action": "ready"})).get("issues")
-            if isinstance(failures, list) and all(
-                isinstance(item, str) and item in ISSUES for item in failures
+            reply = await market._call({"action": "ready", "kind": kind})
+            failures = reply.get("issues")
+            if (
+                reply.get("kind") == kind
+                and isinstance(failures, list)
+                and all(isinstance(item, str) and item in ISSUES for item in failures)
             ):
                 return tuple(failures)
     except (OSError, ValueError):
         pass
     return ("broker",)
+
+
+async def product_status(
+    shop: Shop, key: SecretStr, version: Version
+) -> dict[ServiceKind, tuple[str, ...]]:
+    """فقط خدمات فعالِ همان دامنه را بیرون از تراکنش بررسی کن."""
+
+    async def check(kind: ServiceKind) -> tuple[str, ...]:
+        rules = version.value
+        if version.paused or not rules or not rules.auto_nano:
+            return ("policy",)
+        limits = rules.products[kind]
+        if not limits.enabled:
+            return ("disabled",)
+        try:
+            limits.check_product(kind)
+        except ValueError:
+            return ("policy",)
+        return await readiness(shop, key, sandbox=version.sandbox, kind=kind)
+
+    results = await asyncio.gather(*(check(kind) for kind in SERVICES))
+    return dict(zip(SERVICES, results, strict=True))

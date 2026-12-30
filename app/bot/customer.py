@@ -199,6 +199,7 @@ class Screen:
     rules: Rules
     upgrade: bool = False
     has_case: bool = False
+    live_products: frozenset[str] = frozenset()
 
     def add(self, v: View, *ids: str) -> None:
         for row in rows(self.app, (k for k in ids if self.app.buttons[k].visible)):
@@ -678,6 +679,10 @@ class CustomerFlow:
                         sales = market.worker().sales
                         sales.authorize(account)
                         product = fragment_customer.customer_product(sales, d, actor)
+                        if d.service_self and (
+                            not username or username.lower() != product.target.lower()
+                        ):
+                            raise ConflictError
                         version = await fragment_policy(
                             account.db, sandbox=market.sandbox
                         )
@@ -689,22 +694,67 @@ class CustomerFlow:
                     return service_customer.unavailable(
                         snap.appearance, "fg_unavailable"
                     )
-            if (
-                cmd in ("get_card", "gw_create") or d.page == "topup"
-            ) and self.live_market:
-                from app.fragment_provider import readiness
+            available: frozenset[str] = frozenset()
+            charge = cmd in ("get_card", "gw_create")
+            if d.page in ("services", "home"):
+                d.resume_sale = None
+            if self.live_market and (
+                charge
+                or d.page == "services"
+                or (d.page == "join" and d.recovery == "services")
+            ):
+                from app.fragment_provider import product_status
                 from app.sales_mode import control
 
                 async with self.shop.engine.connect() as db:
                     scope = (await control(db)).scope(self.shop, actor)
-                if (
-                    scope.enabled
-                    and not scope.sandbox
-                    and await readiness(self.shop, self.data_key, sandbox=False)
-                ):
-                    return checkout.unavailable(snap.appearance)
+                    active = scope.enabled and not scope.sandbox
+                    if active:
+                        version = await fragment_policy(db, sandbox=False)
+                if active and charge and d.resume_sale:
+                    # خرید مرتبط ممکن است بزرگ‌تر از کمترین گزینهٔ آماده باشد.
+                    # همان گیرنده و حجم را بدون ساخت سفارش یا فاکتور بررسی کن.
+                    try:
+                        async with customers.action(actor) as account:
+                            sales = self.live_market.worker().sales
+                            sales.authorize(account)
+                            previous = await sales.read(account, d.resume_sale)
+                            recipient = previous.recipient
+                            if (
+                                not account.scope
+                                or previous.sales_revision != account.scope.revision
+                                or previous.order.state != orders.Stage.CANCELLED
+                                or not recipient
+                                or (
+                                    recipient.self_purchase
+                                    and (
+                                        not username
+                                        or username.lower()
+                                        != previous.product.target.lower()
+                                    )
+                                )
+                            ):
+                                raise ConflictError
+                        proposal = await self.live_market.quote(
+                            previous.product,
+                            myself=actor if recipient.self_purchase else None,
+                        )
+                        if (
+                            proposal.recipient != recipient
+                            or proposal.product != previous.product
+                        ):
+                            raise ConflictError
+                    except (ConflictError, ValueError, OSError, PermissionError):
+                        return checkout.unavailable(snap.appearance)
+                elif active:
+                    states = await product_status(self.shop, self.data_key, version)
+                    available = frozenset(
+                        k for k, problems in states.items() if not problems
+                    )
+                    if not available and charge:
+                        return checkout.unavailable(snap.appearance)
             if cmd in {"gw_create", "gw_check"}:
-                result = await self._gateway(customers, actor, d, snap, cmd)
+                result = await self._gateway(customers, actor, d, snap, cmd, proposal)
                 if result and d.resume_sale and d.deposit:
                     async with customers.action(actor) as account:
                         if (
@@ -750,7 +800,7 @@ class CustomerFlow:
                         raise PermissionError
                     d.service_key = prior.product.kind
                     d.service_units = prior.product.amount
-                    d.service_self = prior.recipient.telegram_id == actor
+                    d.service_self = prior.recipient.self_purchase
                     d.fragment_target = (
                         market.worker()
                         .sales.data.encrypt(
@@ -770,7 +820,7 @@ class CustomerFlow:
                     and d.policy_revision != action.policy.revision
                 )
                 d.policy_revision = action.policy.revision
-                screen = Screen(snap.appearance, d, rules)
+                screen = Screen(snap.appearance, d, rules, live_products=available)
                 if d.page == "join":
                     target = snap.appearance.buttons.get(d.recovery)
                     d.start(
@@ -825,8 +875,29 @@ class CustomerFlow:
             d.hint = "acct_join_again"
             return membership(snap.appearance, MembershipRequired((), unavailable=True))
 
+    async def _fundable(
+        self, a: CustomerAction, d: Dialog, proposal: Proposal | None
+    ) -> bool:
+        if not d.resume_sale or not self.live_market or a.profile.trial:
+            return True
+        if not proposal:
+            return False
+        try:
+            sales = self.live_market.worker().sales
+            sales.authorize(a)
+            await sales.assess(a.db, proposal.product, proposal)
+        except (ConflictError, ValueError, PermissionError):
+            return False
+        return True
+
     async def _gateway(
-        self, customers: Customers, actor: int, d: Dialog, snap: Snapshot, cmd: str
+        self,
+        customers: Customers,
+        actor: int,
+        d: Dialog,
+        snap: Snapshot,
+        cmd: str,
+        proposal: Proposal | None = None,
     ) -> View | None:
         service, key, app = self.gateway, d.deposit, snap.appearance
         create = cmd == "gw_create"
@@ -852,6 +923,8 @@ class CustomerFlow:
                 ):
                     d.deposit = pending.id
                     return await self._checkout(a, snap, pending)
+                if not await self._fundable(a, d, proposal):
+                    return checkout.unavailable(app)
                 try:
                     await service.reserve(a, key, d.amount, expected_mode=mode)
                 except wallet.LimitExceeded as error:
@@ -1108,6 +1181,16 @@ class CustomerFlow:
                 and a.profile.eligible
             ):
                 extra = await fragment_customer.menu_rows(a, app, d.page, customer=True)
+                if not market.sandbox and d.page == "services":
+                    extra = [
+                        [
+                            b
+                            for b in row
+                            if b.action.removeprefix("fg_buy_") in screen.live_products
+                        ]
+                        for row in extra
+                    ]
+                    extra = [row for row in extra if row]
             if trial_services and d.page in {"services", "orders"}:
                 legacy = await fragment_customer.menu_rows(a, app, d.page)
                 if market:
@@ -1322,6 +1405,8 @@ class CustomerFlow:
                     if d.resume_sale:
                         service_customer.return_to_quote(app, view)
                     return view
+                if not await self._fundable(a, d, proposal):
+                    return checkout.unavailable(app)
                 record = await wallet.invoice(
                     a,
                     d.deposit,

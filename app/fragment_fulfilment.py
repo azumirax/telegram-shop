@@ -79,9 +79,26 @@ class Delivery:
     payment: UUID
     reference: str
     product: Product
-    telegram_id: int
+    telegram_id: int | None
     receipt: bytes
     delivered: bool
+    recipient_hash: bytes | None = None
+
+
+def delivery_recipient(proof: Delivery, expected: InvoiceExpectation) -> bool:
+    # شناسهٔ مندرج در سفارش در صورت وجود الزامی است. بدون شماره،
+    # مدرک مستقل باید به توکن تاییدشده در جست‌وجوی همان گیرنده متصل باشد.
+    if proof.telegram_id != expected.telegram_id:
+        return False
+    if expected.telegram_id is None:
+        if not expected.customer_token or proof.recipient_hash is None:
+            return False
+    elif type(proof.telegram_id) is not int:
+        return False
+    return proof.recipient_hash is None or (
+        _proof(proof.recipient_hash)
+        and proof.recipient_hash == sha256(expected.recipient.encode()).digest()
+    )
 
 
 class Supplier(Protocol):
@@ -164,6 +181,7 @@ def restore_plan(
         q.price,
         q.fee_limit,
         q.total_limit,
+        customer_token=q.telegram_id is None,
     )
     fee = contents["estimate"]
     fee["digest"] = bytes.fromhex(fee["digest"])
@@ -211,13 +229,18 @@ class Market:
 
     async def quote(self, product: Product, *, myself: int | None) -> Proposal:
         token, uid, nano = await self.service.customer_quote(product)
-        if myself is not None and uid != myself:
+        if myself is not None and uid is not None and uid != myself:
             raise ConflictError
         async with asyncio.timeout(self.service.session.connection.timeout):
             offer, until = await self.supplier.price(product, nano)
         if offer.nano != nano or not 0 < offer.fee <= offer.reserve:
             raise ConflictError
-        return Proposal(product, Recipient(token, uid), offer, until)
+        return Proposal(
+            product,
+            Recipient(token, uid, self_purchase=myself is not None),
+            offer,
+            until,
+        )
 
     async def _begin(self, worker: Dispatcher, key: UUID) -> Sale | None:
         async with self.shop.engine.begin() as db:
@@ -256,6 +279,7 @@ class Market:
         sale: Sale,
         plan: Plan,
         fresh: Offer,
+        price_until: int,
         stage: Stage,
     ) -> None:
         action = await worker.account(db, sale.order.id)
@@ -273,6 +297,7 @@ class Market:
         now = await _now(db)
         if (
             now >= order.expires_at
+            or now.timestamp() >= price_until
             or plan.evidence.public_key != self.service.identity.payer.public_key
             or plan.expected.sender_address != self.service.identity.payer.address
         ):
@@ -292,9 +317,11 @@ class Market:
         async with asyncio.timeout(self.service.session.connection.timeout):
             estimate, evidence = await self.supplier.preflight(invoice, expected)
         plan = Plan(invoice, expected, estimate, evidence)
-        fresh = await self._price(sale, estimate)
+        fresh, price_until = await self._price(sale, estimate)
         async with self.shop.engine.begin() as db:
-            await self._check(worker, db, sale, plan, fresh, Stage.RESERVED)
+            await self._check(
+                worker, db, sale, plan, fresh, price_until, Stage.RESERVED
+            )
             # شناسه و شماره همین کیف باید با آخرین مصرف قطعی سازگار باشند.
             previous = await db.scalar(
                 text("""
@@ -316,6 +343,7 @@ class Market:
                 estimate.digest,
                 {
                     "customer_plan": sealed.hex(),
+                    "customer_price_until": price_until,
                     "customer_seqno": evidence.seqno,
                     "fragment_wallet": str(self.wallet),
                 },
@@ -336,9 +364,11 @@ class Market:
             or wallet.synced < evidence.synced
         ):
             raise ConflictError
-        fresh = await self._price(sale, fee)
+        fresh, price_until = await self._price(sale, fee)
         async with self.shop.engine.begin() as db:
-            await self._check(worker, db, sale, refreshed, fresh, Stage.UNKNOWN)
+            await self._check(
+                worker, db, sale, refreshed, fresh, price_until, Stage.UNKNOWN
+            )
             plan.check(int((await _now(db)).timestamp()))
             sealed = worker.sales.data.encrypt_bytes(
                 packet, purpose=f"fragment-packet:{key}", user_id=sale.order.user_id
@@ -352,6 +382,7 @@ class Market:
                     "wallet": str(self.wallet),
                     "seqno": evidence.seqno,
                     "packet": sealed.hex(),
+                    "price_until": price_until,
                     "digest": sha256(packet).hexdigest(),
                     "signed": signed.hex(),
                 },
@@ -359,12 +390,12 @@ class Market:
         async with asyncio.timeout(self.service.session.connection.timeout):
             await self.supplier.submit_once(packet)
 
-    async def _price(self, sale: Sale, fee: FeeEstimate) -> Offer:
+    async def _price(self, sale: Sale, fee: FeeEstimate) -> tuple[Offer, int]:
         async with asyncio.timeout(self.service.session.connection.timeout):
             fresh, until = await self.supplier.price(sale.product, sale.nano)
         if type(until) is not int or until <= time.time():
             raise ConflictError
-        return replace(fresh, fee=fee.fee_nanoton)
+        return replace(fresh, fee=fee.fee_nanoton), until
 
     async def _unsent(self, action: CustomerAction, sale: Sale, reason: str) -> Stage:
         return await orders.finish(
@@ -525,8 +556,7 @@ class Market:
                 or proof.payment != expected.payment
                 or proof.reference != expected.req_id
                 or proof.product != expected.product
-                or type(proof.telegram_id) is not int
-                or proof.telegram_id != expected.telegram_id
+                or not delivery_recipient(proof, expected)
                 or not _proof(proof.receipt)
                 or proof.receipt == plan.estimate.digest
                 or proof.receipt.hex()

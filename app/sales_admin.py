@@ -12,25 +12,24 @@ from app.access import _validate_user_id
 from app.cards import destination
 from app.config import Settings
 from app.fragment_policy import LIVE_WALLET, current
-from app.fragment_provider import readiness
+from app.fragment_provider import ServiceKind, product_status
 from app.providers import _load, sms_enabled
 from app.rules import Method, load_policy
 from app.sales_mode import control
 from app.shop import ConflictError, Shop
 from app.ton_sales import inventory
 
-_ISSUES = {
-    "broker": "کارگزار در دسترس نیست",
-    "session": "نشست معتبر فرگمنت آماده نیست",
-    "signer": "امضاکننده آماده نیست",
-    "wallet": "وضعیت کیف تأمین تأیید نشده",
-    "inventory": "تأمین کافی و منطبق نیست",
-    "rate": "نرخ قابل تعهد تأیید نشده",
-    "recipient": "تطبیق مستقل گیرنده آماده نیست",
-    "delivery": "رسید مستقل تحویل آماده نیست",
-    "policy": "سیاست فعال، سقف یا سود کافی نیست",
-    "production": "محیط مجوز تولید ندارد",
-}
+
+class Report(BaseModel):
+    reasons: list[str]
+    products: dict[ServiceKind, tuple[str, ...]] = {}
+    policy_revision: int = 0
+
+    @property
+    def ready(self) -> set[ServiceKind]:
+        if self.reasons:
+            return set()
+        return {k for k, errors in self.products.items() if not errors}
 
 
 class Change(BaseModel):
@@ -41,17 +40,19 @@ class Change(BaseModel):
     grant_manager: bool
     audience: list[int] = Field(max_length=100)
     confirmed: bool
+    products: list[ServiceKind] = Field(default_factory=list, max_length=2)
+    policy_revision: int | None = Field(default=None, ge=0)
 
 
-async def issues(shop: Shop, settings: Settings) -> list[str]:
+async def issues(shop: Shop, settings: Settings) -> Report:
     errors = []
     if not shop.production_allowed:
-        return [_ISSUES["production"]]
+        return Report(reasons=["production"])
     if not settings.data_key.get_secret_value():
-        return ["کلید داده آماده نیست"]
+        return Report(reasons=["data_key"])
     async with shop.engine.begin() as db:
         if (await control(db)).quarantine:
-            return ["پایگاه در قرنطینه بازیابی است"]
+            return Report(reasons=["quarantine"])
         policy = (await load_policy(db)).rules
         if not (
             settings.phone_ready
@@ -59,7 +60,7 @@ async def issues(shop: Shop, settings: Settings) -> list[str]:
             and await sms_enabled(db)
             and policy.phone_limit
         ):
-            errors.append("احراز شماره یا سقف اعتبار آماده نیست")
+            errors.append("phone")
         gateway = await _load(db, "gateway")
         if not (
             policy.minimum
@@ -72,6 +73,7 @@ async def issues(shop: Shop, settings: Settings) -> list[str]:
                 or (
                     Method.GATEWAY in policy.methods
                     and gateway["enabled"]
+                    and gateway["gateway"].get("merchant")
                     and gateway["last_test_result"] == "ok"
                     and gateway["gateway"].get("environment") == "production"
                     and not gateway["throttled"]
@@ -82,25 +84,16 @@ async def issues(shop: Shop, settings: Settings) -> list[str]:
                 )
             )
         ):
-            errors.append("روش معتبر شارژ تومانی فعال نیست")
+            errors.append("deposit")
         version = await current(db, sandbox=False)
-        rules = version.value
-        if (
-            version.paused
-            or not rules
-            or not rules.ready()
-            or not rules.auto_nano
-            or not any(rules.products[k].enabled for k in ("stars", "premium"))
-        ):
-            errors.append(_ISSUES["policy"])
         stock = await inventory(db, LIVE_WALLET)
         if stock.nano <= stock.held or not stock.cost:
-            errors.append(_ISSUES["inventory"])
-    errors.extend(
-        _ISSUES[item]
-        for item in await readiness(shop, settings.data_key, sandbox=False)
+            errors.append("inventory")
+    return Report(
+        reasons=errors,
+        policy_revision=version.revision,
+        products=await product_status(shop, settings.data_key, version),
     )
-    return list(dict.fromkeys(errors))
 
 
 async def command(
@@ -113,10 +106,10 @@ async def command(
     )
     live = change and change.mode in ("limited", "public")
     # توقف و سلب مجوز حتی هنگام قطعی تأمین منتظر شبکه نمی‌مانند.
-    errors = (
+    report = (
         await issues(shop, settings)
         if live or request == {"action": "status"}
-        else ["برای بررسی آمادگی دوباره وضعیت را بخوانید"]
+        else Report(reasons=["unchecked"])
     )
     ok = True
     async with shop.engine.begin() as db:
@@ -137,9 +130,22 @@ async def command(
                 raise PermissionError
             for uid in change.audience:
                 _validate_user_id(uid)
-            if live and errors:
-                ok = False
-            else:
+            if live:
+                targets = set(change.products)
+                if (
+                    not report.ready
+                    or len(targets) != len(change.products)
+                    or targets != report.ready
+                    or change.policy_revision != report.policy_revision
+                    or (await current(db, lock=True, sandbox=False)).revision
+                    != report.policy_revision
+                ):
+                    ok = False
+                    if report.ready:
+                        report.reasons.append("changed")
+            elif change.products or change.policy_revision is not None:
+                raise PermissionError
+            if ok:
                 await db.execute(
                     text("""UPDATE shop.sales_control SET mode=:mode,
                     manager_id=:manager,audience=:audience,revision=revision+1 WHERE singleton"""),
@@ -151,7 +157,7 @@ async def command(
                 )
                 state = await control(db)
         if state.quarantine:
-            errors = ["پایگاه در قرنطینه بازیابی است"]
+            report = Report(reasons=["quarantine"])
         counts = (
             await db.execute(
                 text("""SELECT count(*) FILTER (WHERE state='reserved'),
@@ -167,8 +173,8 @@ async def command(
                 state.manager_id and state.manager_id == shop.manager_id
             ),
             "audience_count": len(state.audience),
-            "reasons": errors,
-            "ready": not errors,
+            **report.model_dump(mode="json"),
+            "ready": bool(report.ready),
             "queued": counts[0],
             "pending": counts[1],
             "schema": await db.scalar(text("SELECT version_num FROM alembic_version")),

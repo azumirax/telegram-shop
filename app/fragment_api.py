@@ -246,11 +246,15 @@ async def summary(
     shop = _shop(request)
     result = await report(shop, user.actor_id, order_id)
     if result["trial"] is False:
-        from app.fragment_provider import readiness
+        from app.fragment_provider import product_status
 
-        result["connected"] = not await readiness(
-            shop, request.app.state.data_key, sandbox=False
-        )
+        async with shop.engine.connect() as db:
+            version = await current(db, sandbox=False)
+        if str(version.revision) != result["revision"]:
+            raise ConflictError
+        products = await product_status(shop, request.app.state.data_key, version)
+        result["connected"] = any(not errors for errors in products.values())
+        result["products"] = {kind: not errors for kind, errors in products.items()}
     return result
 
 

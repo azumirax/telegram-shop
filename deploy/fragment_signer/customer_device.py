@@ -32,9 +32,13 @@ _CREDS = Path("/run/credentials/starino-customer-device.service")
 
 def verify(query: dict[str, object]) -> Plan:
     check(
-        query.keys() == {"action", "expected", "plan"} and query["action"] == "sign",
+        query.keys() == {"action", "expected", "plan", "price_until"}
+        and query["action"] == "sign",
         "scope",
     )
+    deadline = query["price_until"]
+    now = time.time()
+    check(type(deadline) is int and now < deadline <= now + 5, "clock")
     raw = query["plan"]
     check(raw.keys() == {"invoice", "request", "estimate", "evidence"}, "scope")
     expected = dict(query["expected"])
@@ -44,7 +48,14 @@ def verify(query: dict[str, object]) -> Plan:
     q = InvoiceExpectation(**expected)
     check(
         q.allowed_destinations == destinations()
-        and telegram_user_id(q.telegram_id) == q.telegram_id
+        and (
+            (q.customer_token is True and q.telegram_id is None)
+            or (
+                q.customer_token is False
+                and type(q.telegram_id) is int
+                and telegram_user_id(q.telegram_id) == q.telegram_id
+            )
+        )
         and q.total_limit_nanoton == q.payment_nanoton + q.fee_limit_nanoton,
         "scope",
     )
@@ -85,6 +96,9 @@ def execute(query: dict[str, object]) -> dict[str, object]:
         payer.address == proof.sender and payer.public_key == proof.public_key,
         "wallet_changed",
     )
+    # صف سوکت و خواندن خزانه نیز ممکن است تا انقضای شاهد قیمت طول بکشند.
+    deadline = min(fee.valid_until, query["price_until"])
+    check(time.time() < deadline, "clock")
     _consume(_MARKS, plan.expected.payment)
     packet = device._seal_checked(
         body,
@@ -93,7 +107,7 @@ def execute(query: dict[str, object]) -> dict[str, object]:
             "public_key": proof.public_key,
             "checked": fee.checked_at,
             "synced": proof.synced,
-            "expires": fee.valid_until,
+            "expires": deadline,
             "valid_until": plan.invoice.valid_until,
         },
         key_vault._STATE,
