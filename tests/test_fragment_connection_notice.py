@@ -189,3 +189,24 @@ def test_private_market_alert(cause: str, expected: str) -> None:
     view = render(Appearance(), notice, "https://panel.example/")
     assert expected in view.plain and not view.keys
     assert all(token not in view.plain for token in ("private", cause, str(OWNER)))
+
+
+def test_private_customer_completion_has_only_support() -> None:
+    app = Appearance()
+    notice = Notice(
+        "done",
+        "fragment_done",
+        "private",
+        1,
+        42,
+        buyer=101,
+        support="https://t.me/example",
+    )
+    view = render(app, notice, "https://example.org/admin")
+    assert view.plain == "سفارش شما انجام شد"
+    assert len(view.keys) == 1 and view.keys[0][0].url == notice.support
+    fallback = render(
+        app, Notice("done", "fragment_done", "private", 1, 42, buyer=101), ""
+    )
+    assert fallback.plain == view.plain + "\n" + app.buttons["support"].label
+    assert not fallback.keys

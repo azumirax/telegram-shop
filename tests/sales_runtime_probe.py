@@ -181,6 +181,7 @@ async def exercise(engine: AsyncEngine) -> None:
     buyer.index = 200
 
     sms = AsyncMock(return_value="sent")
+    notices = AsyncMock(return_value=1)
 
     async def submit(**kwargs: Any) -> None:
         buyer.index += 1
@@ -407,6 +408,22 @@ async def exercise(engine: AsyncEngine) -> None:
             "سفارش شما انجام شد" in buyer.bot.body and str(live) not in buyer.bot.body
         )
         assert "support" in buyer.dialog.issued
+        async with asyncio.timeout(15):
+            while not any(c.args[1] == FAST for c in notices.await_args_list):  # noqa: ASYNC110
+                await asyncio.sleep(0.15)
+        (notice,) = [c.args[2] for c in notices.await_args_list if c.args[1] == FAST]
+        assert "سفارش شما انجام شد" in notice.plain and str(live) not in notice.plain
+        assert not notice.keys and "پشتیبانی" in notice.plain
+        async with engine.connect() as db:
+            assert (
+                await db.scalar(
+                    text(
+                        "SELECT count(*) FROM shop.ton_notices WHERE kind='fragment_done' AND reference=:key AND recipient=:buyer AND state='sent'"
+                    ),
+                    {"key": str(live), "buyer": FAST},
+                )
+                == 1
+            )
         problems.update(stars=["rate"], premium=[])
         await mode("public")
         await buyer.say(BUTTONS["services"].label)
@@ -465,6 +482,7 @@ async def exercise(engine: AsyncEngine) -> None:
         patch.object(Settings, "engine", return_value=engine),
         patch.object(startup, "Redis", return_value=nullcontext(cache)),
         patch("app.bot.Bot", return_value=staff.bot),
+        patch("app.ton_notices.display", notices),
         patch.object(Dispatcher, "start_polling", polling),
         patch(
             "app.fragment_provider.RemoteMarket._call", AsyncMock(side_effect=broker)

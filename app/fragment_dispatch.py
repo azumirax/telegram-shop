@@ -20,6 +20,7 @@ from app.sales_mode import control
 from app.service_settings import trial_owner
 from app.shop import ConflictError, Shop
 from app.ton_allocation import allocate
+from app.ton_queue import enqueue
 from app.ton_sales import inventory
 from app.wallet import _now
 
@@ -98,6 +99,13 @@ async def settle(account: CustomerAction, sale: Sale, proof: bytes, paid: int) -
             "sale_profit": sale.order.total - replacement,
             "inventory_gain": replacement - cost - fee,
         }
+        await enqueue(
+            db,
+            sale.order.user_id,
+            "fragment_done",
+            str(sale.order.id),
+            f"fragment_done:{sale.order.id}",
+        )
     await audit(db, sale.order.user_id, sale.order.id, "delivered")
     return await orders.finish(
         account,
