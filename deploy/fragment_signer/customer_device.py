@@ -129,6 +129,28 @@ def _state_directories(value: str) -> bool:
     return value in (f"{key_vault._STATE}:{_MARKS}", f"{_MARKS}:{key_vault._STATE}")
 
 
+async def _serve(sock: socket.socket) -> None:
+    # systemd already called listen as root. A second listen by asyncio would
+    # change SO_PEERCRED to the dynamic service UID on Linux.
+    check(sock.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN) == 1, "scope")
+    sock.setblocking(False)
+    loop = asyncio.get_running_loop()
+
+    async def handle(message: dict[str, object]) -> dict[str, object]:
+        return await asyncio.to_thread(execute, message)
+
+    while True:
+        client, _ = await loop.sock_accept(sock)
+        try:
+            reader, writer = await asyncio.open_unix_connection(
+                sock=client, limit=16384
+            )
+        except ConnectionError:
+            client.close()
+            continue
+        await reply(reader, writer, AUTH_UID, handle)
+
+
 async def main() -> None:
     logging.disable(logging.CRITICAL)
     os.umask(0o077)
@@ -144,22 +166,9 @@ async def main() -> None:
         and int(os.environ["LISTEN_PID"]) == os.getpid(),
         "scope",
     )
-    sock = socket.socket(fileno=3)
-    check(sock.family == socket.AF_UNIX and sock.getsockname() == DEVICE, "scope")
-    lock = asyncio.Lock()
-
-    async def handle(message: dict[str, object]) -> dict[str, object]:
-        async with lock:
-            return await asyncio.to_thread(execute, message)
-
-    async def process(
-        reader: asyncio.StreamReader, writer: asyncio.StreamWriter
-    ) -> None:
-        await reply(reader, writer, AUTH_UID, handle)
-
-    server = await asyncio.start_unix_server(process, sock=sock, limit=16384)
-    async with server:
-        await server.serve_forever()
+    with socket.socket(fileno=3) as sock:
+        check(sock.family == socket.AF_UNIX and sock.getsockname() == DEVICE, "scope")
+        await _serve(sock)
 
 
 if __name__ == "__main__":

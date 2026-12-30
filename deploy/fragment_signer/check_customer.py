@@ -1,6 +1,10 @@
 """دادهٔ عمومی ساختگی و پاسخ‌های محلی، بدون کلید خصوصی، امضا یا ارتباط بیرونی."""
 
+import asyncio
 import json
+import os
+import socket
+import tempfile
 import unittest
 from dataclasses import replace
 from unittest.mock import Mock, patch
@@ -16,13 +20,47 @@ from app.fragment_source.inspection import InvoiceExpectation
 from deploy.fragment_review import _encode
 from deploy.fragment_review import check as examples
 
-from . import Stop
+from . import Stop, customer_device
 from .check_purchase import _SIGNED, sample, trace
 from .customer import CustomerSupplier, Provider, preflight, verify_chain, verify_packet
 from .purchase import strict_body
 
 
 class CustomerTest(unittest.IsolatedAsyncioTestCase):
+    async def test_activated_socket_keeps_original_listener(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            socket.socket(socket.AF_UNIX) as sock,
+        ):
+            path = folder + "/device.sock"
+            sock.bind(path)
+            with self.assertRaises(Stop):
+                await customer_device._serve(sock)
+            sock.listen(4)
+            with (
+                patch.object(socket.socket, "listen", side_effect=AssertionError),
+                patch.object(
+                    customer_device, "execute", return_value={"signing": False}
+                ) as execute,
+                patch.object(customer_device, "AUTH_UID", os.geteuid()),
+            ):
+                task = asyncio.create_task(customer_device._serve(sock))
+                try:
+                    for _ in range(2):
+                        reader, writer = await asyncio.open_unix_connection(path)
+                        writer.write(b'{"action":"wallet"}\n')
+                        await writer.drain()
+                        self.assertEqual(
+                            json.loads(await asyncio.wait_for(reader.readline(), 3)),
+                            {"signing": False},
+                        )
+                        writer.close()
+                        await writer.wait_closed()
+                    self.assertEqual(execute.call_count, 2)
+                finally:
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+
     def setUp(self) -> None:
         self.case = examples.EstimateTest()
         self.case.setUp()
