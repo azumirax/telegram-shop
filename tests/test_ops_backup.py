@@ -45,15 +45,15 @@ def test_menu_schedule_revoke_and_busy(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     directory = backup._directory(tmp_path)
-    assert "خاموش" in backup.status(tmp_path)
+    assert "Off" in backup.status(tmp_path)
     with locked(tmp_path):
-        _click(tmp_path, "4", "1", "تایید")
-        assert "دیگری" in capsys.readouterr().out
+        _click(tmp_path, "4", "1", "YES")
+        assert "Another task" in capsys.readouterr().out
     plan = backup.Schedule(
         recipient="age1" + "a" * 58, sealed="private-credential", send=True
     )
     backup._save(directory, plan)
-    _click(tmp_path, "3", "1", "تایید", "2", "3", "5", "1", "تایید", "4")
+    _click(tmp_path, "3", "2", "3", "1", "YES", "5", "4", "1", "YES")
     plan = backup._load(directory)
     assert (
         plan.minutes == 180
@@ -63,7 +63,7 @@ def test_menu_schedule_revoke_and_busy(
     )
     backup.tick(tmp_path, "isolated", [], tmp_path)
     assert backup._load(directory) == plan
-    _click(tmp_path, "4", "1", "تایید", "8", "4", "تایید")
+    _click(tmp_path, "4", "1", "YES", "8", "4", "YES")
     plan = backup._load(directory)
     assert not (plan.send or plan.sealed or plan.due or plan.minutes)
     audit = (tmp_path / "events").read_text()
@@ -221,9 +221,30 @@ def test_independent_key_setup_stays_private(
 ) -> None:
     recipient, _ = _keys(tmp_path)
     with patch.object(backup, "hidden", return_value=recipient):
-        _click(tmp_path, "1", "1", "تایید")
+        _click(tmp_path, "1", "1", "YES")
     folder = tmp_path / "backups"
     assert not (folder / "signing.key").stat().st_mode & 0o077
     assert (folder / "signing.pub").stat().st_size == 32
     assert backup._load(folder) == backup.Schedule(recipient=recipient)
     assert recipient not in capsys.readouterr().out + (tmp_path / "events").read_text()
+
+
+def test_confirm_exact_backup_interval_and_target_before_writing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    directory = backup._directory(tmp_path)
+    plan = backup.Schedule(recipient="age1" + "a" * 58)
+    backup._save(directory, plan)
+    _click(tmp_path, "3", "2", "0x3", "3", "1", "")
+    with (
+        patch(
+            "deploy.operations.backup.hidden",
+            side_effect=["123:" + "x" * 35, "123", "456", "457"],
+        ),
+        patch("deploy.operations.backup._protect") as seal,
+    ):
+        _click(tmp_path, "6", "1")
+    seal.assert_not_called()
+    assert backup._load(directory) == plan
+    output = capsys.readouterr().out
+    assert "180 minutes" in output and output.isascii() and "456" not in output

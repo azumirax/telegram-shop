@@ -8,92 +8,121 @@ from collections.abc import Callable
 from typing import Any
 
 from . import credentials
+from .display import BOT, MODES, OWNER_ONLY, choose, say, screen, select
 from .host import ACTIONS, LEVELS, SERVICES, WINDOWS, Host, Unavailable, overview
 from .secure import audit, change, hidden, locked
 
-MODES = {
-    "stopped": "توقف فروش (آماده‌سازی تنظیمات واقعی در محیط مجاز)",
-    "test": "آزمایشی",
-    "limited": "حالت فروش واقعی با دامنه محدود",
-    "public": "حالت فروش واقعی عمومی",
-}
 PROVIDERS = {
-    "sms": "پیامک",
-    "gateway": "درگاه پرداخت",
-    "stars": "استارز آزمایشی",
-    "premium": "پرمیوم آزمایشی",
-    "gift": "هدیه آزمایشی",
-    "boost": "بوست آزمایشی",
-    "reaction": "واکنش آزمایشی",
+    "sms": "SMS",
+    "gateway": "Payment gateway",
+    "stars": "Test Stars",
+    "premium": "Test Premium",
+    "gift": "Test gifts",
+    "boost": "Test boosts",
+    "reaction": "Test reactions",
 }
 KEYS = {
-    "api_key": "کلید دسترسی",
-    "return_secret": "راز بازگشت",
-    "webhook_secret": "راز وب‌هوک",
+    "api_key": "API key",
+    "return_secret": "Return secret",
+    "webhook_secret": "Webhook secret",
 }
+PRODUCTS = {"stars": "Stars", "premium": "Premium"}
+ISSUES = {
+    "broker": "Broker offline. Check the broker service.",
+    "session": "Fragment session missing or expired. Check the session monitor.",
+    "signer": "Signer not ready. Check its private service.",
+    "wallet": "Supply wallet unverified. Check the wallet service.",
+    "inventory": "Supply not confirmed. Check available TON and cost.",
+    "rate": "No firm price. Check the rate and its expiry.",
+    "recipient": "Recipient check unavailable. Check the identity source.",
+    "delivery": "No reliable delivery check. Check the receipt source.",
+    "policy": "Check sales limits, prices and profit in the panel.",
+    "production": "Real sales blocked. Check deployment approval.",
+    "data_key": "Data key missing. Check private settings.",
+    "quarantine": "Recovery active. Reconcile the restored data first.",
+    "phone": "Check phone verification and limits in the panel.",
+    "deposit": "No valid payment method. Check wallet top-ups.",
+    "unchecked": "Choose Check readiness to see what is missing.",
+    "disabled": "Disabled. Check the product settings in the panel.",
+    "changed": "Settings changed. Check the latest version and try again.",
+    "settings": "Open Settings and finish the interrupted change.",
+    "market": "Stop market services first using their private controls.",
+    "already": "Service already exists. Check Status before starting it.",
+    "inactive": "Service is not running. Check Status first.",
+    "dependencies": "Start healthy dependencies first. See Help.",
+    "dependents": "Stop dependent services first. See Help.",
+    "stop_sales": "Use Sales & orders to stop sales first.",
+}
+UNKNOWN = "Result unknown. Check Status and Logs before trying again."
 
 
-def choose(title: str, choices: dict[str, str]) -> str:
-    print("\n" + title)
-    for number, label in enumerate(choices.values(), 1):
-        print(number, label)
-    print("0 بازگشت")
-    value = input("> ").strip()
-    if not value.isdecimal() or not 1 <= int(value) <= len(choices):
-        raise InterruptedError
-    return list(choices)[int(value) - 1]
+def issue(code: object) -> None:
+    message = ISSUES.get(code, UNKNOWN) if isinstance(code, str) else UNKNOWN
+    say(message, "danger" if message == UNKNOWN else "warn")
 
 
 def count(data: dict[str, Any], name: str) -> int:
     value = data[name]
-    if type(value) is not int or value < 0:
+    if type(value) is not int or not 0 <= value < 2**63:
         raise Unavailable
     return value
 
 
-def show(data: dict[str, Any], *, readiness: bool = True) -> None:
+def show(data: dict[str, Any], *, readiness: bool = True) -> list[str]:
     schema = str(data["schema"])
     if not re.fullmatch("[0-9]{4}", schema):
-        schema = "نامعلوم"
-    print(
-        "طرح داده",
-        schema,
-        "نسخه سیاست",
-        count(data, "revision"),
-        "حالت",
-        MODES[data["mode"]],
-    )
-    print(
-        "مجوز آزمایش مدیر",
-        "دارد" if data["grant_manager"] is True else "ندارد",
-        "تعداد در دامنه محدود",
-        count(data, "audience_count"),
-    )
-    print(
-        "صف در انتظار", count(data, "queued"), "نتیجه نامعلوم", count(data, "pending")
-    )
+        schema = "Unknown"
+    say(f"Data version {schema}   Sales version {count(data, 'revision')}")
+    say(f"Sales mode - {MODES[data['mode']]}", "warn")
+    grant = "Yes" if data["grant_manager"] is True else "No"
+    say(f"Manager test access {grant}   Limited users {count(data, 'audience_count')}")
+    say(f"Queue {count(data, 'queued')} waiting, {count(data, 'pending')} to check")
     if data["quarantine"]:
-        print("قرنطینه بازیابی فعال است.")
-    if readiness:
-        print("آمادگی فروش واقعی", "تایید شد" if data["ready"] is True else "تایید نشد")
-        for reason in data["reasons"]:
-            if re.fullmatch("[آ-غف-یءأۀؤئکگچپژ ،‌ٔ]{1,120}", reason) and not any(
-                c.isdigit() for c in reason
-            ):
-                print("•", reason)
-            else:
-                print("• علت نامشخص. وابستگی‌ها را بررسی کنید.")
+        issue("quarantine")
+    if not readiness:
+        return []
+    reasons = data.get("reasons")
+    if not isinstance(reasons, list):
+        raise Unavailable
+    for code in reasons:
+        issue(code)
+    products = data.get("products", {})
+    available = []
+    for key, product in PRODUCTS.items():
+        errors = products.get(key)
+        if (
+            errors == []
+            and not reasons
+            and data["ready"] is True
+            and not data["quarantine"]
+        ):
+            say(product + " - Ready", "ok")
+            available.append(key)
+        elif isinstance(errors, list) and errors:
+            say(product + " - Not ready", "danger")
+            for code in errors:
+                issue(code)
+        else:
+            say(product + " - Not confirmed", "warn")
+    return available
 
 
 def sales(host: Host) -> None:
     current = host.rpc("sales_admin", {"action": "control"})
     show(current, readiness=False)
-    actions = {"status": "بررسی آمادگی و علت عدم دسترسی"}
+    actions = {"status": "Check readiness"}
     if host.owner and not current["quarantine"]:
-        actions.update(MODES)
+        actions.update(
+            {
+                "stopped": "Stop sales",
+                "test": "Test only / manager access",
+                "limited": "Real sales - limited",
+                "public": "Real sales - public",
+            }
+        )
     elif host.owner:
-        actions["restore"] = "پایان بازیابی روی مقصد تازه با حفظ توقف فروش"
-    mode = choose("فروش و دسترسی", actions)
+        actions["restore"] = "End recovery with sales stopped"
+    mode = choose("Sales & orders", actions)
     if mode == "status":
         show(host.rpc("sales_admin", {"action": "status"}))
         return
@@ -105,42 +134,52 @@ def sales(host: Host) -> None:
         return
     audience: list[int] = []
     manager = False
-    message = (
-        "سفارش جدید با سیاست تازه بررسی می‌شود. پیگیری تعهد قبلی در دامنه خودش می‌ماند."
-    )
+    target: dict[str, Any] = {}
+    message = "Existing orders stay in their original mode."
     if mode == "test":
         manager = (
             choose(
-                "مجوز مستقل مدیر تعیین‌شده",
-                {"no": "لغو یا بدون مجوز", "yes": "اعطای مجوز آزمایش"},
+                "Manager test access",
+                {"no": "Remove or keep off", "yes": "Allow the configured manager"},
             )
             == "yes"
         )
-        message += " مجوز آزمایش مدیر " + ("فعال" if manager else "لغو") + " می‌شود."
+        message += " Manager test access will turn " + ("on." if manager else "off.")
     elif mode in ("limited", "public"):
         ready = host.rpc("sales_admin", {"action": "status"})
-        show(ready)
-        if ready["ready"] is not True or ready["revision"] != current["revision"]:
-            raise Unavailable
-        message += " پذیرش پول مشتری و تعهد واقعی فعال می‌شود."
+        available = show(ready)
+        if not available:
+            return
+        if ready["revision"] != current["revision"]:
+            raise Unavailable("changed")
+        target = {
+            "products": available,
+            "policy_revision": count(ready, "policy_revision"),
+        }
+        message += (
+            " Accept real payments. Ready now - "
+            + ", ".join(PRODUCTS[key] for key in available)
+            + "."
+        )
         if mode == "limited":
-            raw = hidden(
-                "شناسه‌های مجاز را با فاصله وارد کنید. فهرست قبلی جایگزین می‌شود."
-            )
-            ids = raw.split()
+            ids = hidden(
+                "Enter allowed IDs with spaces. This replaces the list."
+            ).split()
             if not 1 <= len(ids) <= 100 or not all(
-                x.isdecimal() and 0 < int(x) < 2**52 for x in ids
+                re.fullmatch("[1-9][0-9]{0,15}", x) and int(x) < 2**52 for x in ids
             ):
                 raise ValueError
             audience = [int(x) for x in ids]
             if (
                 len(set(audience)) != len(ids)
-                or hidden("همان فهرست را برای تطبیق تکرار کنید.").split() != ids
+                or hidden("Repeat the same list.").split() != ids
             ):
                 raise ValueError
-            message += f" تنها {len(ids)} حساب تاییدشده مجازند."
+            message += f" Only the {len(ids)} listed accounts can buy."
+        else:
+            message += " All eligible customers can buy."
     operation = "sales_" + mode + ("_grant" if manager else "")
-    with change(host.state, operation, MODES[mode] + " · " + message):
+    with change(host.state, operation, actions[mode] + ". " + message):
         result = host.rpc(
             "sales_admin",
             {
@@ -150,36 +189,36 @@ def sales(host: Host) -> None:
                 "grant_manager": manager,
                 "confirmed": True,
                 "revision": current["revision"],
+                **target,
             },
         )
         show(result, readiness=result.get("ok") is not True)
         if result.get("ok") is not True or result["mode"] != mode:
             raise Unavailable
+        say("Sales settings saved. Check the queue.", "ok")
 
 
 def provider(host: Host) -> None:
     host.require_owner()
-    name = choose("اتصال سرویس", PROVIDERS)
+    name = choose("Choose a service", PROVIDERS)
     field = "api_key"
     environment = None
     if name == "gateway":
         environment = choose(
-            "محیط انتخاب‌شده در پنل", {"sandbox": "آزمایشی", "production": "عملیاتی"}
+            "Use the mode set in the panel",
+            {"sandbox": "Test", "production": "Production"},
         )
-        field = choose("اعتبارنامه", KEYS)
+        field = choose("Choose a key", KEYS)
     target = {"service": name, "field": field, "environment": environment}
     status = host.rpc("ops_private", {"action": "status", **target})
     version = count(status, "revision")
-    print(
-        "نسخه",
-        version,
-        "ثبت شده" if status["configured"] else "ثبت نشده",
-        "سرویس فعال" if status["enabled"] else "سرویس خاموش",
+    say(
+        f"Version {version} - Key {'saved' if status['configured'] else 'missing'} - Service {'on' if status['enabled'] else 'off'}"
     )
-    actions = {"replace": "ثبت یا تعویض"}
+    actions = {"replace": "Add or replace"}
     if status["configured"]:
-        actions["revoke"] = "لغو"
-    action = choose("عملیات", actions)
+        actions["revoke"] = "Revoke"
+    action = choose("Change key", actions)
     data: dict[str, Any] = {
         **target,
         "action": action,
@@ -187,18 +226,18 @@ def provider(host: Host) -> None:
         "revision": version,
     }
     if action == "replace":
-        value = hidden("مقدار تازه را وارد کنید.")
-        if not value or hidden("مقدار را تکرار کنید.") != value:
+        value = hidden("Enter the new value.")
+        if not value or hidden("Repeat the new value.") != value:
             raise ValueError
         data["value"] = value
-    title = " · ".join(
-        [actions[action], PROVIDERS[name], environment or "", KEYS[field]]
+    title = " ".join(
+        x for x in (actions[action], PROVIDERS[name], environment, KEYS[field]) if x
     )
     with change(
         host.state,
         "_".join([name, environment or "private", action, field]),
         title
-        + " سرویس خاموش و اعتبار آزمون قبلی لغو می‌شود. پیگیری سفارش قبلی حفظ می‌شود.",
+        + ". This turns the service off and clears its test. Existing orders stay on file.",
     ):
         new = host.rpc("ops_private", data)
         if (
@@ -207,10 +246,9 @@ def provider(host: Host) -> None:
             or new["configured"] != (action == "replace")
         ):
             raise Unavailable
-        print(
-            "نسخه ثبت شد.",
-            version + 1,
-            "برای فعال‌سازی تنظیمات عادی و آزمون اتصال را در پنل بررسی کنید.",
+        say(
+            f"Version {version + 1} saved. Check settings and test the service in the panel before enabling it.",
+            "ok",
         )
 
 
@@ -220,10 +258,10 @@ def environment(host: Host) -> None:
         with change(
             host.state,
             "resume_settings",
-            "عملیات پیشین قطع شده است. وابستگی با نسخه موجود روی دیسک دوباره هماهنگ می‌شود.",
+            "The last change stopped early. Apply the saved settings to the service again.",
         ):
             credentials.resume(host)
-        print("هماهنگی تنظیمات تایید شد.")
+        say("Settings match. Check service status.", "ok")
         return
     raw, values = credentials.read(host.root / ".env")
     names = {
@@ -232,53 +270,56 @@ def environment(host: Host) -> None:
         if host.market or not k.startswith("MARKET_")
     }
     labels = {
-        k: v + (" · ثبت شده" if values.get(k, "") not in ("", "0") else " · خالی")
+        k: v + (" - Set" if values.get(k, "") not in ("", "0") else " - Empty")
         for k, v in names.items()
     }
-    labels["restore"] = "بازگشت به تنظیم قبلی"
-    key = choose("تنظیمات خصوصی · نسخه " + str(credentials.revision(host)), labels)
+    labels["restore"] = "Restore previous setting"
+    key = choose(
+        "Private settings - Version " + str(credentials.revision(host)), labels
+    )
     value = ""
     if key == "restore":
         key = credentials.rollback_key(host)
         if key not in names:
-            print("نسخه قابل بازگشت پیدا نشد.")
+            say("No previous setting found.", "warn")
             return
         action = "restore"
-        title = "بازگردانی یک نسخه"
+        title = "Restore previous setting"
     else:
         if key in credentials.BOOTSTRAP and values.get(key, "") not in ("", "0"):
-            print(
-                "تعویض نیاز به انتقال امن وابستگی‌ها دارد. تغییر مستقیم می‌تواند داده را غیرقابل خواندن کند."
+            say(
+                "Changing this can block access to existing data. Arrange a secure migration.",
+                "danger",
             )
             return
-        actions = {"replace": "ثبت یا تعویض"}
+        actions = {"replace": "Add or replace"}
         if key in credentials.REVOCABLE and values.get(key):
-            actions["revoke"] = "لغو محلی"
+            actions["revoke"] = "Revoke locally"
         action = choose(names[key], actions)
         title = actions[action]
         if action == "replace":
             if key.endswith("_HASH"):
-                print("رمز ورود از ۱۴ تا ۱۲۸ نویسه. فقط هش ذخیره می‌شود.")
+                say("Use 14 to 128 characters. Only a hash is saved.")
             elif key.endswith(("_PASSWORD", "_SECRET", "_KEY")):
-                print(
-                    "۶۴ رقم تصادفی هگز کوچک از منبع امن مستقل. نسخه بازیابی را جدا نگه دارید."
+                say(
+                    "Use 64 random digits or letters a-f from a trusted source. Keep a separate recovery copy."
                 )
-            value = hidden("مقدار تازه را وارد کنید.")
-            if not value or value != hidden("همان مقدار را تکرار کنید."):
+            value = hidden("Enter the new value.")
+            if not value or value != hidden("Repeat the new value."):
                 raise ValueError
     if key.startswith("MARKET_"):
         title += {
-            "replace": " و فعال کردن ورود نقش محدود پایگاه",
-            "revoke": " و بستن ورود نقش پایگاه",
-            "restore": " و بازگردانی وضعیت ورود نقش پایگاه",
+            "replace": " and enable database login",
+            "revoke": " and disable database login",
+            "restore": " and restore database login",
         }[action]
     with change(
         host.state,
         action + "_" + key.lower(),
         title
-        + " · "
+        + " - "
         + names[key]
-        + " · برنامه‌های مصرف‌کننده باید متوقف باشند. اطلاعات قبلی ممکن است از اعتبار بیفتد.",
+        + ". Stop all apps using it first. The old value may stop working.",
     ):
         credentials.save(
             host,
@@ -288,29 +329,30 @@ def environment(host: Host) -> None:
             revoke=action == "revoke",
             restore=action == "restore",
         )
-        print(
-            "نسخه",
-            credentials.revision(host),
-            "ثبت شد. از بخش سرویس‌ها برنامه‌ها را به ترتیب شروع و بررسی کنید.",
+        say(
+            f"Version {credentials.revision(host)} saved. Start and check services in order. See Help.",
+            "ok",
         )
+
+
+DEVICES = {
+    "status": "Check device",
+    "init": "Prepare empty device storage",
+    "activate": "Register owner device",
+    "revoke": "Revoke device and sessions",
+}
 
 
 def device(host: Host) -> None:
     host.require_owner()
-    options = {
-        "status": "وضعیت",
-        "init": "آماده‌سازی محل خالی",
-        "activate": "ثبت دستگاه",
-        "revoke": "لغو دستگاه و نشست‌ها",
-    }
-    action = choose("کنسول دستگاه مالک", options)
+    action = choose("Owner device", DEVICES)
     if action == "status":
         host.device_action(action)
     else:
         with change(
             host.state,
             "device_" + action,
-            options[action] + " · با کنسول دستگاه مالک ادامه می‌دهید.",
+            DEVICES[action] + ". Continue only on a trusted device.",
         ):
             host.device_action(action)
 
@@ -318,18 +360,20 @@ def device(host: Host) -> None:
 def settings(host: Host) -> None:
     host.require_owner()
     actions = {
-        "provider": "کلیدهای سرویس، بازگشت و وب‌هوک",
-        "env": "توکن، ورود، شناسه‌ها و زیرساخت",
-        "vault": "راهنمای خزانه، نشست و کارگزار مستقل",
+        "provider": "Service keys and webhooks",
+        "env": "Tokens, logins and database",
+        "vault": "Vault and session help",
     }
     if host.device:
-        actions["device"] = "دستگاه مالک"
-    choice = choose("تنظیمات محرمانه", actions)
+        actions["device"] = "Owner device"
+    choice = choose("Settings", actions)
     if choice == "vault":
-        print(
-            "کنسول مستقل خزانه و نشست را با مجوز جداگانه در میزبان مربوط استفاده کنید.\n"
-            "deploy/fragment_signer/KEY_VAULT.md · deploy/fragment_live/README.md · docs/FRAGMENT_MARKET.md\n"
-            "این منو کیف، مجوز خرید پیشین یا امضاکننده را باز نمی‌کند."
+        say(
+            "Use the separate vault and session tools with approval.\n"
+            "deploy/fragment_signer/KEY_VAULT.md\n"
+            "deploy/fragment_live/README.md\n"
+            "docs/FRAGMENT_MARKET.md\n"
+            "This menu cannot open the wallet or signer."
         )
         return
     {"provider": provider, "env": environment, "device": device}[choice](host)
@@ -337,50 +381,116 @@ def settings(host: Host) -> None:
 
 def service(host: Host) -> None:
     host.require_owner()
-    name = choose(
-        "سرویس‌های همین استقرار",
-        {s: SERVICES[s] for s in host.services if not s.startswith("market-")},
-    )
-    action = choose(SERVICES[name], ACTIONS)
-    refresh = action == "start" and name not in ("postgres", "redis")
-    summary = SERVICES[name] + " · " + ACTIONS[action]
-    if refresh:
-        summary += " با تصویر نصب‌شده و آخرین تنظیمات میزبان"
-    elif action != "start":
-        summary += (
-            " · وقفه سرویس تا خروج پردازشگر. پیش از توقف ربات فروش را متوقف کنید."
+    print(screen().services(host.snapshot()))
+    key = select(BOT)
+    if key == "0":
+        raise InterruptedError
+    if key == "4":
+        name = choose(
+            "Other services",
+            {
+                s: SERVICES[s]
+                for s in host.services
+                if s != "bot" and not s.startswith("market-")
+            },
         )
+        action = choose(SERVICES[name], ACTIONS)
+    else:
+        name = "bot"
+        action = {"1": "start", "2": "stop", "3": "restart"}[key]
+    refresh = action == "start" and name not in ("postgres", "redis")
+    summary = ACTIONS[action] + " " + SERVICES[name] + "."
+    if refresh:
+        summary += " Apply current settings with the installed image."
+    elif action != "start":
+        summary += " Service will be interrupted. Allow up to 90 seconds to stop."
     with change(host.state, action + "_" + name, summary):
         host.operate(name, action, recreate=refresh)
-        print(
-            "وضعیت فرایند تایید شد. سلامت کاربردی را از نمای کلی و گزارش‌ها بررسی کنید."
+        say(
+            SERVICES[name]
+            + (" stopped." if action == "stop" else " running.")
+            + " Check Status and Logs.",
+            "ok",
         )
 
 
 def logs(host: Host) -> None:
-    service = choose("گزارش‌ها", {s: SERVICES[s] for s in host.services})
-    level = choose("شدت", LEVELS)
-    window = choose("بازه", WINDOWS)
+    service = choose("Logs", {s: SERVICES[s] for s in host.services})
+    level = choose("Show", LEVELS)
+    window = choose("Time range", WINDOWS)
     follow = (
-        choose("روش مشاهده", {"tail": "آخرین رخدادها", "live": "زنده تا Ctrl+C"})
-        == "live"
+        choose("View", {"tail": "Recent events", "live": "Live until Ctrl+C"}) == "live"
     )
-    print("زمان UTC · فقط دسته رخداد از ۱۵۰ سطر اخیر در هر بار خواندن")
+    say("UTC - Safe summaries from the last 150 lines per check.")
+    found = False
     for event in host.events(service, window, level, follow=follow):
-        print(event)
+        found = True
+        say(
+            event,
+            "danger"
+            if "Error -" in event
+            else "warn"
+            if "Warning -" in event
+            else "hint",
+        )
+    if not found:
+        say("No matching events. Check Status for service health.")
 
 
 def history(host: Host) -> None:
+    from .backup import LABELS
+
+    labels = {
+        "terminal": "Server menu",
+        "resume_settings": "Finish settings change",
+        "restore_stopped": "End recovery",
+        "sales_test_grant": "Test with manager",
+        "backup_timer": "Backup timer",
+        **{"backup_" + key: label for key, label in LABELS.items()},
+        **{"sales_" + key: "Sales - " + label for key, label in MODES.items()},
+        **{"device_" + key: label for key, label in DEVICES.items()},
+    }
+    for action, verb in ACTIONS.items():
+        for name, service in SERVICES.items():
+            labels[action + "_" + name] = verb + " " + service
+    for action in ("replace", "revoke", "restore"):
+        for name, label in credentials.LABELS.items():
+            labels[action + "_" + name.lower()] = action.title() + " " + label
+        for provider, title in PROVIDERS.items():
+            for env in ("private", "production", "sandbox"):
+                for key, field in KEYS.items():
+                    labels[f"{provider}_{env}_{action}_{key}"] = (
+                        f"{action.title()} {title} {env} {field}"
+                    )
+    results = {
+        "opened": "Opened",
+        "setup": "Setup",
+        "maintenance": "Maintenance",
+        "repair": "Repair",
+        "security": "Security",
+        "ok": "Done",
+        "scheduled": "Scheduled",
+        "cancelled": "Cancelled",
+        "unconfirmed": "Check result",
+    }
     with (host.state / "events").open("rb") as stream:
         stream.seek(max(0, os.fstat(stream.fileno()).st_size - 65536))
         rows = stream.readlines()[-40:]
-    print("زمان UTC، شناسه محلی مجری، عملیات، دلیل یا نتیجه")
+    say("UTC / Local user / Change / Result")
     for raw in rows:
-        row = json.loads(raw)
-        if re.fullmatch("[0-9T:+-]{25}", row["at"]) and all(
-            re.fullmatch("[a-z_-]{1,80}", row[k]) for k in ("action", "result")
-        ):
-            print(row["at"], count(row, "actor"), row["action"], row["result"])
+        try:
+            row = json.loads(raw)
+            if re.fullmatch(
+                r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[+]00:00",
+                row["at"],
+            ):
+                action, result = labels[row["action"]], results[row["result"]]
+                say(
+                    f"{row['at'][:19]}  {count(row, 'actor')}  {action}  {result}",
+                    "warn" if result == "Check result" else "",
+                )
+        except (KeyError, TypeError, ValueError, Unavailable):
+            continue
 
 
 def backup_menu(host: Host) -> None:
@@ -394,60 +504,77 @@ def dashboard(host: Host) -> None:
     from .backup import status
 
     overview(host)
-    print(status(host.state))
-    show(host.rpc("sales_admin", {"action": "status"}))
+    say(status(host.state))
+    show(host.rpc("sales_admin", {"action": "control"}), readiness=False)
 
 
 def help_page(host: Host) -> None:
-    print("""راهنما · deploy/operations/README.md
-۱ برای عیب‌یابی ابتدا سلامت، آخرین خطا و نسخه را بررسی کنید.
-۲ پیش از نگهداری، فروش را متوقف کنید. یک نسخه پشتیبان سالم داشته باشید.
-۳ ربات و ورودی وب، سپس API را متوقف کنید. پایگاه و کش آخرین اجزای توقف هستند.
-۴ برای شروع ابتدا پایگاه و کش، سپس API، ورودی امن و ربات را بررسی کنید.
-۵ برای بازیابی صف، سلامت وابستگی‌ها و اجرای یک ربات را بررسی کنید.
-   سفارش نامعلوم را از همان مرجع در گزارش پنل پیگیری کنید. پرداخت و استرداد را تکرار نکنید.
-۶ علت خطا را از رویدادهای پالایش‌شده و وضعیت فروش بررسی کنید. نتیجه نامشخص را تکرار نکنید.
-تنظیمات عادی در پنل است. راهنمای پشتیبان و بازیابی مجزا در deploy/operations/BACKUP.md""")
+    if not host.owner:
+        say(
+            "Open Status and Logs. Check Sales & orders for the queue. Ask the owner to make changes."
+        )
+        return
+    say("""Help - deploy/operations/README.md
+1. Open Status and Logs. Check versions, memory and disk space.
+2. Before maintenance, stop sales and verify a backup.
+3. Stop bot and proxy before the API. Stop database and cache last.
+4. Start database and cache first. Check the API, then proxy and bot.
+5. Queue stuck? Check dependencies and run only 1 bot.
+6. Unknown result? Check the original order in the panel. Never repeat payment or refund.
+Use the panel for everyday settings.
+Recovery - deploy/operations/BACKUP.md""")
     if host.market:
-        print("کنترل مستقل سرویس‌های تامین در docs/FRAGMENT_MARKET.md")
+        say("Market services - docs/FRAGMENT_MARKET.md")
 
 
 def console(host: Host) -> None:
-    routes: dict[str, tuple[str, Callable[[Host], None]]] = {
-        "overview": ("نمای کلی و بررسی سلامت", dashboard),
-        "sales": ("فروش، مجوز آزمایش، صف و آمادگی", sales),
-        "logs": ("گزارش زنده و تاریخی", logs),
-        "history": ("سابقه عملیات سرور", history),
-        "help": ("راهنمای عملیات و بازیابی صف", help_page),
+    routes: dict[str, Callable[[Host], None]] = {
+        "1": dashboard,
+        "2": service,
+        "3": sales,
+        "4": logs,
+        "5": settings,
+        "6": backup_menu,
+        "7": history,
+        "8": help_page,
     }
-    if host.owner:
-        routes.update(
-            services=("مدیریت سرویس‌ها", service),
-            settings=("تنظیمات محرمانه", settings),
-            backup=("پشتیبان و بازیابی", backup_menu),
-        )
+    if not host.owner:
+        for key in OWNER_ONLY:
+            del routes[key]
     audit(host.state, "terminal", "opened")
     while True:
         try:
-            route = choose(
-                "استارینو · پایانه خصوصی سرور", {key: v[0] for key, v in routes.items()}
-            )
-        except (InterruptedError, KeyboardInterrupt, EOFError):
+            print("\n" + screen().home(host.owner, host.snapshot()))
+            key = select(routes, refresh=True)
+            if key == "0":
+                return
+            if key == "R":
+                continue
+        except (KeyboardInterrupt, EOFError):
             return
         try:
-            routes[route][1](host)
+            routes[key](host)
+            if key == "6":
+                continue
         except InterruptedError:
-            print("عملیات لغو شد.")
+            continue
         except BlockingIOError:
-            print("عملیات دیگری در جریان است. پس از پایان وضعیت را بازبینی کنید.")
+            say("Another task is running. Check again when it ends.", "warn")
         except (KeyboardInterrupt, EOFError):
-            print("مشاهده یا عملیات قطع شد. نتیجه را بررسی کنید.")
+            say("Stopped. Check the result in History.", "warn")
         except PermissionError:
-            print("مجوز این اقدام یا پیش‌نیاز امنیتی موجود نیست.")
-        except Exception:  # noqa: BLE001 - no exception data on the private terminal
-            print(
-                "نتیجه تایید نشد. پیش‌نیاز، نسخه، اعتبار ورودی و سلامت وابستگی‌ها را بررسی کنید."
-            )
+            say("Access blocked. Check your role and security settings.", "danger")
+        except Unavailable as exc:
+            issue(exc.args[0] if exc.args else None)
+        except ValueError:
+            say("Could not confirm. Check the input and current settings.", "danger")
+        except Exception:  # noqa: BLE001 - suppress all subprocess and credential data
+            say(UNKNOWN, "danger")
+        print(screen().key("0"), "Back")
+        try:
+            select(())
+        except (KeyboardInterrupt, EOFError):
+            return
 
 
 def main(*, timer: bool = False) -> int:
@@ -465,6 +592,11 @@ def main(*, timer: bool = False) -> int:
     except BlockingIOError:
         return 0 if timer else 1
     except (Exception, KeyboardInterrupt):  # noqa: BLE001 - never reveal launch failures
-        print("پایانه در دسترس نیست. نصب، مالکیت پرونده‌ها و مجوز ورود را بررسی کنید.")
+        say(
+            "Backup failed. Check History and disk space."
+            if timer
+            else "Cannot open menu. Check installation, file ownership and access.",
+            "danger",
+        )
         return 1
     return 0

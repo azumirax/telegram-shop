@@ -13,6 +13,8 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
+from .display import choose, say
+
 
 def private_terminal() -> bool:
     return all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr))
@@ -23,15 +25,13 @@ def hidden(prompt: str) -> str:
         raise PermissionError
     with warnings.catch_warnings():
         warnings.simplefilter("error", getpass.GetPassWarning)
-        return getpass.getpass(prompt + " ")
+        say(prompt)
+        return getpass.getpass("Hidden input > ")
 
 
 def confirm(summary: str) -> bool:
-    print(summary)
-    return private_terminal() and input("برای ادامه «تایید» را بنویسید. ").strip() in {
-        "تایید",
-        "تأیید",
-    }
+    say(summary, "danger")
+    return private_terminal() and input("Type YES to confirm > ").strip() == "YES"
 
 
 def actor() -> int:
@@ -88,13 +88,22 @@ def audit(state: Path, action: str, result: str) -> None:
 
 @contextmanager
 def change(state: Path, action: str, summary: str) -> Iterator[None]:
-    print("دلیل را انتخاب کنید. ۱ راه‌اندازی  ۲ نگهداری  ۳ رفع خطا  ۴ امنیت  ۰ لغو")
-    reason = {"1": "setup", "2": "maintenance", "3": "repair", "4": "security"}.get(
-        input("> ").strip()
-    )
-    if not reason or not confirm(summary):
+    try:
+        reason = choose(
+            "Why make this change?",
+            {
+                "setup": "Setup",
+                "maintenance": "Maintenance",
+                "repair": "Repair",
+                "security": "Security",
+            },
+        )
+        if not confirm(summary):
+            say("Change cancelled.", "warn")
+            raise InterruptedError
+    except (InterruptedError, EOFError, KeyboardInterrupt):
         audit(state, action, "cancelled")
-        raise InterruptedError
+        raise
     with locked(state):
         audit(state, action, reason)
         try:

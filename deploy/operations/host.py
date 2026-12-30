@@ -3,8 +3,10 @@
 import json
 import os
 import re
+import select
 import shutil
 import subprocess
+import termios
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -12,38 +14,31 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from .display import MODES, PHASES, Snapshot, say
 from .secure import actor, private_terminal
 
 SERVICES = {
-    "bot": "ربات و صف",
-    "api": "برنامه پنل",
-    "panel-proxy": "ورودی امن پنل",
-    "redis": "کش",
-    "postgres": "پایگاه",
-    "market-broker": "کارگزار تامین",
-    "market-authority": "مرجع مستقل تامین",
+    "bot": "Bot",
+    "api": "Panel API",
+    "panel-proxy": "Panel proxy",
+    "redis": "Cache",
+    "postgres": "Database",
+    "market-broker": "Market broker",
+    "market-authority": "Market authority",
 }
 NEEDS = {
     "api": ("postgres", "redis"),
     "bot": ("api", "postgres", "redis"),
     "panel-proxy": ("api",),
 }
-PHASES = {
-    "running": "در حال اجرا",
-    "exited": "متوقف",
-    "restarting": "در حال شروع دوباره",
-    "paused": "معلق",
-    "dead": "خراب",
-    "created": "ایجاد شده",
-}
-CHECKS = {"healthy": "آماده", "unhealthy": "ناسالم", "starting": "در حال شروع"}
-ACTIONS = {"start": "شروع", "stop": "توقف", "restart": "راه‌اندازی دوباره"}
-WINDOWS = {"5m": "پنج دقیقه", "1h": "یک ساعت", "24h": "یک روز"}
-LEVELS = {"all": "همه", "warning": "هشدار و خطا", "error": "خطا"}
+CHECKS = {"healthy": "Healthy", "unhealthy": "Unhealthy", "starting": "Starting"}
+ACTIONS = {"start": "Start", "stop": "Stop", "restart": "Restart"}
+WINDOWS = {"5m": "5 minutes", "1h": "1 hour", "24h": "24 hours"}
+LEVELS = {"all": "All", "warning": "Warnings and errors", "error": "Errors"}
 UNITS = {
-    "starino-customer-device.socket": "سوکت امضاکننده خرید مشتری",
-    "starino-backup.timer": "زمان‌بند پشتیبان",
-    "starino-fragment.service": "پایش نشست فرگمنت",
+    "starino-customer-device.socket": "Customer signer socket",
+    "starino-backup.timer": "Backup timer",
+    "starino-fragment.service": "Fragment session monitor",
 }
 DOCKER = "/usr/bin/docker"
 STATE = Path("/var/lib/starino-ops")
@@ -54,7 +49,9 @@ class Unavailable(Exception):
     """No subprocess output should escape the terminal boundary."""
 
 
-def run(root: Path, args: list[str], *, data: bytes = b"", timeout: int = 25) -> bytes:
+def run(
+    root: Path, args: list[str], *, data: bytes = b"", timeout: float = 25
+) -> bytes:
     try:
         result = subprocess.run(
             args,
@@ -67,6 +64,12 @@ def run(root: Path, args: list[str], *, data: bytes = b"", timeout: int = 25) ->
         )
     except (OSError, subprocess.SubprocessError):
         raise Unavailable from None
+    if (
+        result.returncode
+        and args[-1] == "app.ops_private"
+        and result.stdout.strip() == b'{"ok":false,"error":"conflict"}'
+    ):
+        raise Unavailable("changed")
     if result.returncode or len(result.stdout) > 2**22:
         raise Unavailable
     return result.stdout
@@ -83,7 +86,7 @@ def protect(path: Path, *, private: bool = False) -> None:
             raise PermissionError
 
 
-def verify_project(root: Path, project: str) -> None:
+def verify_project(root: Path, project: str, *, timeout: float = 25) -> None:
     if not re.fullmatch("[a-z0-9][a-z0-9_-]{0,62}", project):
         raise ValueError
     dirs = run(
@@ -97,6 +100,7 @@ def verify_project(root: Path, project: str) -> None:
             "--format",
             '{{.Label "com.docker.compose.project.working_dir"}}',
         ],
+        timeout=timeout,
     )
     if not dirs or any(path != bytes(root) for path in dirs.splitlines()):
         raise Unavailable
@@ -175,13 +179,63 @@ class Host:
     def verify_project(self) -> None:
         verify_project(self.root, self.project)
 
-    def command(self, *args: str, data: bytes = b"", timeout: int = 25) -> bytes:
+    def command(self, *args: str, data: bytes = b"", timeout: float = 25) -> bytes:
         self.verify_project()
         return run(self.root, [*self.compose, *args], data=data, timeout=timeout)
 
+    def snapshot(self) -> Snapshot:
+        """Small local reads only. Never start a container or call the market here."""
+        bot = ""
+        try:
+            verify_project(self.root, self.project, timeout=0.5)
+            raw = run(
+                self.root,
+                [*self.compose, "ps", "--all", "--format", "json"],
+                timeout=0.7,
+            )
+            processes = self._parse_processes(raw)
+            phase = processes.get("bot", ("", ""))[0]
+            bot = phase if phase in PHASES else ""
+            if processes.get("postgres") == ("running", "healthy"):
+                result = run(
+                    self.root,
+                    [
+                        *self.compose,
+                        "exec",
+                        "-T",
+                        "-u",
+                        "postgres",
+                        "postgres",
+                        "psql",
+                        "-XqAt",
+                        "-U",
+                        "shop",
+                        "-d",
+                        "shop",
+                        "-v",
+                        "ON_ERROR_STOP=1",
+                    ],
+                    data=b"""BEGIN READ ONLY;
+                        SET LOCAL statement_timeout='300ms';
+                        SELECT mode, (SELECT count(*) FROM shop.orders WHERE state='reserved'),
+                        (SELECT count(*) FROM shop.orders WHERE state='unknown')
+                        FROM shop.sales_control WHERE singleton;
+                        COMMIT;""",
+                    timeout=0.8,
+                )
+                mode, waiting, pending = result.decode("ascii").strip().split("|")
+                if mode in MODES and waiting.isdecimal() and pending.isdecimal():
+                    return Snapshot(bot, mode, int(waiting), int(pending))
+        except (Unavailable, ValueError, KeyError, TypeError, AttributeError):
+            pass
+        return Snapshot(bot)
+
     def processes(self) -> dict[str, tuple[str, str]]:
+        return self._parse_processes(self.command("ps", "--all", "--format", "json"))
+
+    def _parse_processes(self, raw: bytes) -> dict[str, tuple[str, str]]:
         items = {}
-        for line in self.command("ps", "--all", "--format", "json").splitlines():
+        for line in raw.splitlines():
             item = json.loads(line)
             if (
                 item.get("Service") not in self.services
@@ -224,7 +278,7 @@ class Host:
             and not (
                 module == "sales_admin"
                 and result.get("ok") is False
-                and result.get("reasons")
+                and (result.get("reasons") or result.get("products"))
             )
         ):
             raise Unavailable
@@ -253,6 +307,7 @@ class Host:
             "--pull",
             "never",
             "--interactive",
+            "--no-TTY=false",
             "-v",
             f"{directory}:/run/shop-device-admin:rw",
             "api",
@@ -261,11 +316,56 @@ class Host:
             "app.owner_console",
             action,
         ]
-        # The existing owner console reads its own TTY, including the second revocation check.
-        if subprocess.run(
-            args, cwd=self.root, stderr=subprocess.DEVNULL, timeout=150, check=False
-        ).returncode:
-            raise Unavailable
+        # Keep the real TTY and getpass in the owner tool. Forward only the
+        # expected prompt (emitted after getpass hides input) and known result.
+        from app.owner_console import PROMPTS, RESULTS
+
+        deadline = time.monotonic() + 150
+        prompt = PROMPTS.get(action)
+        allowed = ("active", "inactive") if action == "status" else (action,)
+        previous_tty = termios.tcgetattr(0)
+        with subprocess.Popen(
+            args, cwd=self.root, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+        ) as child:
+            try:
+                if child.stdout is None:
+                    raise Unavailable
+                buf = b""
+                seen = ""
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if (
+                        remaining <= 0
+                        or not select.select([child.stdout], [], [], remaining)[0]
+                    ):
+                        raise Unavailable
+                    chunk = os.read(child.stdout.fileno(), 4096)
+                    if not chunk:
+                        break
+                    buf += chunk
+                    if len(buf) > 8192:
+                        raise Unavailable
+                    while b"\n" in buf:
+                        raw, buf = buf.split(b"\n", 1)
+                        line = raw.rstrip(b"\r")
+                        if prompt and line == prompt.encode():
+                            say(prompt, "warn")
+                            prompt = None
+                        for key in allowed:
+                            if line == RESULTS[key].encode():
+                                seen = key
+                if (
+                    child.wait(timeout=max(0, deadline - time.monotonic()))
+                    or not seen
+                    or prompt
+                ):
+                    raise Unavailable
+                say(RESULTS[seen], "ok")
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                # Restore echo and input handling even if the Docker client timed out.
+                termios.tcsetattr(0, termios.TCSAFLUSH, previous_tty)
 
     def operate(self, service: str, action: str, *, recreate: bool = False) -> None:
         self.require_owner()
@@ -280,37 +380,37 @@ class Host:
             and service in ("api", "bot")
             and (self.state / "pending").exists()
         ):
-            raise Unavailable
+            raise Unavailable("settings")
         before = self.processes()
         if service in ("postgres", "redis") and any(
             name.startswith("market-") and phase == "running"
             for name, (phase, _) in before.items()
         ):
-            raise Unavailable
+            raise Unavailable("market")
         if action == "start" and before.get(service, ("", ""))[0] not in (
             "",
             "created",
             "exited",
         ):
-            raise Unavailable
+            raise Unavailable("already")
         if action != "start" and before.get(service, ("", ""))[0] != "running":
-            raise Unavailable
+            raise Unavailable("inactive")
         if action != "stop" and any(
             before.get(dep) != ("running", "healthy") for dep in NEEDS.get(service, ())
         ):
-            raise Unavailable
+            raise Unavailable("dependencies")
         if action != "start" and any(
             service in deps
             and before.get(child, ("", ""))[0] not in ("", "exited", "created")
             for child, deps in NEEDS.items()
         ):
-            raise Unavailable
+            raise Unavailable("dependents")
         if (
             service == "bot"
             and action != "start"
             and self.rpc("sales_admin", {"action": "control"}).get("mode") != "stopped"
         ):
-            raise Unavailable
+            raise Unavailable("stop_sales")
         if recreate:
             if action != "start" or service not in ("api", "bot", "panel-proxy"):
                 raise ValueError
@@ -388,44 +488,40 @@ class Host:
 # Classify rather than trying to redact arbitrary secrets, log arguments or terminal escapes.
 def safe_event(body: str, level: str) -> str:
     for pattern, label in (
-        ("bot_stopped", "پردازش ربات متوقف شد"),
-        ("telegram request failed", "نتیجه ارسال تلگرام نامعلوم است"),
-        ("bot store unavailable", "ارتباط با مخزن ربات قطع است"),
-        ("deposit status unavailable", "وضعیت واریز در دسترس نیست"),
-        ("bot update failed", "خطای پردازش پیام"),
-        ("timeout", "پایان مهلت پاسخ"),
-        ("connection refused", "اتصال رد شد"),
-        ("authentication failed", "خطای احراز"),
-        ("no space left", "فضای دیسک کافی نیست"),
-        ("out of memory", "حافظه کافی نیست"),
+        ("bot_stopped", "Bot stopped. Check Status."),
+        ("telegram request failed", "Telegram result unknown. Check the order."),
+        ("bot store unavailable", "Check the database and cache."),
+        ("deposit status unavailable", "Deposit unknown. Check the original payment."),
+        ("bot update failed", "Message failed. Check bot health."),
+        ("timeout", "Timed out. Check service health."),
+        ("connection refused", "Connection refused. Check dependencies."),
+        ("authentication failed", "Sign-in failed. Check access."),
+        ("no space left", "Disk full. Free up space."),
+        ("out of memory", "Low memory. Check server load."),
     ):
         if pattern in body:
-            return "خطا · " + label
+            return "Error - " + label
     if re.search(r"\b(error|exception|failed|critical|fatal|traceback|panic)\b", body):
-        return "خطا · بررسی وابستگی و سلامت لازم است"
+        return "Error - Check service health."
     if level != "error" and re.search(r"\b(warning|warn|unavailable|pending)\b", body):
-        return "هشدار · بررسی صف و وابستگی لازم است"
-    return "اطلاع · رخداد سرویس" if level == "all" else ""
+        return "Warning - Check queue and services."
+    return "Info - Service event." if level == "all" else ""
 
 
 def overview(host: Host) -> None:
-    print("زمان UTC", datetime.now(UTC).isoformat(timespec="seconds"))
+    say("Status  " + datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC"), "section")
     free = shutil.disk_usage(host.root).free // (2**20)
     memory = re.search(rb"MemAvailable:\s+(\d+) kB", Path("/proc/meminfo").read_bytes())
-    print(
-        "دیسک و حافظه آزاد (MiB)",
-        free,
-        int(memory[1]) // 1024 if memory else "نامعلوم",
-        "بار یک دقیقه",
-        round(os.getloadavg()[0], 2),
-    )
+    available = str(int(memory[1]) // 1024) if memory else "Unknown"
+    say(f"Free disk {free} MiB   Free RAM {available} MiB")
+    say(f"1-minute load {os.getloadavg()[0]:.2f}")
     try:
         revision = run(host.root, ["/usr/bin/git", "rev-parse", "HEAD"]).strip()
         if not re.fullmatch(b"[0-9a-f]{40}", revision):
             raise Unavailable
-        print("نسخه مخزن", revision.decode()[:12])
+        say("Code version " + revision.decode()[:12])
     except Unavailable:
-        print("نسخه مخزن نامعلوم")
+        say("Code version unknown.", "warn")
     for unit, title in UNITS.items():
         try:
             run(
@@ -433,10 +529,10 @@ def overview(host: Host) -> None:
                 ["/usr/bin/systemctl", "is-active", "--quiet", unit],
                 timeout=5,
             )
-            print(title, "فعال")
+            say(title + " - Active", "ok")
         except Unavailable:
-            print(title, "فعال بودن تایید نشد")
-    print("وضعیت امضاکننده، نشست و تامین را در بررسی آمادگی فروش ببینید.")
+            say(title + " - Not confirmed", "warn")
+    say("For the signer and supply, use Sales & orders > Check readiness.")
     try:
         processes = host.processes()
         for svc in host.services:
@@ -446,20 +542,24 @@ def overview(host: Host) -> None:
                 if phase
                 else b""
             )
-            print(
-                SERVICES[svc],
-                "تصویر",
+            tag = (
                 image[:12].decode()
                 if re.fullmatch(b"[a-f0-9]{12,64}", image)
-                else "نامعلوم",
-                PHASES.get(phase, "نامعلوم"),
-                CHECKS.get(health, "سلامت نامعلوم"),
+                else "Unknown"
             )
+            state = PHASES.get(phase, "Unknown")
+            check = CHECKS.get(health, "Health unknown")
+            tone = (
+                "danger"
+                if phase == "dead" or health == "unhealthy"
+                else "ok"
+                if phase == "running"
+                else "warn"
+            )
+            say(f"{SERVICES[svc]} - {state} / {check} / image {tag}", tone)
         for svc in host.services:
             errors = list(host.events(svc, "24h", "error"))
             if errors:
-                print("آخرین خطای قابل تشخیص", errors[-1])
+                say("Last known error " + errors[-1], "danger")
     except (Unavailable, KeyError, ValueError):
-        print(
-            "بخشی از اطلاعات در دسترس نیست. Docker، پروژه انتخاب‌شده و تنظیمات را بررسی کنید."
-        )
+        say("Status incomplete. Check Docker and the installed project.", "warn")

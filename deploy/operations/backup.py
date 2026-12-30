@@ -12,39 +12,45 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from deploy.operations.backup_archive import command, create, recover, verify
 from deploy.operations.backup_delivery import Destination, deliver
+from deploy.operations.display import choose, say
 from deploy.operations.host import Host, verify_project
 from deploy.operations.secure import atomic, audit, change, hidden, locked
 
 _FILE = "schedule.json"
+LABELS = {
+    "recipient": "Set backup key",
+    "create": "Save local backup",
+    "schedule": "Set schedule",
+    "cancel": "Cancel schedule",
+    "retention": "Set number of copies",
+    "destination": "Set private destination",
+    "enable": "Enable scheduled sends",
+    "disable": "Remove destination",
+    "send": "Save and send now",
+    "verify": "Verify latest backup",
+    "rehearse": "Test restore",
+    "export": "Restore in quarantine",
+}
 _ACTIONS = {
-    "1": ("recipient", "تنظیم کلید عمومی مستقل. زمان‌بندی و ارسال خاموش خواهد شد."),
-    "2": ("create", "ساخت نسخهٔ رمز‌شدهٔ محلی و اعمال نگهداری."),
-    "3": ("schedule", "تغییر تناوب نسخهٔ محلی و خاموش کردن ارسال دوره‌ای."),
-    "4": ("cancel", "توقف زمان‌بندی و ارسال بدون حذف نسخه‌ها."),
-    "5": ("retention", "تغییر تعداد نسخه‌های محلی. حذف قدیمی‌ها پس از ساخت موفق بعدی."),
-    "6": ("destination", "ثبت یا تعویض ربات و مقصد خصوصی. ارسال دوره‌ای خاموش می‌شود."),
-    "7": ("enable", "ارسال رمز‌شده به مقصد ثبت‌شده در هر نوبت بعدی زمان‌بندی."),
-    "8": (
-        "disable",
-        "توقف ارسال و حذف پیکربندی مقصد و توکن محلی. توکن را نزد ربات هم باطل کنید.",
-    ),
-    "9": ("send", "ساخت نسخهٔ تازه و ارسال به مقصد خصوصی ثبت‌شده. ارسال خارجی است."),
-    "11": (
-        "rehearse",
-        "آزمون بازسازی در کانتینر جدا بدون راه‌اندازی ربات یا نگهداری خروجی.",
-    ),
-    "12": (
-        "export",
-        "بازسازی در قرنطینه. خروجی خصوصی روی دیسک حفاظت‌شده باقی خواهد ماند.",
-    ),
+    "recipient": "Replace the age public key. This stops scheduling and sends.",
+    "create": "Save an encrypted local backup and trim older copies.",
+    "schedule": "Scheduled sends turn off.",
+    "cancel": "Stop scheduling and sends. Keep existing backups.",
+    "retention": "Older copies are removed after the next successful backup.",
+    "destination": "Save this private Telegram destination. Scheduled sends turn off.",
+    "enable": "Send encrypted backups to the saved private Telegram chat on each future run.",
+    "disable": "Stop sends. Remove this destination and local token. Revoke the token in BotFather too.",
+    "send": "Create a new encrypted backup and send it to the saved private Telegram chat now.",
+    "rehearse": "Test restore on this separate host. No bot will start. Test data will be removed.",
+    "export": "Restore to private disk on this separate host. Keep the result in quarantine.",
 }
 _RESULTS = {
-    "off": "خاموش",
-    "started": "در حال اجرا یا وقفه",
-    "local": "محلی معتبر",
-    "failed": "ناموفق",
-    "accepted": "پذیرش همهٔ بخش‌ها توسط تلگرام",
-    "uncertain": "تأیید کامل نشد، پیش از تکرار بررسی شود",
+    "off": "Off",
+    "started": "Running or interrupted",
+    "local": "Local copy verified",
+    "failed": "Failed - check disk and database",
+    "accepted": "Telegram accepted all parts",
+    "uncertain": "Unknown - check chat before retry",
 }
 
 
@@ -87,23 +93,24 @@ def _when(stamp: int) -> str:
     return (
         datetime.fromtimestamp(stamp, UTC).strftime("%Y-%m-%d %H:%M UTC")
         if stamp
-        else "—"
+        else "None"
     )
 
 
 def status(state: Path) -> str:
     try:
         plan = _load(state / "backups")
+        interval = f"Every {plan.minutes} min" if plan.minutes else "Off"
         return (
-            f"پشتیبان هر {plan.minutes} دقیقه (۰ خاموش) | نگهداری {plan.keep} نسخه"
-            f" | آخرین اجرا {_when(plan.last)}، {_RESULTS[plan.result]} | بعدی {_when(plan.due)}\n"
-            f"کلید مستقل {'ثبت شده' if plan.recipient else 'ندارد'} | "
-            f"مقصد {'ثبت شده' if plan.sealed else 'ندارد'} | "
-            f"ارسال دوره‌ای {'روشن' if plan.send else 'خاموش'} | "
-            f"آخرین تلاش {_when(plan.sent)}، {_RESULTS[plan.delivery]}"
+            f"Schedule {interval}   Keep {plan.keep} copies\n"
+            f"Last {_when(plan.last)} - {_RESULTS[plan.result]}\n"
+            f"Next {_when(plan.due)}\n"
+            f"Key {'set' if plan.recipient else 'missing'}   Destination {'set' if plan.sealed else 'missing'}\n"
+            f"Scheduled sends {'on' if plan.send else 'off'}\n"
+            f"Last send {_when(plan.sent)} - {_RESULTS[plan.delivery]}"
         )
-    except Exception:  # noqa: BLE001 - پیام پایانه فاقد دادهٔ خصوصی بماند
-        return "خواندن وضعیت پشتیبان ناموفق بود. تنظیمات خصوصی را بررسی کنید."
+    except Exception:  # noqa: BLE001 - never show private settings
+        return "Backup status unknown. Check private settings."
 
 
 def _signer(directory: Path, initialize: bool = False) -> Ed25519PrivateKey:
@@ -197,121 +204,150 @@ def tick(root: Path, project: str, compose: list[str], state: Path) -> None:
         _run(root, project, compose, directory, plan, plan.send)
     except Exception:  # noqa: BLE001 - پیام پایانه فاقد دادهٔ خصوصی بماند
         audit(state, "backup_timer", "unconfirmed")
-        raise RuntimeError("پشتیبان دوره‌ای تأیید نشد") from None
+        raise RuntimeError("Scheduled backup unconfirmed") from None
     audit(state, "backup_timer", "ok")
 
 
-def _destination() -> str:
-    kind = input(
-        "نوع مقصد ۱ کاربر خصوصی، ۲ ربات خصوصی با اجازهٔ ارتباط در هر دو ربات. "
-    ).strip()
-    if kind not in ("1", "2"):
+def _destination() -> Destination:
+    kind = choose(
+        "Private Telegram chat", {"user": "User", "bot": "Bot - allow both bots first"}
+    )
+    token = hidden("Enter the sending bot token.")
+    sender = hidden("Enter the sending bot ID.")
+    chat = hidden("Enter the approved private chat ID.")
+    if chat != hidden("Repeat the private chat ID.") or not all(
+        re.fullmatch("[1-9][0-9]{0,15}", value) for value in (sender, chat)
+    ):
         raise ValueError
     target = Destination(
-        token=hidden("توکن ربات مستقل ارسال"),
-        sender=int(hidden("شناسهٔ عددی ربات فرستنده")),
-        chat=int(hidden("شناسهٔ عددی مقصد خصوصی مجاز")),
-        recipient_bot=hidden("نام کاربری ربات مقصد بدون @") if kind == "2" else "",
+        token=token,
+        sender=int(sender),
+        chat=int(chat),
+        recipient_bot=hidden("Enter the receiving bot name without @.")
+        if kind == "bot"
+        else "",
     )
-    if (kind == "2" and not target.recipient_bot) or target.sender == target.chat:
+    if (kind == "bot" and not target.recipient_bot) or target.sender == target.chat:
         raise ValueError
     if target.token.partition(":")[0] != str(target.sender):
         raise ValueError
-    return _protect(target)
+    return target
 
 
-def _configure(plan: Schedule, directory: Path, option: str) -> None:
-    match option:
-        case "1":
-            recipient = hidden("کلید عمومی age از مسیر مستقل")
-            if not recipient or recipient != hidden("تکرار کلید عمومی age"):
+def _amount(maximum: int) -> int:
+    while True:
+        value = input(f"1 to {maximum} or 0 for Back > ").strip()
+        if value == "0":
+            raise InterruptedError
+        if re.fullmatch("[0-9]{1,7}", value) and 1 <= int(value) <= maximum:
+            return int(value)
+        say("Enter a number in the range shown.", "warn")
+
+
+def _prepare(plan: Schedule, action: str) -> tuple[str, Destination | None]:
+    """Collect inputs without writing. Confirm the actual change under review."""
+    summary = _ACTIONS[action]
+    target = None
+    if action in ("create", "schedule", "enable", "send") and not plan.recipient:
+        say("Set the backup key first.", "warn")
+        raise InterruptedError
+    if action in ("enable", "send") and not plan.sealed:
+        say("Set the private destination first.", "warn")
+        raise InterruptedError
+    match action:
+        case "recipient":
+            recipient = hidden("Enter the independent age public key.")
+            if not recipient or recipient != hidden("Repeat the age public key."):
                 raise ValueError
             plan.recipient = recipient
-            command(["age", "-r", recipient], b"validation")
-            _signer(directory, initialize=True)
             plan.send, plan.minutes, plan.due = False, 0, 0
-            print("signing.pub را مستقل از نسخه برای احراز اصالت نگه دارید.")
-        case "3":
-            unit = input("۱ دقیقه، ۲ ساعت ").strip()
-            minutes = int(input("تناوب عدد صحیح مثبت ")) * {"1": 1, "2": 60}[unit]
-            if minutes <= 0 or not plan.recipient:
-                raise ValueError
-            plan.minutes, plan.due, plan.send = (
-                minutes,
-                int(time.time()) + 60 * minutes,
-                False,
-            )
-        case "4":
+        case "schedule":
+            unit = choose("Repeat every", {"minutes": "Minutes", "hours": "Hours"})
+            factor = 1 if unit == "minutes" else 60
+            plan.minutes, plan.send = _amount(5256000 // factor) * factor, False
+            summary = f"Save locally every {plan.minutes} minutes. " + summary
+        case "cancel":
             plan.send, plan.minutes, plan.due = False, 0, 0
-        case "5":
-            plan.keep = int(input("تعداد نسخه‌های محلی از ۱ تا ۱۰۰۰۰ "))
-        case "6":
-            plan.sealed, plan.send = _destination(), False
-        case "7":
-            if not (plan.minutes and plan.sealed and plan.recipient):
-                raise ValueError
-            _target(plan)
+        case "retention":
+            plan.keep = _amount(10000)
+            summary = f"Keep {plan.keep} local copies. " + summary
+        case "destination":
+            target = _destination()
+            plan.send = False
+        case "enable":
+            if not plan.minutes:
+                say("Set a schedule first.", "warn")
+                raise InterruptedError
+            summary += f" Every {plan.minutes} minutes."
             plan.send = True
-        case "8":
+        case "disable":
             plan.sealed, plan.send = "", False
-        case _:
-            raise ValueError
-    _save(directory, plan)
+    return summary, target
 
 
 def menu(root: Path, project: str, compose: list[str], state: Path) -> None:
     while True:
         before = _load(state / "backups")
-        print(status(state))
-        print(
-            "۱ کلید عمومی  ۲ پشتیبان محلی  ۳ زمان‌بندی یا تغییر  ۴ توقف زمان‌بندی  ۵ نگهداری\n"
-            "۶ ربات و مقصد  ۷ ارسال دوره‌ای  ۸ لغو و حذف مقصد  ۹ ساخت و ارسال دستی\n"
-            "۱۰ اعتبارسنجی آخرین نسخه  ۱۱ تمرین روی میزبان جدا  ۱۲ بازیابی در قرنطینه  ۰ بازگشت\n"
-            "راهنما و پیش‌نیازهای میزبان تازه در deploy/operations/BACKUP.md"
-        )
-        option = input("> ").strip()
-        if option == "0":
+        say(status(state))
+        try:
+            action = choose("Backups - see BACKUP.md for restore", LABELS)
+        except InterruptedError:
             return
         try:
-            if option == "10":
+            if action == "verify":
                 with locked(state):
                     directory = _directory(state)
                     with _existing(directory)[-1].open("rb") as bundle:
                         verify(bundle, (directory / "signing.pub").read_bytes())
                     audit(state, "backup_verify", "ok")
-                    print("اصالت و تمامیت معتبر است. بازیابی را جداگانه بیازمایید.")
+                    say(
+                        "Signature and file verified. Test restore on a separate host.",
+                        "ok",
+                    )
                 continue
-            if option not in _ACTIONS:
-                continue
-            action, summary = _ACTIONS[option]
+            plan = before.model_copy()
+            summary, target = _prepare(plan, action)
             with change(state, "backup_" + action, summary):
                 directory = _directory(state)
-                plan = _load(directory)
-                if plan != before:
-                    print("تنظیم یا وضعیت پشتیبان عوض شده است. دوباره بررسی کنید.")
+                if _load(directory) != before:
+                    say("Backup settings changed. Check them again.", "warn")
                     raise InterruptedError
-                if option in ("2", "9"):
-                    if not plan.recipient or (option == "9" and not plan.sealed):
-                        raise ValueError
-                    _run(root, project, compose, directory, plan, option == "9")
-                elif option in ("11", "12"):
+                if action in ("create", "send"):
+                    _run(root, project, compose, directory, plan, action == "send")
+                    say(
+                        _RESULTS[plan.delivery if action == "send" else plan.result],
+                        "ok",
+                    )
+                elif action in ("rehearse", "export"):
                     if (
                         (directory / "signing.key").exists()
                         or plan.minutes
                         or plan.send
                     ):
                         raise PermissionError
-                    count = recover(state / "recovery", export=option == "12")
-                    print(f"دفترها و سفارش‌ها تطبیق یافتند. تعداد سفارش‌های باز {count}")
+                    count = recover(state / "recovery", export=action == "export")
+                    say(f"Orders and balances match. Open orders {count}.", "ok")
                 else:
-                    _configure(plan, directory, option)
+                    if action == "recipient":
+                        command(["age", "-r", plan.recipient], b"validation")
+                        _signer(directory, initialize=True)
+                        say("Keep signing.pub separate from the backups.", "warn")
+                    elif action == "schedule":
+                        plan.due = int(time.time()) + 60 * plan.minutes
+                    elif action == "destination" and target:
+                        plan.sealed = _protect(target)
+                    elif action == "enable":
+                        _target(plan)
+                    _save(directory, plan)
+                    say("Backup settings saved. Check the schedule.", "ok")
         except InterruptedError:
-            print("لغو شد.")
+            say("Cancelled. No changes saved.", "warn")
         except BlockingIOError:
-            print("عملیات دیگری در جریان است.")
-        except Exception:  # noqa: BLE001 - پیام پایانه فاقد دادهٔ خصوصی بماند
-            print(
-                "عملیات تأیید نشد. پیش‌نیازها، فضای آزاد، آخرین وضعیت و راهنمای بازیابی را بررسی کنید."
+            say("Another task is running. Check again later.", "warn")
+        except Exception:  # noqa: BLE001 - keep backup and destination data private
+            say(
+                "Backup action unconfirmed. Check status, disk space and BACKUP.md before retrying.",
+                "danger",
             )
 
 
@@ -324,14 +360,14 @@ def finish_restore(host: Host, revision: int) -> None:
     if type(revision) is not int or revision < 1:
         raise ValueError
     confirmed = hidden(
-        "پس از تطبیق مستقل مبدأ، تراکنش‌های جدیدتر و نشان‌های مصرف، «تطبیق شد» را وارد کنید."
+        "Type MATCHED only after checking the source, newer transactions and used approvals."
     )
-    if confirmed != "تطبیق شد":
+    if confirmed != "MATCHED":
         raise InterruptedError
     with change(
         host.state,
         "restore_stopped",
-        "با اجازه مالک و پس از گرفتن پشتیبان، توقف مبدأ و بررسی بازپخش، تنها قرنطینه این مقصد رفع شود. فروش متوقف می‌ماند.",
+        "End quarantine here only. Confirm owner approval, backup, source shutdown and replay checks. Sales stay stopped.",
     ):
         verified = host.state / "recovery" / "verified"
         plan = _load(host.state / "backups")
@@ -377,4 +413,4 @@ def finish_restore(host: Host, revision: int) -> None:
         )
         if result != "stopped":
             raise PermissionError
-        print("فروش متوقف است. هیچ سرویسی شروع نشد.")
+        say("Recovery ended. Sales are stopped. No services started.", "ok")

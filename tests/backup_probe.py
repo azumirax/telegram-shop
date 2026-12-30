@@ -124,7 +124,7 @@ def exercise(source: str, target: str) -> None:
             patch.object(
                 Host, "processes", return_value={"postgres": ("running", "healthy")}
             ) as running,
-            patch("deploy.operations.backup.hidden", return_value="تطبیق شد"),
+            patch("deploy.operations.backup.hidden", return_value="MATCHED"),
             patch("deploy.operations.secure.confirm", return_value=True),
             patch("builtins.input", return_value="2"),
         ):

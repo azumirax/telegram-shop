@@ -2,6 +2,8 @@
 
 import io
 import json
+import os
+import re
 import runpy
 import subprocess
 from dataclasses import replace
@@ -13,7 +15,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.ops_private import Command, main
-from deploy.operations import credentials, menu, secure
+from deploy.operations import credentials, display, menu, secure
 from deploy.operations.host import Host, Unavailable, verify_project
 
 
@@ -64,7 +66,7 @@ def test_offline_menu_stops_without_restarting_api(
     with (
         patch("deploy.operations.host.run", side_effect=process),
         patch("deploy.operations.secure.private_terminal", return_value=True),
-        patch("builtins.input", side_effect=("2", "2", "2", "تایید", "5", "0")),
+        patch("builtins.input", side_effect=("3", "2", "2", "YES", "0", "8", "0", "0")),
     ):
         menu.console(host)
     assert stdin == [
@@ -85,7 +87,9 @@ def test_offline_menu_stops_without_restarting_api(
     )
     visible = capsys.readouterr().out
     assert (
-        "توقف فروش" in visible and "راهنمای" in visible and "synthetic" not in visible
+        "Stop sales" in visible
+        and "Help - deploy" in visible
+        and "synthetic" not in visible
     )
     assert "sales_stopped" in (host.state / "events").read_text()
 
@@ -149,7 +153,7 @@ def test_private_value_never_in_argv_history_or_error(
         ) as call,
         patch("deploy.operations.secure.private_terminal", return_value=True),
         patch("deploy.operations.menu.hidden", return_value=value),
-        patch("builtins.input", side_effect=("2", "1", "3", "1", "2", "تایید")),
+        patch("builtins.input", side_effect=("2", "1", "3", "1", "2", "YES")),
     ):
         menu.provider(host)
     assert value not in repr(call.call_args.args)
@@ -176,7 +180,7 @@ def test_live_logs_whitelist_and_concurrency(
     ):
         events = host.events("bot", "5m", "error", follow=True)
         text = next(events)
-        assert "private" not in text and "\x1b" not in text and "متوقف شد" in text
+        assert "private" not in text and "\x1b" not in text and "Bot stopped" in text
         with pytest.raises(KeyboardInterrupt):
             next(events)
     with (
@@ -250,7 +254,13 @@ def test_no_raw_subprocess_failure_or_credential_output(host: Host) -> None:
 
 
 def test_owner_must_confirm_exact_restricted_audience(host: Host) -> None:
-    ready = {**status(), "ready": True, "reasons": []}
+    ready = {
+        **status(),
+        "ready": True,
+        "reasons": [],
+        "products": {"stars": [], "premium": ["rate"]},
+        "policy_revision": 17,
+    }
     with (
         patch.object(Host, "rpc", return_value=ready) as command,
         patch("builtins.input", return_value="4"),
@@ -316,16 +326,17 @@ def test_entry_checks_real_os_role_and_sanitises_menu(
         patch("os.geteuid", return_value=0),
         patch("os.umask"),
         patch("resource.setrlimit"),
+        patch.object(Host, "snapshot", return_value=display.Snapshot()),
         patch("builtins.input", return_value="0"),
     ):
         monkeypatch.setenv("SUDO_UID", "114")
         assert menu.main() == 1
         monkeypatch.setenv("SUDO_UID", "113")
         assert menu.main() == 0
-        assert "تنظیمات محرمانه" not in capsys.readouterr().out
+        assert "Settings" not in capsys.readouterr().out
         monkeypatch.setenv("SUDO_UID", "112")
         assert menu.main() == 0
-        assert "تنظیمات محرمانه" in capsys.readouterr().out
+        assert "Settings" in capsys.readouterr().out
         assert '"actor":112' in (host.state / "events").read_text()
 
 
@@ -375,3 +386,196 @@ def test_private_timer_must_be_able_to_access_python() -> None:
         check(path)
     with patch.object(Path, "resolve", return_value=Path("/usr/bin/python3.12")):
         check(path)
+
+
+def test_local_snapshot_bounded_and_read_only(host: Host) -> None:
+    processes = (
+        b'{"Project":"isolated","Service":"bot","State":"running"}\n'
+        b'{"Project":"isolated","Service":"postgres","State":"running","Health":"healthy"}\n'
+    )
+    for data, expected in [
+        (b"test|23|1", display.Snapshot("running", "test", 23, 1)),
+        (b"test|23|1\nprivate\x1b[31m", display.Snapshot("running")),
+        (b"private|23|1", display.Snapshot("running")),
+    ]:
+        with patch(
+            "deploy.operations.host.run",
+            side_effect=[bytes(host.root), processes, data],
+        ) as read:
+            assert host.snapshot() == expected
+            assert sum(call.kwargs["timeout"] for call in read.call_args_list) <= 2
+            assert all("run" not in call.args[1] for call in read.call_args_list)
+            assert b"BEGIN READ ONLY" in read.call_args.kwargs["data"]
+    with patch("deploy.operations.host.run", side_effect=Unavailable):
+        assert host.snapshot() == display.Snapshot()
+
+
+@pytest.mark.parametrize("columns", [40, 80])
+def test_ansi_and_plain_layout(monkeypatch: pytest.MonkeyPatch, columns: int) -> None:
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    monkeypatch.setenv("TERM", "xterm-256color")
+    data = display.Snapshot("running", "test", 3, 1)
+    with (
+        patch("sys.stdout.isatty", return_value=True),
+        patch("sys.stdout.fileno", return_value=1),
+        patch("os.get_terminal_size", return_value=os.terminal_size((columns, 24))),
+    ):
+        view = display.screen()
+        home = view.home(True, data)
+        controls = view.services(data)
+        assert "\x1b[" in home and "\x1b[" in controls
+        for content in (home, controls, view.home(False, data)):
+            lines = re.sub(r"\x1b\[[0-9;]*m", "", content).splitlines()
+            assert len(lines) < 24 and all(len(line) < columns for line in lines)
+            assert all(line.isascii() for line in lines)
+        assert all(title in home for title, _, _ in display.HOME.values())
+        assert all(
+            label in home
+            for label in ("Running", "Test only", "3 waiting", "1 to check")
+        )
+        assert "Start bot" in controls and "Stop bot" in controls
+        monkeypatch.setenv("NO_COLOR", "")
+        assert "\x1b" not in display.screen().home(True, data)
+        monkeypatch.delenv("NO_COLOR")
+        monkeypatch.setenv("TERM", "dumb")
+        assert "\x1b" not in display.screen().services(data)
+
+
+def test_observer_retries_and_refreshes_without_writes(
+    host: Host, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with (
+        patch.object(Host, "snapshot", return_value=display.Snapshot()) as refresh,
+        patch.object(Host, "operate") as prohibited,
+        patch("builtins.input", side_effect=["2", "5", "6", "R", "0"]),
+    ):
+        menu.console(replace(host, owner=False))
+    assert not prohibited.called and refresh.call_count == 2
+    visible = capsys.readouterr().out
+    assert visible.count("Choose a key shown above.") == 3
+    assert "OBSERVER" in visible and "Unknown" in visible
+    assert "Settings" not in visible and "Backups" not in visible
+
+
+def test_direct_bot_controls_require_explicit_confirmation(
+    host: Host, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with (
+        patch.object(Host, "snapshot", return_value=display.Snapshot()),
+        patch.object(Host, "operate") as operate,
+        patch("deploy.operations.secure.private_terminal", return_value=True),
+        patch(
+            "builtins.input",
+            side_effect=["2", "2", "2", "", "2", "bad", "1", "1", "YES", "0", "0"],
+        ),
+    ):
+        menu.console(host)
+    operate.assert_called_once_with("bot", "start", recreate=True)
+    visible = capsys.readouterr().out
+    assert "Stop Bot." in visible and "Start Bot." in visible
+    assert "cancelled" in (host.state / "events").read_text()
+
+
+def test_only_ready_product_and_policy_version_confirmed(
+    host: Host, capsys: pytest.CaptureFixture[str]
+) -> None:
+    current = {
+        **status(),
+        "ready": True,
+        "reasons": [],
+        "products": {"stars": ["delivery", "private"], "premium": []},
+        "policy_revision": 12,
+    }
+    saved = {**current, "mode": "limited", "revision": 3}
+    with (
+        patch.object(Host, "rpc", side_effect=[status(), current, saved]) as command,
+        patch("deploy.operations.menu.hidden", return_value="123 456"),
+        patch("deploy.operations.secure.private_terminal", return_value=True),
+        patch("builtins.input", side_effect=["4", "1", "YES"]),
+    ):
+        menu.sales(host)
+    request = command.call_args.args[1]
+    assert request["products"] == ["premium"] and request["policy_revision"] == 12
+    visible = capsys.readouterr().out
+    assert visible.isascii() and "private" not in visible and "123" not in visible
+    assert "Ready now - Premium" in visible and "No reliable delivery check" in visible
+
+
+def test_history_and_device_only_show_known_labels(
+    host: Host, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from app.owner_console import RESULTS
+
+    secure.audit(host.state, "private", "private")
+    secure.audit(host.state, "backup_timer", "unconfirmed")
+    menu.history(host)
+    directory = host.root.parent / "shop-phase5-device"
+    with (
+        patch.object(Host, "verify_project"),
+        patch("deploy.operations.host.private_terminal", return_value=True),
+        patch.object(Path, "resolve", return_value=directory),
+        patch.object(Path, "stat", return_value=os.stat_result([0o700] + [0] * 9)),
+        patch("subprocess.Popen") as launch,
+        patch("termios.tcgetattr", return_value=["previous"]),
+        patch("termios.tcsetattr") as restore_tty,
+        patch("deploy.operations.host.select.select", return_value=([1], [], [])),
+        patch(
+            "deploy.operations.host.os.read",
+            side_effect=[
+                b"private\x1b[31m\r\n" + RESULTS["active"].encode() + b"\r\n",
+                b"",
+            ],
+        ),
+    ):
+        launch.return_value.__enter__.return_value.wait.return_value = 0
+        replace(host, device=True).device_action("status")
+    visible = capsys.readouterr().out
+    assert visible.isascii() and "\x1b" not in visible and "private" not in visible
+    restore_tty.assert_called_once()
+    assert "Backup timer" in visible and RESULTS["active"] in visible
+
+
+def test_every_submenu_uses_simple_safe_english_at_40_columns(
+    host: Host, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from deploy.operations import backup
+
+    with (
+        patch("os.get_terminal_size", return_value=os.terminal_size((40, 24))),
+        patch("sys.stdout.fileno", return_value=1),
+        patch("deploy.operations.secure.private_terminal", return_value=True),
+        patch.object(Host, "snapshot", return_value=display.Snapshot()),
+        patch.object(Host, "rpc", return_value=status()),
+        patch("builtins.input", return_value="0"),
+    ):
+        secure.atomic(host.root / ".env", b"SHOP_BOT_TOKEN=private-value\n")
+        for action in (
+            menu.service,
+            menu.sales,
+            menu.provider,
+            menu.device,
+            menu.settings,
+            menu.environment,
+            menu.logs,
+        ):
+            with pytest.raises(InterruptedError):
+                action(host)
+        menu.help_page(host)
+        menu.backup_menu(host)
+        for code in (*menu.ISSUES, "private-value", "متن خام", "\x1b[31m"):
+            menu.issue(code)
+        for summary in backup._ACTIONS.values():
+            assert not secure.confirm(summary)
+    visible = capsys.readouterr().out
+    assert (
+        visible.isascii() and "\x1b" not in visible and "private-value" not in visible
+    )
+    assert max(map(len, visible.splitlines())) < 40
+    assert "Restore in quarantine" in visible and "Check readiness" in visible
+
+
+def test_preview_uses_current_console_without_live_reads() -> None:
+    from scripts.preview_operations import OUTPUT, render
+
+    with patch.object(Host, "snapshot", side_effect=AssertionError):
+        assert render() == OUTPUT.read_text(encoding="utf-8")

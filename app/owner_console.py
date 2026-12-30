@@ -17,6 +17,18 @@ from redis.asyncio import Redis
 from app.config import Settings
 from app.owner_device import DeviceRecord, DeviceStore, Exchange
 
+PROMPTS = {
+    "activate": "Enter the 12-digit code from your own device. Input stays hidden.",
+    "revoke": "Type REVOKE to cancel the owner key, sessions and open request.",
+}
+RESULTS = {
+    "active": "Owner key is active.",
+    "inactive": "No active owner key.",
+    "init": "Private device storage is ready.",
+    "activate": "Key saved. Sign in again to test it.",
+    "revoke": "Key and sessions revoked. Use a trusted device to register again.",
+}
+
 
 @contextmanager
 def _exclusive(directory: Path) -> Iterator[None]:
@@ -50,7 +62,7 @@ def _hidden(prompt: str) -> str:
         raise PermissionError
     with warnings.catch_warnings():
         warnings.simplefilter("error", getpass.GetPassWarning)
-        return getpass.getpass(prompt)
+        return getpass.getpass(prompt + "\n")
 
 
 async def _activate(settings: Settings, digits: str) -> str:
@@ -69,30 +81,23 @@ async def _activate(settings: Settings, digits: str) -> str:
 def run(store: DeviceStore, action: str) -> str:
     if action == "status":
         if store.current().owner_passkeys.get_secret_value():
-            return "کلید مالک فعاله."
-        return "کلید فعالی ندارین."
+            return RESULTS["active"]
+        return RESULTS["inactive"]
     with _exclusive(store.path.parent):
         if action == "init" and not any(store.path.parent.iterdir()):
             _write(store)
-            return "محل ثبت خصوصی آماده شد."
+            return RESULTS["init"]
         settings = store.current()
         if action == "activate" and not settings.owner_passkeys.get_secret_value():
-            code = _hidden(
-                "فقط کد ۱۲ رقمی روی دستگاه خودتون رو وارد کنین. ورودی نمایش داده نمی‌شه. "
-            )
+            code = _hidden(PROMPTS[action])
             keys = asyncio.run(_activate(settings, code))
             _write(store, keys)
-            return "کلید ثبت شد. دوباره وارد پنل بشین و کلید رو امتحان کنین."
+            return RESULTS["activate"]
         if action == "revoke":
-            if (
-                _hidden(
-                    "برای لغو کلید، نشست‌های مالک و درخواست باز، عبارت REVOKE رو وارد کنین. "
-                )
-                != "REVOKE"
-            ):
+            if _hidden(PROMPTS[action]) != "REVOKE":
                 raise ValueError
             _write(store)
-            return "کلید و نشست‌های قبلی باطل شدن. برای ثبت دوباره از دستگاه مطمئن استفاده کنین."
+            return RESULTS["revoke"]
     raise ValueError
 
 
@@ -105,7 +110,7 @@ def main() -> None:
         )
     except (Exception, KeyboardInterrupt):  # noqa: BLE001 - هر خطای کنسول باید بدون داده خصوصی بسته شود.
         raise SystemExit(
-            "درخواست تایید نشد. وضعیت ثبت و مهلت درخواست رو بررسی کنین."
+            "Device change unconfirmed. Check the key and request expiry."
         ) from None
     print(result)
 
