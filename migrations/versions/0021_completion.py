@@ -30,7 +30,7 @@ _COMPLETION = """
                     AND b.detail->>'digest'=i.detail->>'digest'
                     AND b.detail->>'digest'=f.detail->>'digest'
                     AND f.detail->>'request' ~ '^[0-9a-f]{64}$'
-                    AND (a.detail='{}'::jsonb OR (
+                    AND ((a.id <= LEGACY_MAX AND a.detail='{}'::jsonb) OR (
                          a.detail->>'digest'=b.detail->>'digest' AND
                          a.detail->>'request'=f.detail->>'request'))
                     AND b.id<c.id AND c.id<i.id AND i.id<a.id AND a.id<f.id
@@ -82,7 +82,14 @@ def upgrade() -> None:
         raise RuntimeError("Separate owner database")
     op.execute("""CREATE UNIQUE INDEX shop_completion ON shop.fragment_audit(order_id)
                   WHERE reason='customer_completion'""")
-    _guard(_COMPLETION)
+    # Bound empty historical acceptances to events that already exist.
+    # The numeric cutoff travels with the function in database backups.
+    cutoff = op.get_bind().scalar(
+        text(
+            "SELECT COALESCE(max(id),0) FROM shop.fragment_audit WHERE reason='accepted'"
+        )
+    )
+    _guard(_COMPLETION.replace("LEGACY_MAX", str(int(cutoff or 0))))
 
 
 def downgrade() -> None:

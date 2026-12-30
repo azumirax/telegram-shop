@@ -329,7 +329,7 @@ def test_existing_price_engine_receives_sum_and_single_fee() -> None:
         patch(
             "app.fragment_review._now", return_value=datetime.fromtimestamp(NOW, UTC)
         ),
-        patch("app.fragment_review._risk", return_value=(900, False)) as risk,
+        patch("app.fragment_review._risk", return_value=(900, False, None)) as risk,
     ):
         result = asyncio.run(_review(orders))
         assert risk.await_args is not None

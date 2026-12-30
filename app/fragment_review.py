@@ -95,7 +95,9 @@ async def _preview(intents: Intents, review: InvoiceReview) -> int | None:
             offer = Offer(
                 nano, review.fee_nanoton, review.fee_limit_nanoton, stock.estimate(nano)
             )
-            total, _ = await _risk(db, version.active(), stock, review.product, offer)
+            total, _, _ = await _risk(
+                db, version.active(), stock, review.product, offer
+            )
         except (ConflictError, ValueError):
             # نبود ظرفیت، حاشیه سود یا مجوز خدمت، قیمت تومانی را می‌بندد.
             return None
