@@ -483,7 +483,7 @@ def test_only_ready_product_and_policy_version_confirmed(
         **status(),
         "ready": True,
         "reasons": [],
-        "products": {"stars": ["delivery", "private"], "premium": []},
+        "products": {"stars": ["rate", "private"], "premium": []},
         "policy_revision": 12,
     }
     saved = {**current, "mode": "limited", "revision": 3}
@@ -498,7 +498,7 @@ def test_only_ready_product_and_policy_version_confirmed(
     assert request["products"] == ["premium"] and request["policy_revision"] == 12
     visible = capsys.readouterr().out
     assert visible.isascii() and "private" not in visible and "123" not in visible
-    assert "Ready now - Premium" in visible and "No reliable delivery check" in visible
+    assert "Ready now - Premium" in visible and "No fresh TON rate" in visible
 
 
 @pytest.mark.parametrize(
