@@ -336,7 +336,8 @@ function decide(item: Order, action: 'approve' | 'reject') {
       @sending="sending" @uncertain="unconfirmed" @rejected="uncertain = undefined"
       @unauthorized="emit('unauthorized')" />
     <template v-else-if="data && form">
-      <div v-if="data.paused" class="warning mb-4 split flex-wrap">
+      <div v-if="data.setup" class="warning mb-4">فروش و پرداخت بسته‌ست. فقط تنظیمات و سند تأمین واقعی رو با دقت ثبت کنین.</div>
+      <div v-else-if="data.paused" class="warning mb-4 split flex-wrap">
         <span>پرداخت تازه فرگمنت متوقفه · {{ reason }} پیگیری‌های قبلی ادامه دارن.
           <template v-if="data.trial && data.cause !== 'unconfigured'">ارسال تازه تون هم متوقفه.</template>
           <template v-if="!configured && data.cause === 'manual'">ازسرگیری فعلا فقط روی ارسال تون اثر داره.</template>
@@ -367,7 +368,7 @@ function decide(item: Order, action: 'approve' | 'reject') {
           </div>
           <p v-if="!configured" class="hint mt-3">برای خرید مستقیم، محدودیت‌ها، توقف خودکار و حداقل یک خدمت رو تکمیل کنین.
             ثبت هر بخش جداست. شروع پرداخت به تایید جداگانه نیاز داره.</p>
-          <p v-else-if="data.paused" class="hint mt-3">تنظیمات کامل شده. برای شروع، وضعیت توقف رو بررسی و ازسرگیری رو جدا تایید کنین.</p>
+          <p v-else-if="data.paused && !data.setup" class="hint mt-3">تنظیمات کامل شده. برای شروع، وضعیت توقف رو بررسی و ازسرگیری رو جدا تایید کنین.</p>
           <div class="actions"><button class="btn white" @click="overview('products')">رفتن به خدمات و قیمت فروش</button></div>
         </section>
         <div v-if="tab === 'overview' || tab === 'wallet'" class="stats">

@@ -90,7 +90,7 @@ export interface SalesMemory {
 export interface SalesReport {
   ready: boolean; completed: SalesSection[]
   products?: Partial<Record<'stars' | 'premium', boolean>>
-  trial: boolean; sales_revision?: string; connected: boolean; revision: string; paused: boolean; cause: string; at: string | null
+  trial: boolean; setup?: boolean; sales_revision?: string; connected: boolean; revision: string; paused: boolean; cause: string; at: string | null
   stock: { nano: string; held: string; cost: string }
   used: Record<typeof periods[number], string>; value: Policy; orders: Order[]
   history: { at: string; revision: string; action: string; reason: string; value: Policy; paused: boolean

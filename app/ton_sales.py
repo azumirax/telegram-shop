@@ -111,6 +111,7 @@ async def add_stock(
     terms: dict[str, str] | None = None,
 ) -> None:
     from app.fragment_policy import LIVE_WALLET, PURCHASE_WALLET
+    from app.sales_mode import control
 
     if (
         confirmed is not True
@@ -118,7 +119,11 @@ async def add_stock(
             actor != shop.trial_owner_id
             and wallet not in (PURCHASE_WALLET, LIVE_WALLET)
         )
-        or (wallet == LIVE_WALLET and not shop.production_allowed)
+        or (
+            wallet == LIVE_WALLET
+            and not shop.production_allowed
+            and (not terms or not (await control(db)).preparing_market(shop))
+        )
         or type(source) is not bytes
         or len(source) != 32
         or any(type(v) is not int or not 0 < v < 2**63 for v in (nano, cost))

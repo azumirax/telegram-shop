@@ -31,6 +31,15 @@ class Control:
     audience: list[int]
     quarantine: bool
 
+    def preparing_market(self, shop: Shop) -> bool:
+        """فقط تنظیم دفتر تجاری در توقف صریح، بدون مجوز خرج یا پذیرش سفارش."""
+        return (
+            self.mode == "stopped"
+            and not self.quarantine
+            and not shop.production_allowed
+            and shop.market_setup
+        )
+
     def scope(self, shop: Shop, uid: int) -> Scope:
         access = AccessPolicy(shop.owner_id, shop.manager_id)
         trial = self.mode == "test" and access.may_test(uid, self.manager_id)

@@ -118,9 +118,11 @@ async def _scope(
     shop: Shop, db: AsyncConnection, body: Change | None = None
 ) -> tuple[bool, int]:
     state = await control(db)
-    trial = not shop.production_allowed or state.mode == "test"
+    setup = state.preparing_market(shop)
+    trial = state.mode == "test" or (not shop.production_allowed and not setup)
     if body and (
         state.quarantine
+        or (setup and body.action not in ("configure", "supply"))
         or body.trial != trial
         or (
             body.sales_revision != state.revision
@@ -250,6 +252,7 @@ async def report(
         draft = version.draft()
         return {
             "trial": trial,
+            "setup": not trial and not shop.production_allowed,
             "sales_revision": str(revision),
             "connected": False,
             "revision": str(version.revision),

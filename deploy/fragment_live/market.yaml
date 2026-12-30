@@ -27,6 +27,9 @@ x-market-env: &environment
   SHOP_DATA_KEY: ${SHOP_DATA_KEY:?}
 
 services:
+  api:
+    environment:
+      SHOP_MARKET_SETUP: "true"
   market-authority:
     <<: *service
     mem_limit: 160m

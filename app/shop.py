@@ -112,12 +112,14 @@ class Shop:
         *,
         trial_owner_id: int = 0,
         production_allowed: bool = False,
+        market_setup: bool = False,
     ):
         self.engine = engine
         self._base = AccessPolicy(owner_id, manager_id)
         self.owner_id = owner_id
         self.manager_id = manager_id
         self.production_allowed = production_allowed
+        self.market_setup = market_setup
         self.trial_owner_id = trial_owner_id if trial_owner_id == owner_id else 0
         self._owner_name = _clean(owner_name, 1, 64)
         self._manager_name = _clean(manager_name, 1, 64)

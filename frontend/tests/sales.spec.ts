@@ -74,6 +74,15 @@ async function backup(page: Page) {
   await button(page, 'تایید با رمز و کد برنامه').click()
 }
 
+test('stopped market setup labels the real book and prevents resume', async ({ page }) => {
+  const mock = await fixture(page)
+  Object.assign(mock.report, { trial: false, sales_revision: '22', setup: true, paused: true })
+  await open(page)
+  await expect(page.getByText(/فقط تنظیمات و سند تأمین واقعی/)).toBeVisible()
+  await expect(button(page, 'ازسرگیری پرداخت‌ها')).toHaveCount(0)
+  expect(mock.requests).toEqual([])
+})
+
 test('sales deep links request only the chosen order and never replay status on reload', async ({ page }) => {
   const mock = await fixture(page)
   await open(page, '/' + id + '/status')

@@ -23,6 +23,7 @@ class Settings(BaseSettings):
     trial_owner_id: int = Field(default=0, ge=0, lt=2**52, repr=False)
     ton_trial_receiver: str = Field(default="", repr=False)
     production_allowed: bool = False
+    market_setup: bool = False
     manager_id: int = Field(default=0, ge=0, lt=2**52, repr=False)
     owner_name: str = Field(default="مالک", min_length=1, max_length=64)
     manager_name: str = Field(default="مدیر", min_length=1, max_length=64)
@@ -59,6 +60,7 @@ class Settings(BaseSettings):
             self.owner_name,
             self.manager_name,
             production_allowed=self.production_allowed,
+            market_setup=self.market_setup and self.environment == "staging",
             trial_owner_id=self.trial_owner_id
             if self.environment == "staging" and not self.production_allowed
             else 0,
