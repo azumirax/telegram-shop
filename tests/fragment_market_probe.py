@@ -11,22 +11,22 @@ from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from typing import cast
 from unittest.mock import Mock, patch
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from aiogram import Dispatcher
-from fragment_customer_probe import FAST, NEW, Customer, configure
+from fragment_customer_probe import FAST, NEW, Customer, configure, trial
 from pydantic import SecretStr
 from redis.asyncio import Redis
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from app import fragment_api, orders
+from app import fragment_api, orders, wallet
 from app.appearance import BUTTONS, MESSAGES
 from app.bot import Worker
 from app.config import Settings
 from app.customers import Customers
-from app.fragment_fulfilment import Chain, Delivery, Market, Plan
+from app.fragment_fulfilment import Chain, Market, Plan
 from app.fragment_intents import Intents
 from app.fragment_sales import Offer
 from app.fragment_source import Invoice, Product
@@ -42,6 +42,7 @@ from app.fragment_source.session import Identity, ServerSession
 from app.orders import Stage
 from app.private_data import PrivateData
 from app.sales_admin import command
+from app.shop import ConflictError
 
 DEST = "0:" + "12" * 32
 TARGET = "ordinary_friend"
@@ -75,6 +76,9 @@ class Local:
         self.numeric = True
         self.wrong = False
         self.seqno = 7
+        self.rate_at = 0
+        self.quotes = 0
+        self.rate = 4000
 
     async def _price_locked(self, product: Product, *, customer: bool = False) -> int:
         assert customer and product.kind == "premium"
@@ -153,12 +157,26 @@ class Local:
         ref = str(fields["id"])
         assert self.settled and ref not in self.reports and ref in self.references
         self.reports.add(ref)
-        return json.dumps({"id": ref, "ok": True}).encode()
+        return json.dumps(
+            {
+                "id": "wrong" if self.wrong else ref,
+                "ok": True,
+                "pending": not self.received,
+            }
+        ).encode()
 
     async def price(self, product: Product, nano: int) -> tuple[Offer, int]:
-        return Offer(nano, 500000, 5000000, (nano + 299999) // 300000), int(
-            time.time()
-        ) + 90
+        self.quotes += 1
+        observed = self.rate_at or int(time.time())
+        return Offer(
+            nano,
+            500000,
+            5000000,
+            (nano * self.rate + 10**9 - 1) // 10**9,
+            "omniston+swapwallet",
+            observed,
+            str(self.rate),
+        ), observed + 300
 
     async def preflight(
         self, invoice: Invoice, expected: InvoiceExpectation
@@ -213,21 +231,6 @@ class Local:
             Chain(digest("from" + ref), digest("to" + ref), signed_body, 490000)
             if self.settled
             else None
-        )
-
-    async def delivery(self, expected: InvoiceExpectation) -> Delivery | None:
-        if not self.received:
-            return None
-        return Delivery(
-            expected.payment,
-            expected.req_id,
-            expected.product,
-            expected.telegram_id + int(self.wrong)
-            if expected.telegram_id is not None
-            else None,
-            digest("delivery" + expected.req_id),
-            True,
-            recipient_hash=digest("another" if self.wrong else expected.recipient),
         )
 
 
@@ -312,9 +315,29 @@ async def exercise(engine: AsyncEngine) -> None:
             return await orders.cancel(action, key)
 
     async def confirm(key: UUID) -> Stage:
-        fresh = await market().quote(Product("stars", TARGET, 50), myself=None)
+        sales = market().worker().sales
         async with Customers(shop, c.bot).action(FAST) as action:
-            return await market().worker().sales.confirm(action, key, proposal=fresh)
+            sale = await sales.read(action, key)
+        if sale.order.state == Stage.QUOTED:
+            await market().verify(sale)
+        async with Customers(shop, c.bot).action(FAST) as action:
+            return await sales.confirm(action, key, verified=sale)
+
+    async def deadline(key: UUID) -> datetime:
+        async with engine.connect() as db:
+            row = (
+                await db.execute(
+                    text("""
+                SELECT o.created_at,o.expires_at,e.detail->'pricing' AS pricing
+                FROM shop.orders o JOIN shop.order_events e ON o.id=e.order_id
+                WHERE o.id=:id AND e.state='quoted'
+            """),
+                    {"id": key},
+                )
+            ).one()
+        assert row.expires_at - row.created_at == timedelta(seconds=60)
+        assert row.pricing["rate_toman"] == "4000" and row.pricing["cost"] == 20502
+        return cast(datetime, row.expires_at)
 
     def future() -> datetime:
         return datetime.now(UTC) + timedelta(minutes=5)
@@ -324,21 +347,74 @@ async def exercise(engine: AsyncEngine) -> None:
         await quote()
         await c.click("sv_cancel")
         assert await balance() == start and not local.references
+        unchecked = await quote()
+        async with Customers(shop, c.bot).action(FAST) as account:
+            try:
+                await market().worker().sales.confirm(account, unchecked)
+            except ConflictError:
+                pass
+            else:
+                raise AssertionError
+        # حذف شناسه‌ای که در پیشنهاد وجود داشت، با ثابت ماندن توکن مجاز نیست.
+        local.numeric = False
+        await c.click("sv_confirm")
+        local.numeric = True
+        assert await balance() == start and not local.references
         await quote(units=5000)
         assert c.dialog.service_step == "short" and "sv_confirm" not in c.dialog.issued
         assert not local.references and await balance() == start
-        await quote()
+        await wallet.manual_credit(
+            trial(engine, FAST), FAST, FAST, uuid4(), 300000, uuid4().hex, "آزمون"
+        )
+        start = await balance()
+        expired = await quote()
+        end = await deadline(expired)
+        with (
+            patch("app.wallet._now", return_value=end),
+            patch("app.orders._now", return_value=end),
+        ):
+            await c.click("sv_confirm")
+        assert "sv_renew" in c.dialog.issued and await balance() == start
+        assert await confirm(expired) == Stage.EXPIRED
+        # نرخ در کمتر از یک ثانیه منقضی می‌شود. مهلت خود مشتری همچنان ۶۰ ثانیه است.
+        issued = datetime.now(UTC) - timedelta(minutes=2)
+        local.rate_at = int(issued.timestamp()) - 299
+        with (
+            patch("app.fragment_sales._now", return_value=issued),
+            patch("app.wallet._now", return_value=issued),
+        ):
+            await c.click("sv_renew")
+        assert c.key != expired
+        end = await deadline(c.key)
         assert (
             MESSAGES["fg_confirm_debit"].plain in c.bot.body
             and "@" + TARGET in c.bot.body
         )
-        key = await c.accept(0)
+        count = local.quotes
+        instant = end - timedelta(microseconds=1)
+        local.rate = 4000000
+        with (
+            patch("app.fragment_sales._now", return_value=instant),
+            patch("app.wallet._now", return_value=instant),
+            patch("app.orders._now", return_value=instant),
+            patch("app.fragment_sales._direct_price", side_effect=AssertionError),
+        ):
+            key = await c.accept(0)
         after = await balance()
-        assert after < start and not local.references
+        assert start - after == 30605 and not local.references
+        assert await confirm(key) == Stage.RESERVED
+        # گذشته بودن مهلت و قطع منبع نرخ در صف، اعتبار برداشت قطعی را عوض نمی‌کند.
         restart()
         first = market().worker()
         other = market().worker()
-        await asyncio.gather(first.process(key), other.process(key))
+        with (
+            patch.object(local, "price", side_effect=OSError),
+            patch("app.fragment_sales._direct_price", side_effect=AssertionError),
+        ):
+            await asyncio.gather(first.process(key), other.process(key))
+        assert local.quotes == count
+        local.rate_at = 0
+        local.rate = 4000
         assert len(local.sent) == len(local.references) == 1 and not local.reports
         assert await cancel(key) == Stage.UNKNOWN
         assert await other.process(key) == Stage.UNKNOWN and await balance() == after
@@ -385,13 +461,19 @@ async def exercise(engine: AsyncEngine) -> None:
         await quote("premium", 3, myself=True)
         second = await c.accept(0)
         local.received = True
-        assert await other.process(second) == Stage.DELIVERED
+        local.settled = False
+        assert await other.process(second) == Stage.UNKNOWN
+        local.settled = True
         assert (
-            list(await asyncio.gather(first.process(key), other.process(key)))
+            list(await asyncio.gather(first.process(second), other.process(second)))
             == [Stage.DELIVERED] * 2
         )
+        # پایان صفحه برای سفارش اول کافی نیست؛ فقط پیگیری همان شناسه مجاز است.
+        assert await first.process(key) == Stage.UNKNOWN
+        assert len(local.reports) == 2
         await c.click("sv_track")
-        assert c.dialog.service_step == "receipt"
+        assert c.dialog.service_step == "receipt" and "support" in c.dialog.issued
+        assert "سفارش شما انجام شد" in c.bot.body and str(second) not in c.bot.body
         local.reject = True
         before = await balance()
         await quote()
@@ -431,7 +513,23 @@ async def exercise(engine: AsyncEngine) -> None:
                         "SELECT count(*) FROM shop.order_results WHERE fee_units=490000 AND profit>0"
                     )
                 )
-                == 4
+                == 3
+            )
+            assert (
+                await db.scalar(
+                    text("""
+                SELECT count(*) FROM shop.order_results r
+                JOIN shop.order_events e USING(order_id)
+                JOIN shop.fragment_audit a USING(order_id)
+                WHERE e.state='delivered' AND a.reason='customer_completion'
+                  AND a.detail->>'policy'='chain_and_accepted'
+                  AND a.detail->>'independent_receipt'='false'
+                  AND (e.detail->'earnings'->>'inventory_gain')::bigint > 0
+                  AND (e.detail->'earnings'->>'inventory_gain')::bigint
+                    + (e.detail->'earnings'->>'sale_profit')::bigint = r.profit
+            """)
+                )
+                == 3
             )
             assert not await db.scalar(
                 text("SELECT EXISTS(SELECT FROM shop.journal WHERE NOT sandbox)")
@@ -507,9 +605,9 @@ async def exercise(engine: AsyncEngine) -> None:
             await fragment_api.status(
                 Mock(), Mock(actor_id=NEW), fragment_api.Lookup(order_id=mismatch)
             )
-        assert await first.process(mismatch) == Stage.DELIVERED
-        assert await balance() == charged and len(local.sent) == 5
-        print("۵ تحویل، رقابت لغو، توقف پیش از ارسال، برگشت قطعی و کنترل تطبیق گیرنده")
+        assert await first.process(mismatch) == Stage.UNKNOWN
+        assert await balance() == charged and len(local.sent) == len(local.reports) == 5
+        print("۳ تسویه، دو گزارش نامطمئن، مهلت ۶۰ ثانیه، رقابت لغو و برگشت قطعی")
     finally:
         await c.bot.session.close()
 

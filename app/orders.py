@@ -99,6 +99,7 @@ async def create_order(
     *,
     sandbox: bool,
     payment_id: UUID | None = None,
+    pricing: dict[str, str | int] | None = None,
 ) -> Order:
     if type(total) is not int or total <= 0 or (action.profile.trial and not sandbox):
         raise ValueError("Invalid terms")
@@ -118,7 +119,13 @@ async def create_order(
             "expires": expires,
         },
     )
-    await _event(action.db, key, Stage.QUOTED, "quote")
+    await _event(
+        action.db,
+        key,
+        Stage.QUOTED,
+        "quote",
+        detail={"pricing": pricing} if pricing else None,
+    )
     return await get_order(action, key)
 
 
@@ -232,6 +239,7 @@ async def finish(
     fee: int,
     fee_units: int,
     breakdown: dict[str, int] | None = None,
+    earnings: dict[str, int] | None = None,
 ) -> Stage:
     if (
         order.user_id != action.profile.user_id
@@ -265,7 +273,10 @@ async def finish(
         order,
         stage,
         reason,
-        detail={"breakdown": breakdown} if breakdown else None,
+        detail={
+            **({"breakdown": breakdown} if breakdown else {}),
+            **({"earnings": earnings} if earnings else {}),
+        },
     )
     if paid and not delivered:
         await post_trade(

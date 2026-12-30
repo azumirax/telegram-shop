@@ -3,10 +3,9 @@
 import asyncio
 import os
 import secrets
-import time
 from contextlib import nullcontext
 from dataclasses import asdict
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock, patch
@@ -21,14 +20,14 @@ from receipt_flow_probe import _WHITE
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from app import fragment_api, wallet
+from app import fragment_api, orders, wallet
 from app.appearance import BUTTONS
 from app.bot import __main__ as startup
 from app.config import Settings
 from app.customers import Customers
 from app.fragment_fulfilment import Market
 from app.fragment_intents import Intents
-from app.fragment_policy import LIVE_WALLET
+from app.fragment_policy import LIVE_WALLET, current, save
 from app.fragment_source import Product
 from app.fragment_source.service import Service
 from app.fragment_source.session import ServerSession
@@ -113,7 +112,7 @@ async def exercise(engine: AsyncEngine) -> None:
         sandbox=False,
     )
     calls = []
-    problems: dict[str, list[str]] = {"stars": [], "premium": ["delivery"]}
+    problems: dict[str, list[str]] = {"stars": [], "premium": ["recipient"]}
 
     async def broker(request: dict[str, Any]) -> dict[str, object]:
         action = request["action"]
@@ -124,9 +123,16 @@ async def exercise(engine: AsyncEngine) -> None:
             item = Product(**request["product"])
             if problems[item.kind]:
                 raise OSError
-            return asdict(await boundary.quote(item, myself=request["myself"])) | {
-                "observed_until": int(time.time()) + 5
-            }
+            return asdict(await boundary.quote(item, myself=request["myself"]))
+        if action == "verify":
+            key = UUID(request["key"])
+            async with engine.begin() as db:
+                account = await orders.worker_account(db, key)
+                sale = await boundary.worker().sales.read(account, key)
+            if "recipient" in problems[sale.product.kind]:
+                raise OSError
+            await boundary.verify(sale)
+            return {"key": str(key), "verified": True}
         return {"stage": await boundary.worker().process(UUID(request["key"]))}
 
     revision = 1
@@ -214,8 +220,14 @@ async def exercise(engine: AsyncEngine) -> None:
         assert staff.dialog.page == "quote"
         await staff.click("get_card")
         assert "4242" not in staff.bot.body
-        await staff.click("sv_resume")
-        await staff.click("sv_quote")
+        late = datetime.now(UTC) + timedelta(minutes=2)
+        with (
+            patch("app.wallet._now", return_value=late),
+            patch("app.orders._now", return_value=late),
+        ):
+            await staff.click("sv_resume")
+        assert staff.key == abandoned and "sv_renew" in staff.dialog.issued
+        await staff.click("sv_renew")
         assert staff.key != abandoned
         stale = staff.tap("sv_confirm")
         await mode("test")
@@ -266,7 +278,7 @@ async def exercise(engine: AsyncEngine) -> None:
             and denied["revision"] == revision
             and denied["mode"] == "stopped"
         )
-        problems.update(stars=[], premium=["delivery"])
+        problems.update(stars=[], premium=["recipient"])
         await mode("limited")
         buyer.bot.joined = False
         await buyer.say(BUTTONS["services"].label)
@@ -278,6 +290,8 @@ async def exercise(engine: AsyncEngine) -> None:
             and "fg_buy_premium" not in buyer.dialog.issued
         )
         before_credit = await quote(buyer)
+        count = calls.count("quote")
+        problems.update(stars=["rate"])
         assert "fg_pay" not in buyer.dialog.issued
         async with Customers(shop, buyer.bot).action(FAST) as a:
             assert not a.profile.eligible and not (await wallet.statement(a)).balance
@@ -346,22 +360,53 @@ async def exercise(engine: AsyncEngine) -> None:
         )
         await buyer.click("track")
         await buyer.click("sv_resume")
-        await buyer.click("sv_quote")
         live = buyer.key
-        assert live != before_credit
+        assert live == before_credit and calls.count("quote") == count
+        assert "fg_pay" in buyer.dialog.issued and calls.count("verify") == 1
         assert "آزمایشی" not in buyer.bot.body and not local.sent
+        # حتی تغییر قیمت به مبلغی بیش از مانده نباید این پیش‌فاکتور را تغییر دهد.
+        async with engine.begin() as db:
+            prior = await current(db, sandbox=False)
+            direct = prior.active().direct
+            updated = direct.model_copy(
+                update={
+                    "stars": direct.stars.model_copy(update={"floor_toman": 200000})
+                }
+            )
+            await save(
+                db,
+                NEW,
+                prior,
+                "configure",
+                "آزمون",
+                section="direct",
+                value=updated,
+                change_id=uuid4(),
+            )
         await buyer.click("fg_pay")
         await delivered(live)
+        assert calls.count("quote") == count and calls.count("verify") == 2
+        async with Customers(shop, buyer.bot).action(FAST) as a:
+            assert (await wallet.statement(a)).balance == 150000 - 30605
         report = await fragment_api.report(shop, NEW)
         assert not report["trial"]
-        assert {i["id"]: i["state"] for i in cast(list[Any], report["orders"])} == {
-            str(live): "delivered",
-            str(before_credit): "cancelled",
-        }
+        (result,) = cast(list[Any], report["orders"])
+        assert result["id"] == str(live) and result["state"] == "delivered"
+        assert result["completion"] == "chain_and_accepted"
+        assert result["pricing"]["rate_source"] == "omniston+swapwallet"
+        assert result["pricing"]["rate_toman"] == "4000"
+        earnings = result["earnings"]
+        assert int(result["profit"]) == int(earnings["sale_profit"]) + int(
+            earnings["inventory_gain"]
+        )
         await buyer.say(BUTTONS["orders"].label)
         await buyer.click("fg_history")
         await buyer.say(str(live))
-        assert buyer.dialog.service_step == "receipt" and str(live) in buyer.bot.body
+        assert buyer.dialog.service_step == "receipt"
+        assert (
+            "سفارش شما انجام شد" in buyer.bot.body and str(live) not in buyer.bot.body
+        )
+        assert "support" in buyer.dialog.issued
         problems.update(stars=["rate"], premium=[])
         await mode("public")
         await buyer.say(BUTTONS["services"].label)
@@ -369,7 +414,7 @@ async def exercise(engine: AsyncEngine) -> None:
             "fg_buy_premium" in buyer.dialog.issued
             and "fg_buy_stars" not in buyer.dialog.issued
         )
-        problems.update(stars=[], premium=["delivery"])
+        problems.update(stars=[], premium=["recipient"])
         await buyer.say(BUTTONS["services"].label)
         await buyer.click("fg_buy_stars")
         await buyer.say("5000")
@@ -379,9 +424,9 @@ async def exercise(engine: AsyncEngine) -> None:
         await buyer.click("card")
         await buyer.say("300000")
         assert buyer.dialog.resume_sale
-        problems.update(stars=["rate"], premium=[])
+        problems.update(stars=["recipient"], premium=[])
         await buyer.click("get_card")
-        assert calls[-1] == "quote"
+        assert calls[-1] == "verify"
         async with engine.connect() as db:
             assert (
                 await db.scalar(

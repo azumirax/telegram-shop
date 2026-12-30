@@ -3,6 +3,7 @@
 import asyncio
 from dataclasses import dataclass
 from hashlib import sha256
+from math import ceil
 from typing import Protocol
 from uuid import UUID
 
@@ -30,6 +31,7 @@ class MarketPort(Protocol):
     def sandbox(self) -> bool: ...
     def worker(self) -> "Dispatcher": ...
     async def quote(self, product: Product, *, myself: int | None) -> Proposal: ...
+    async def verify(self, sale: Sale) -> None: ...
     async def process(self, worker: "Dispatcher", key: UUID) -> Stage: ...
     async def follow(self, worker: "Dispatcher", key: UUID) -> Stage: ...
 
@@ -88,6 +90,14 @@ async def settle(account: CustomerAction, sale: Sale, proof: bytes, paid: int) -
     stock = await inventory(db, sale.wallet)
     cost, fee = stock.expense(sale.nano, paid)
     detail = await allocate(db, sale.wallet, cost, fee)
+    earnings = None
+    if sale.recipient:
+        # ارزش موجودی مصرف‌شده با نرخ زمان صدور و کارمزد واقعی؛ بدون تماس با منبع.
+        replacement = ceil(sale.offer.replacement_cost(sale.nano + paid))
+        earnings = {
+            "sale_profit": sale.order.total - replacement,
+            "inventory_gain": replacement - cost - fee,
+        }
     await audit(db, sale.order.user_id, sale.order.id, "delivered")
     return await orders.finish(
         account,
@@ -99,6 +109,7 @@ async def settle(account: CustomerAction, sale: Sale, proof: bytes, paid: int) -
         fee=fee,
         fee_units=paid,
         breakdown=detail,
+        earnings=earnings,
     )
 
 
@@ -118,7 +129,12 @@ async def lookup_allowed(db: AsyncConnection, key: UUID) -> bool:
     )
 
 
-async def wallet_busy(db: AsyncConnection, wallet: UUID = PURCHASE_WALLET) -> bool:
+async def wallet_busy(
+    db: AsyncConnection,
+    wallet: UUID = PURCHASE_WALLET,
+    *,
+    recovering: UUID | None = None,
+) -> bool:
     """زیر قفل سیاست. فقط مصرف قطعی شماره کیف انتظار برای محصول را مستقل می‌کند."""
     return bool(
         await db.scalar(
@@ -126,7 +142,7 @@ async def wallet_busy(db: AsyncConnection, wallet: UUID = PURCHASE_WALLET) -> bo
         SELECT EXISTS (
             SELECT FROM shop.fragment_sales s JOIN shop.orders o ON o.id=s.order_id
             WHERE s.wallet=:wallet AND (
-                (o.state='reserved' AND EXISTS (
+                (o.state='reserved' AND o.id IS DISTINCT FROM CAST(:recovering AS uuid) AND EXISTS (
                     SELECT FROM shop.fragment_audit a WHERE a.order_id=o.id AND a.reason='preparing'
                 )) OR (o.state='unknown' AND NOT EXISTS (
                     SELECT FROM shop.order_events e
@@ -149,7 +165,7 @@ async def wallet_busy(db: AsyncConnection, wallet: UUID = PURCHASE_WALLET) -> bo
             )
         )
         """),
-            {"wallet": wallet, "name": str(wallet)},
+            {"wallet": wallet, "name": str(wallet), "recovering": recovering},
         )
     )
 
@@ -396,9 +412,7 @@ class Dispatcher:
             if sale.order.state == Stage.RESERVED:
                 # امضا تنها بعد از ثبت unknown مجاز است و دوباره همین ردیف را قفل می‌کند.
                 scope = (await control(db)).scope(self.shop, sale.order.user_id)
-                if await _now(db) >= sale.order.expires_at:
-                    await release(account, sale, "expired")
-                elif (
+                if (
                     not scope.enabled
                     or scope.sandbox != sale.order.sandbox
                     or scope.revision != sale.sales_revision

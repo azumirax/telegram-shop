@@ -5,7 +5,6 @@ import os
 import secrets
 import time
 from dataclasses import asdict, replace
-from hashlib import sha256
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 from uuid import uuid4
@@ -15,12 +14,11 @@ from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app import fragment_provider as provider
-from app.fragment_fulfilment import Delivery, Market, delivery_recipient
-from app.fragment_policy import LIVE_WALLET, Limits
-from app.fragment_sales import Offer, Proposal, Recipient, offer_total
+from app.fragment_fulfilment import Market
+from app.fragment_policy import OFF, Limits, Policy
+from app.fragment_sales import Offer, Proposal, Recipient, direct_total
 from app.fragment_source import Product
 from app.fragment_source.connection import Unavailable
-from app.fragment_source.inspection import InvoiceExpectation
 from app.orders import Stage
 from app.shop import Shop
 from app.ton_sales import Stock
@@ -84,9 +82,16 @@ def test_real_market_requires_configured_peer_and_separates_follow() -> None:
         quote = Proposal(
             product,
             Recipient("example", 123),
-            Offer(2_100_000_000, 500_000, 750_000, 500000),
-            2**40,
-            int(time.time()) + 5,
+            Offer(
+                2_100_000_000,
+                500_000,
+                750_000,
+                420000,
+                "omniston+swapwallet",
+                int(time.time()),
+                "200000",
+            ),
+            int(time.time()) + 30,
         )
         with patch.object(
             provider.RemoteMarket, "_call", AsyncMock(return_value=asdict(quote))
@@ -94,19 +99,30 @@ def test_real_market_requires_configured_peer_and_separates_follow() -> None:
             with pytest.raises(Unavailable):
                 await market.quote(product, myself=321)
             assert await market.quote(product, myself=None) == quote
-            no_source = replace(quote, observed_until=None)
+            no_source = replace(
+                quote, price=Offer(2_100_000_000, 500_000, 750_000, 420000)
+            )
             assert no_source.current(time.time(), sandbox=True)
             assert not no_source.current(time.time(), sandbox=False)
-            for invalid in [
-                None,
-                False,
-                int(time.time()),
-                int(time.time()) + 60,
-                2**40 + 1,
-            ]:
-                call.return_value = asdict(quote) | {"observed_until": invalid}
+            failures: list[dict[str, object]] = [
+                {"rate_at": int(time.time()) + 30},
+                {"rate_at": False},
+                {"rate_source": ""},
+                {"rate_source": "sandbox"},
+                {"rate_toman": "0"},
+                {"rate_toman": "199999"},
+                {"rate_toman": "1e9"},
+                {"rate_toman": 200000},
+            ]
+            for invalid in failures:
+                call.return_value = asdict(quote) | {
+                    "price": asdict(quote.price) | invalid
+                }
                 with pytest.raises(Unavailable):
                     await market.quote(product, myself=None)
+            call.return_value = asdict(quote) | {"valid_until": int(time.time())}
+            with pytest.raises(Unavailable):
+                await market.quote(product, myself=None)
             order = uuid4()
             call.return_value = {"stage": "unknown"}
             assert await market.follow(market.worker(), order) == Stage.UNKNOWN
@@ -193,40 +209,13 @@ def test_numeric_recipient_must_survive_the_second_search() -> None:
     asyncio.run(scenario())
 
 
-def test_token_delivery_must_bind_exact_target() -> None:
-    product = Product("stars", "example_user", 250)
-    expected = InvoiceExpectation(
-        uuid4(),
-        product,
-        None,
-        "opaque",
-        "req",
-        "sender",
-        ("dest",),
-        123,
-        10,
-        133,
-        customer_token=True,
-    )
-    evidence = Delivery(
-        expected.payment, expected.req_id, product, None, bytes([1]) * 32, True
-    )
-    assert not delivery_recipient(evidence, expected)
-    assert not delivery_recipient(
-        replace(evidence, recipient_hash=bytes([2]) * 32), expected
-    )
-    matched = replace(evidence, recipient_hash=sha256(b"opaque").digest())
-    assert delivery_recipient(matched, expected)
-    assert not delivery_recipient(matched, replace(expected, customer_token=False))
-    assert not delivery_recipient(
-        matched, replace(expected, customer_token=False, telegram_id=10)
-    )
+def test_invalid_recipient_id_is_not_an_opaque_token() -> None:
     for invalid in [0, False, -1, 2**63]:
         with pytest.raises(ValueError):
             Recipient("ref", invalid)
 
 
-def test_replacement_covers_network_cost_and_preserves_locked_price() -> None:
+def test_greater_of_weighted_stock_and_spot_with_one_fee_and_one_rounding() -> None:
     limits = Limits(
         enabled=True,
         min_units=50,
@@ -237,23 +226,35 @@ def test_replacement_covers_network_cost_and_preserves_locked_price() -> None:
         min_profit_toman=995,
         quote_seconds=90,
     )
-    stock = Stock(10**10, 10**6, 0)
-    offer = Offer(2 * 10**9, 500000, 500000, 400000)
-    locked = offer_total(limits, stock, offer, wallet=LIVE_WALLET)
-    assert locked == 401100
-    assert (
-        offer_total(
-            limits,
-            stock,
-            replace(offer, replacement=399999),
-            wallet=LIVE_WALLET,
-            locked=locked,
-        )
-        == locked
+    rules = Policy(
+        order_nano=10**10,
+        auto_nano=10**10,
+        minute_nano=10**10,
+        hour_nano=10**10,
+        day_nano=10**10,
+        failures=3,
+        warn_bps=9000,
+        window_seconds=300,
+        drift_bps=0,
+        products={
+            "stars": limits,
+            "premium": OFF,
+            "giveaway_stars": OFF,
+            "giveaway_premium": OFF,
+        },
     )
+    stock = Stock(10**10, 10**6, 0)
+    offer = Offer(
+        2_199_500_000, 500_000, 5_000_000, 219950, "omniston+swapwallet", 1, "100000"
+    )
+    assert direct_total(rules, stock, "stars", 250, offer) == 231100
+    # قیمت عمده بیشتر است و حاشیه فقط روی هزینهٔ اصلی و کارمزد اعمال می‌شود.
+    cheap = replace(offer, replacement=21995, rate_toman="10000")
+    assert direct_total(rules, stock, "stars", 250, cheap) == 231100
+    # اختلاف کسری نرخ نباید دو بار گرد شود.
+    fractional = replace(offer, replacement=219951, rate_toman="100000.01")
+    assert direct_total(rules, stock, "stars", 250, fractional) == 231101
+    expensive = replace(offer, replacement=439900, rate_toman="200000")
+    assert direct_total(rules, stock, "stars", 250, expensive) == 455400
     with pytest.raises(ValueError, match="Fee"):
-        offer_total(
-            limits, stock, replace(offer, replacement=400001), wallet=LIVE_WALLET
-        )
-    with pytest.raises(ValueError, match="profit"):
-        offer_total(limits, stock, offer, wallet=LIVE_WALLET, locked=locked - 6)
+        direct_total(rules, stock, "stars", 250, replace(expensive, fee=500001))

@@ -70,7 +70,7 @@ async def require_paid(db: AsyncConnection, key: UUID, sandbox: bool) -> None:
         JOIN shop.journal j ON j.order_id=o.id AND j.sandbox=o.sandbox AND j.user_id=o.user_id
         JOIN shop.order_events e ON e.order_id=o.id AND e.state='reserved'
         WHERE o.id=:key AND s.recipient='customer' AND o.sandbox=:sandbox
-          AND o.state IN ('reserved','unknown') AND o.expires_at>clock_timestamp()
+          AND o.state IN ('reserved','unknown')
           AND j.amount=-o.total AND e.detail->>'prepaid'='toman'
           AND e.detail->>'transaction'<>pg_current_xact_id()::text
           AND NOT EXISTS(SELECT FROM shop.journal WHERE refund_order_id=o.id)
@@ -100,6 +100,9 @@ async def require_paid(db: AsyncConnection, key: UUID, sandbox: bool) -> None:
         "fragment_stars",
         "fragment_premium",
     ) or not await version.accepts(
-        db, row.revision, "stars" if row.service == "fragment_stars" else "premium"
+        db,
+        row.revision,
+        "stars" if row.service == "fragment_stars" else "premium",
+        customer=True,
     ):
         raise PermissionError

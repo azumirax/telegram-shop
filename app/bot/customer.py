@@ -49,7 +49,7 @@ from app.customers import (
     Profile,
 )
 from app.fragment_policy import current as fragment_policy
-from app.fragment_sales import Proposal, Sales
+from app.fragment_sales import Proposal, Sale, Sales
 from app.gateway import BezanCard
 from app.identity import Identity
 from app.phone import PhoneResult, PhoneVerification, own_mobile
@@ -639,6 +639,47 @@ class CustomerFlow:
             return False
         return True
 
+    async def _verify(
+        self,
+        customers: Customers,
+        actor: int,
+        d: Dialog,
+        key: UUID,
+        *,
+        username: str | None,
+        charge: bool,
+    ) -> Sale | None:
+        """تطبیق هویت و آمادگی همان پیشنهاد بدون قفل در تماس بیرونی یا نرخ تازه."""
+        async with customers.action(actor) as account:
+            if not self.sync(account, d):
+                raise ConflictError
+            market = self.supplier(account)
+            if not market:
+                raise PermissionError
+            sales = market.worker().sales
+            sales.authorize(account)
+            prior = await sales.read(account, key)
+            if not charge and (
+                prior.order.state != orders.Stage.QUOTED
+                or await wallet._now(account.db) >= prior.order.expires_at
+            ):
+                return None
+            if (
+                not account.scope
+                or prior.sales_revision != account.scope.revision
+                or prior.order.state != orders.Stage.QUOTED
+                or not prior.recipient
+                or (
+                    prior.recipient.self_purchase
+                    and (
+                        not username or username.lower() != prior.product.target.lower()
+                    )
+                )
+            ):
+                raise ConflictError
+        await market.verify(prior)
+        return prior
+
     async def render(
         self,
         bot: Bot,
@@ -666,7 +707,6 @@ class CustomerFlow:
                 and (
                     (cmd == "sv_quote" and d.service_step == "verify")
                     or d.service_step == "renew"
-                    or (cmd in {"sv_confirm", "fg_pay"} and d.service_step == "quote")
                 )
             ):
                 try:
@@ -698,7 +738,33 @@ class CustomerFlow:
             charge = cmd in ("get_card", "gw_create")
             if d.page in ("services", "home"):
                 d.resume_sale = None
-            if self.live_market and (
+            linked = (
+                d.resume_sale
+                if charge
+                else (
+                    d.service_id
+                    if (self.market or self.live_market)
+                    and d.page == "services_trial"
+                    and d.fragment
+                    and d.service_step == "quote"
+                    and d.service_key in ("stars", "premium")
+                    and cmd in ("sv_confirm", "fg_pay")
+                    else None
+                )
+            )
+            verified = None
+            if linked:
+                try:
+                    verified = await self._verify(
+                        customers, actor, d, linked, username=username, charge=charge
+                    )
+                except (ConflictError, ValueError, OSError, PermissionError):
+                    if charge:
+                        return checkout.unavailable(snap.appearance)
+                    return service_customer.unavailable(
+                        snap.appearance, "fg_unavailable"
+                    )
+            elif self.live_market and (
                 charge
                 or d.page == "services"
                 or (d.page == "join" and d.recovery == "services")
@@ -711,42 +777,7 @@ class CustomerFlow:
                     active = scope.enabled and not scope.sandbox
                     if active:
                         version = await fragment_policy(db, sandbox=False)
-                if active and charge and d.resume_sale:
-                    # خرید مرتبط ممکن است بزرگ‌تر از کمترین گزینهٔ آماده باشد.
-                    # همان گیرنده و حجم را بدون ساخت سفارش یا فاکتور بررسی کن.
-                    try:
-                        async with customers.action(actor) as account:
-                            sales = self.live_market.worker().sales
-                            sales.authorize(account)
-                            previous = await sales.read(account, d.resume_sale)
-                            recipient = previous.recipient
-                            if (
-                                not account.scope
-                                or previous.sales_revision != account.scope.revision
-                                or previous.order.state != orders.Stage.CANCELLED
-                                or not recipient
-                                or (
-                                    recipient.self_purchase
-                                    and (
-                                        not username
-                                        or username.lower()
-                                        != previous.product.target.lower()
-                                    )
-                                )
-                            ):
-                                raise ConflictError
-                        proposal = await self.live_market.quote(
-                            previous.product,
-                            myself=actor if recipient.self_purchase else None,
-                        )
-                        if (
-                            proposal.recipient != recipient
-                            or proposal.product != previous.product
-                        ):
-                            raise ConflictError
-                    except (ConflictError, ValueError, OSError, PermissionError):
-                        return checkout.unavailable(snap.appearance)
-                elif active:
+                if active:
                     states = await product_status(self.shop, self.data_key, version)
                     available = frozenset(
                         k for k, problems in states.items() if not problems
@@ -754,7 +785,7 @@ class CustomerFlow:
                     if not available and charge:
                         return checkout.unavailable(snap.appearance)
             if cmd in {"gw_create", "gw_check"}:
-                result = await self._gateway(customers, actor, d, snap, cmd, proposal)
+                result = await self._gateway(customers, actor, d, snap, cmd, verified)
                 if result and d.resume_sale and d.deposit:
                     async with customers.action(actor) as account:
                         if (
@@ -810,8 +841,13 @@ class CustomerFlow:
                         )
                         .hex()
                     )
-                    d.service_id = None
-                    d.service_step = "verify"
+                    # پیش‌فاکتور قبلی تا پایان همان مهلت باقی می‌ماند.
+                    # نسخهٔ قدیمی پیش از شارژ آن را لغو می‌کرد.
+                    if prior.order.state == orders.Stage.CANCELLED:
+                        d.service_id = None
+                        d.service_step = "verify"
+                    else:
+                        d.service_step = "quote"
                 if d.page in {"contact", "otp"} and action.profile.eligible:
                     d.start("account")
                 rules = action.policy.rules
@@ -844,6 +880,7 @@ class CustomerFlow:
                         photo,
                         proposal,
                         username,
+                        verified,
                     )
             # SMS and its database transactions must start after releasing the profile lock.
             result = await self._phone(actor, screen, msg)
@@ -876,16 +913,24 @@ class CustomerFlow:
             return membership(snap.appearance, MembershipRequired((), unavailable=True))
 
     async def _fundable(
-        self, a: CustomerAction, d: Dialog, proposal: Proposal | None
+        self, a: CustomerAction, d: Dialog, verified: Sale | None
     ) -> bool:
-        if not d.resume_sale or not self.live_market or a.profile.trial:
+        if not d.resume_sale:
             return True
-        if not proposal:
+        if not verified or not (market := self.supplier(a)):
             return False
         try:
-            sales = self.live_market.worker().sales
+            sales = market.worker().sales
             sales.authorize(a)
-            await sales.assess(a.db, proposal.product, proposal)
+            sale = await sales.read(a, d.resume_sale)
+            if (
+                sale != verified
+                or not a.scope
+                or sale.sales_revision != a.scope.revision
+            ):
+                return False
+            version = await fragment_policy(a.db, lock=True, sandbox=market.sandbox)
+            await sales.recheck(a.db, version, sale)
         except (ConflictError, ValueError, PermissionError):
             return False
         return True
@@ -897,7 +942,7 @@ class CustomerFlow:
         d: Dialog,
         snap: Snapshot,
         cmd: str,
-        proposal: Proposal | None = None,
+        verified: Sale | None = None,
     ) -> View | None:
         service, key, app = self.gateway, d.deposit, snap.appearance
         create = cmd == "gw_create"
@@ -923,7 +968,7 @@ class CustomerFlow:
                 ):
                     d.deposit = pending.id
                     return await self._checkout(a, snap, pending)
-                if not await self._fundable(a, d, proposal):
+                if not await self._fundable(a, d, verified):
                     return checkout.unavailable(app)
                 try:
                     await service.reserve(a, key, d.amount, expected_mode=mode)
@@ -1100,6 +1145,7 @@ class CustomerFlow:
         photo: Photo | None = None,
         proposal: Proposal | None = None,
         username: str | None = None,
+        verified: Sale | None = None,
     ) -> View | None:
         d, app, rules = screen.dialog, screen.app, screen.rules
         show_ton = (
@@ -1141,12 +1187,21 @@ class CustomerFlow:
                 previous = await sales.read(a, d.service_id)
                 if not a.scope or previous.sales_revision != a.scope.revision:
                     raise PermissionError
-                await orders.cancel(a, d.service_id)
+                if previous.order.state != orders.Stage.QUOTED:
+                    raise PermissionError
                 d.resume_sale = d.service_id
                 d.start("topup")
             else:
                 return await fragment_customer.process(
-                    a, d, app, sales, cmd, msg, proposal=proposal, username=username
+                    a,
+                    d,
+                    app,
+                    sales,
+                    cmd,
+                    msg,
+                    proposal=proposal,
+                    username=username,
+                    verified=verified,
                 )
         if d.page == "services_trial":
             if not trial_services or not enabled:
@@ -1397,6 +1452,8 @@ class CustomerFlow:
             return screen.back(v)
         if cmd == "get_card" and d.deposit:
             try:
+                if not await self._fundable(a, d, verified):
+                    return checkout.unavailable(app)
                 if a.profile.trial and a.scope:
                     record = await wallet.test_credit(a, d.deposit, d.amount)
                     view = screen.payment(
@@ -1405,8 +1462,6 @@ class CustomerFlow:
                     if d.resume_sale:
                         service_customer.return_to_quote(app, view)
                     return view
-                if not await self._fundable(a, d, proposal):
-                    return checkout.unavailable(app)
                 record = await wallet.invoice(
                     a,
                     d.deposit,

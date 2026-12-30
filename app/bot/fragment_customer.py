@@ -21,7 +21,7 @@ from app.bot.payment_views import (
     table,
 )
 from app.bot.service_customer import _at, _buttons, _option, unavailable
-from app.bot.views import Option, View
+from app.bot.views import Option, View, choice
 from app.customers import CustomerAction
 from app.fragment_policy import KINDS, Limits, current
 from app.fragment_sales import Proposal, Sale, Sales
@@ -69,7 +69,7 @@ async def tracking(a: CustomerAction, key: UUID) -> dict[str, object]:
                 text("""
         SELECT e.at, r.receipt,-j.amount paid,j.balance_after,
           (SELECT amount FROM shop.journal WHERE refund_order_id=o.id) refunded,
-          EXISTS(SELECT FROM shop.fragment_audit f WHERE f.order_id=o.id AND f.reason='transfer') transferred
+          EXISTS(SELECT FROM shop.fragment_audit f WHERE f.order_id=o.id AND f.reason IN ('transfer','customer_chain')) transferred
         FROM shop.orders o JOIN shop.fragment_sales s ON s.order_id=o.id
         JOIN shop.order_events e ON e.order_id=o.id AND e.state=o.state
         LEFT JOIN shop.order_results r ON r.order_id=o.id
@@ -210,6 +210,7 @@ class Flow:
     sales: Sales
     proposal: Proposal | None = None
     username: str | None = None
+    verified: Sale | None = None
 
     async def read(self, key: UUID) -> Sale:
         if (
@@ -246,7 +247,12 @@ class Flow:
                 "acct_entry",
                 method=phrase(app, "fn_" + k).plain,
                 amount=money(total, app),
-                status=phrase(app, "ton_status_" + state).plain,
+                status=phrase(
+                    app,
+                    "fg_live_receipt"
+                    if self.sales.customer_owner and state == "delivered"
+                    else "ton_status_" + state,
+                ).plain,
             )
             _option(v, app, "sv_open", "fg." + key.hex, " · " + key.hex[:8])
         pages = (["sv_prev"] if d.service_page > 1 else []) + (
@@ -279,8 +285,17 @@ class Flow:
         delivered = order.state == Stage.DELIVERED
         if delivered and item.winners:
             title = "fg_delivered"
-        if not order.sandbox and delivered:
-            title = "fg_live_receipt"
+        if delivered and sale.recipient:
+            if service_customer.matched_balance(order.total, record) is None:
+                return unavailable(app)
+            v = heading(app, "fg_live_receipt")
+            contact = app.buttons["contact_support"]
+            link = self.a.policy.rules.support
+            if link and contact.visible:
+                v.keys.append([choice(contact, "contact_support", url=link)])
+            else:
+                _buttons(v, app, "support")
+            return _buttons(v, app, "home")
         v = heading(app, title)
         _details(v, app, item, receipt=delivered)
         if delivered and not service_customer.receipt_summary(
@@ -303,7 +318,7 @@ class Flow:
             paid = record["paid"] == order.total
             table(v, app, ("sv_paid" if paid else "ton_hold", money(order.total, app)))
             if record["transferred"]:
-                line(v, app, "fg_paid" if order.sandbox else "fg_live_paid")
+                line(v, app, "fg_live_paid" if sale.recipient else "fg_paid")
             line(v, app, "fg_debited" if paid else "sv_pending")
             _buttons(v, app, "sv_track" if accepted else "fg_check")
         _buttons(v, app, sv_copy_code=str(order.id), sv_copy_amount=str(order.total))
@@ -484,6 +499,9 @@ class Flow:
         if funds < order.total:
             self.d.service_step = "short"
             v = heading(app, "sv_short")
+            if sale.recipient:
+                _details(v, app, item)
+                table(v, app, ("sv_until", _at(order.expires_at)))
             table(
                 v,
                 app,
@@ -495,6 +513,14 @@ class Flow:
         if not self.a.profile.eligible:
             self.d.service_step = "short"
             v = heading(app, "pay_confirm_phone")
+            if sale.recipient:
+                _details(v, app, item)
+                table(
+                    v,
+                    app,
+                    ("sv_until", _at(order.expires_at)),
+                    ("ton_available", money(funds, app)),
+                )
             table(v, app, ("sv_amount", money(order.total, app)))
             return _buttons(v, app, "sv_credit", "sv_edit", "sv_cancel")
         self.d.service_step = "quote"
@@ -666,7 +692,12 @@ class Flow:
             if sale.order.state == Stage.QUOTED:
                 await orders.expire(self.a, sale.order)
             return await self.review(sale, "sv_expired")
-        if not await version.accepts(self.a.db, sale.revision, sale.product.kind):
+        if not await version.accepts(
+            self.a.db,
+            sale.revision,
+            sale.product.kind,
+            customer=sale.recipient is not None,
+        ):
             return await self.review(sale, "sv_changed")
         if (
             cmd == ("sv_confirm" if sale.order.sandbox else "fg_pay")
@@ -676,7 +707,10 @@ class Flow:
             try:
                 state = (
                     await self.sales.confirm(
-                        self.a, sale.order.id, proposal=self.proposal
+                        self.a,
+                        sale.order.id,
+                        username=self.username,
+                        verified=self.verified,
                     )
                     if sale.recipient
                     else await self.sales.confirm(self.a, sale.order.id)
@@ -715,6 +749,7 @@ async def process(
     *,
     proposal: Proposal | None = None,
     username: str | None = None,
+    verified: Sale | None = None,
 ) -> View:
     raw = (
         None
@@ -724,7 +759,9 @@ async def process(
         else ""
     )
     try:
-        return await Flow(a, d, app, sales, proposal, username).render(cmd, raw)
+        return await Flow(a, d, app, sales, proposal, username, verified).render(
+            cmd, raw
+        )
     except ConflictError:
         raise ton_customer.Interrupted(unavailable(app, "fg_unavailable")) from None
     except (PermissionError, ValueError):

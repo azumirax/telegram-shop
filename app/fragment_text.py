@@ -20,10 +20,10 @@ FRAGMENT_BUTTONS: list[list[tuple[str, str, str]]] = [
 FRAGMENT_PRIMARY = tuple(k for row in FRAGMENT_BUTTONS for k, _, _ in row)
 
 FRAGMENT_TEXT: dict[str, tuple[str, str]] = {
-    "fg_live_receipt": ("رسید تحویل", "✅ تحویل انجام شد"),
+    "fg_live_receipt": ("تکمیل سفارش", "سفارش شما انجام شد"),
     "fg_live_paid": (
         "وضعیت پرداخت",
-        "پرداخت به فرگمنت ثبت شده. هنوز تأیید تحویل نرسیده.",
+        "پرداخت به فرگمنت ثبت شده. نتیجهٔ سفارش در حال بررسیه.",
     ),
     "fg_verify": ("تایید بسته", "🔎 مشخصات بسته درسته؟"),
     "fg_confirm_debit": (

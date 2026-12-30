@@ -2,6 +2,7 @@
 
 import base64
 import json
+import re
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta
@@ -19,7 +20,6 @@ from app.fragment_intents import reference
 from app.fragment_policy import (
     LIVE_WALLET,
     PURCHASE_WALLET,
-    Limits,
     Policy,
     Version,
     audit,
@@ -30,9 +30,11 @@ from app.fragment_source import Invoice, Product, prepare_transaction, telegram_
 from app.orders import Order, Stage
 from app.private_data import PrivateData
 from app.shop import ConflictError
-from app.ton_pricing import charge, check_cost
+from app.ton_pricing import NANO, charge, check_cost
 from app.ton_sales import Stock, inventory
 from app.wallet import _now
+
+RATE_SOURCE = "omniston+swapwallet"
 
 
 @dataclass(frozen=True)
@@ -41,6 +43,9 @@ class Offer:
     fee: int
     reserve: int
     replacement: int
+    rate_source: str = ""
+    rate_at: int = 0
+    rate_toman: str = ""
 
     def __post_init__(self) -> None:
         if (
@@ -52,8 +57,36 @@ class Offer:
             or not self.replacement
             or self.fee > self.reserve
             or self.nano + self.reserve >= 2**63
+            or not isinstance(self.rate_source, str)
+            or not isinstance(self.rate_toman, str)
+            or type(self.rate_at) is not int
+            or (
+                bool(self.rate_at or self.rate_source or self.rate_toman)
+                and not (
+                    re.fullmatch(r"[a-z0-9+_-]{1,64}", self.rate_source)
+                    and 0 < self.rate_at < 2**63
+                    and re.fullmatch(r"[0-9]{1,18}(?:\.[0-9]{1,24})?", self.rate_toman)
+                    and Fraction(self.rate_toman) > 0
+                )
+            )
         ):
             raise ValueError("Invalid estimate")
+
+    def snapshot(self) -> dict[str, str | int]:
+        # تا تصمیم‌های پیشین مالک همان اثر و فاکتور را داشته باشند.
+        return {
+            key: value
+            for key, value in asdict(self).items()
+            if self.rate_source or not key.startswith("rate_")
+        }
+
+    def replacement_cost(self, nano: int) -> Fraction:
+        rate = (
+            Fraction(self.rate_toman) / NANO
+            if self.rate_toman
+            else Fraction(self.replacement, self.nano)
+        )
+        return rate * nano
 
 
 def simulation(product: Product, stock: Stock) -> Offer:
@@ -130,21 +163,17 @@ class Proposal:
     recipient: Recipient
     price: Offer
     valid_until: int
-    observed_until: int | None = None
 
     def current(self, timestamp: float, *, sandbox: bool) -> bool:
-        return (
-            type(self.valid_until) is int
-            and timestamp < self.valid_until
-            and (
-                (sandbox and self.observed_until is None)
-                or (
-                    type(self.observed_until) is int
-                    and timestamp
-                    < self.observed_until
-                    <= min(self.valid_until, timestamp + 5)
-                )
-            )
+        """فقط هنگام صدور؛ انقضای نرخ به مهلت تأیید مشتری سرایت نمی‌کند."""
+        if type(self.valid_until) is not int or timestamp >= self.valid_until:
+            return False
+        if not self.price.rate_source:
+            return sandbox
+        if not sandbox and self.price.rate_source != RATE_SOURCE:
+            return False
+        return self.price.rate_at <= timestamp and self.price.replacement == ceil(
+            self.price.replacement_cost(self.price.nano)
         )
 
 
@@ -195,7 +224,7 @@ class Sale:
             "owner": self.order.user_id,
             "revision": self.revision,
             "product": asdict(self.product),
-            "offer": asdict(self.offer),
+            "offer": self.offer.snapshot(),
             "required": self.trial_invoice.required_nanoton,
             "total": self.order.total,
         }
@@ -205,23 +234,36 @@ class Sale:
         ).hexdigest()
 
 
-def offer_total(
-    limits: Limits,
-    stock: Stock,
-    offer: Offer,
-    *,
-    wallet: UUID,
-    locked: int | None = None,
+def _direct_price(
+    rules: Policy, stock: Stock, kind: str, amount: int, offer: Offer
+) -> tuple[int, dict[str, str | int]]:
+    if kind not in ("stars", "premium") or stock.nano <= 0 or stock.cost < 0:
+        raise ValueError("Invalid direct quote")
+    # تنها کارمزد مصرفی در هزینه وارد می‌شود. ذخیرهٔ نقدینگی فقط سقف برداشت است.
+    units = offer.nano + offer.fee
+    book = Fraction(stock.cost * units, stock.nano)
+    replacement = offer.replacement_cost(units)
+    cost = max(book, replacement)
+    limit = rules.products["stars" if kind == "stars" else "premium"]
+    if cost * offer.fee / units > limit.max_fee_toman:
+        raise ValueError("Fee limit")
+    total = rules.direct.price(kind, amount, cost)
+    return total, {
+        "rate_source": offer.rate_source or "sandbox",
+        "rate_at": offer.rate_at,
+        "rate_toman": offer.rate_toman,
+        "book": ceil(book),
+        "replacement": ceil(replacement),
+        "cost": ceil(cost),
+        "cost_exact": str(cost),
+    }
+
+
+def direct_total(
+    rules: Policy, stock: Stock, kind: str, amount: int, offer: Offer
 ) -> int:
-    cost = max(stock.estimate(offer.nano), offer.replacement)
-    # ذخیره نقدینگی از هزینه جداست. سقف و سود در هر برآورد تازه کنترل می‌شوند.
-    fee = stock.estimate(offer.fee)
-    if wallet == LIVE_WALLET:
-        # سهم هزینهٔ جایگزینی کارمزد از پیشنهاد همان حجم با گرد کردن به بالا.
-        fee = max(fee, ceil(Fraction(offer.replacement * offer.fee, offer.nano)))
-    total = locked if locked is not None else charge(Fraction(cost + fee), limits)
-    check_cost(total, cost, fee, limits)
-    return total
+    """بررسی آمادگی پیش از ورود به خرید، با همان فرمول صدور."""
+    return _direct_price(rules, stock, kind, amount, offer)[0]
 
 
 async def _risk(
@@ -233,15 +275,20 @@ async def _risk(
     sale: Sale | None = None,
     *,
     wallet: UUID = PURCHASE_WALLET,
-) -> tuple[int, bool]:
+    customer: bool = False,
+) -> tuple[int, bool, dict[str, str | int] | None]:
     limits = rules.limits(item)
+    if not customer and (
+        not limits.quote_seconds or "drift_bps" not in rules.model_fields_set
+    ):
+        raise ConflictError
     amount = offer.nano + offer.reserve
     extra = amount
     if sale:
         initial = sale.offer
         amount = initial.nano + initial.reserve
         extra = amount if sale.order.state == Stage.QUOTED else 0
-        if (
+        if not customer and (
             offer.nano != initial.nano
             or offer.reserve > initial.reserve
             or abs(offer.replacement - initial.replacement) * 10000
@@ -249,21 +296,29 @@ async def _risk(
         ):
             raise ConflictError
     if (
-        stock.available(0) < extra
-        or stock.held > stock.nano
+        stock.nano - stock.held - extra < (rules.direct.reserve_nano if customer else 0)
+        or (customer and amount > rules.auto_nano)
         or amount > rules.order_nano
     ):
         raise ConflictError
-    alert = False
+    alert = customer and stock.nano - stock.held - extra <= rules.direct.low_nano
     for name, value in (await used(db, wallet=wallet)).items():
         cap = getattr(rules, name)
         if value + extra > cap:
             raise ConflictError
         alert |= (value + extra) * 10000 >= cap * rules.warn_bps
-    total = offer_total(
-        limits, stock, offer, wallet=wallet, locked=sale.order.total if sale else None
-    )
-    return total, alert
+    if customer:
+        if sale:
+            # پس از صدور، هیچ استعلام یا ارزیابی تجاری مجددی انجام نمی‌شود.
+            return sale.order.total, alert, None
+        total, pricing = _direct_price(rules, stock, item.kind, item.amount, offer)
+        return total, alert, pricing
+    # مسیر تمرینی قدیمی و بسته‌های قرعه‌کشی تابع همان سیاست پیشین‌اند.
+    cost = max(stock.estimate(offer.nano), offer.replacement)
+    fee = stock.estimate(offer.fee)
+    total = sale.order.total if sale else charge(Fraction(cost + fee), limits)
+    check_cost(total, cost, fee, limits)
+    return total, alert, None
 
 
 @dataclass(frozen=True)
@@ -294,30 +349,10 @@ class Sales:
         stock = await inventory(action.db, PURCHASE_WALLET)
         if stock.nano <= stock.held:
             raise ConflictError
-        total, _ = await _risk(
+        total, _, _ = await _risk(
             action.db, rules, stock, product, self.price(product, stock)
         )
         return total
-
-    async def assess(
-        self, db: AsyncConnection, product: Product, proposal: Proposal | None
-    ) -> tuple[Version, Offer, int]:
-        """برآورد مشترک صدور قیمت و کنترل تأمین قبل از شارژ مرتبط، بدون ثبت سفارش."""
-        if self.customer_owner and (not proposal or proposal.product != product):
-            raise PermissionError
-        version = await current(db, lock=True, sandbox=self.sandbox)
-        rules = version.active()
-        stock = await inventory(db, self.wallet)
-        if stock.nano <= stock.held:
-            raise ConflictError
-        estimate = proposal.price if proposal else self.price(product, stock)
-        total, _ = await _risk(db, rules, stock, product, estimate, wallet=self.wallet)
-        if proposal and (
-            estimate.nano + estimate.reserve > rules.auto_nano
-            or not proposal.current((await _now(db)).timestamp(), sandbox=self.sandbox)
-        ):
-            raise ConflictError
-        return version, estimate, total
 
     async def issue(
         self,
@@ -346,21 +381,40 @@ class Sales:
             if prior.product != product:
                 raise ConflictError
             return prior
-        version, estimate, total = await self.assess(db, product, proposal)
+        version = await current(db, lock=True, sandbox=self.sandbox)
         rules = version.active()
-        now = await _now(db)
-        # اعتبار تراکنش بر حسب ثانیه کامل است. رزرو در کسری از ثانیه
-        # پس از آن باعث رد سفارش تاییدشده در صف می‌شد.
-        expires = now.replace(microsecond=0) + timedelta(
-            seconds=rules.limits(product).quote_seconds
+        stock = await inventory(db, self.wallet)
+        if stock.nano <= stock.held:
+            raise ConflictError
+        estimate = proposal.price if proposal else self.price(product, stock)
+        total, _, pricing = await _risk(
+            db,
+            rules,
+            stock,
+            product,
+            estimate,
+            wallet=self.wallet,
+            customer=proposal is not None,
         )
-        payment = uuid4()
-        if proposal:
-            expires = min(
-                expires, datetime.fromtimestamp(proposal.valid_until, now.tzinfo)
+        now = await _now(db)
+        if proposal and (
+            not proposal.current(now.timestamp(), sandbox=self.sandbox)
+            or (
+                estimate.rate_at
+                and now.timestamp()
+                >= estimate.rate_at + rules.direct.refresh_minutes * 60
             )
-            if expires <= now:
-                raise ConflictError
+        ):
+            raise ConflictError
+
+        if proposal:
+            expires = now + timedelta(seconds=60)
+        else:
+            # فقط فاکتور قدیمی تمرین، اعتبار بر حسب ثانیهٔ کامل دارد.
+            expires = now.replace(microsecond=0) + timedelta(
+                seconds=version.active().limits(product).quote_seconds
+            )
+        payment = uuid4()
         invoice = (
             None
             if proposal
@@ -375,6 +429,7 @@ class Sales:
             expires,
             sandbox=self.sandbox,
             payment_id=payment,
+            pricing=pricing,
         )
         scope_revision = action.scope.revision if proposal and action.scope else None
         data = self.data.encrypt(
@@ -387,14 +442,16 @@ class Sales:
                             "recipient": asdict(proposal.recipient),
                             "sales_revision": scope_revision,
                             "sandbox": self.sandbox,
-                            "expires": int(expires.timestamp()),
+                            "expires": expires.isoformat(),
+                            "created": now.isoformat(),
+                            "pricing": pricing,
                             "payment": payment.hex,
                             "unit": "toman",
                         }
                         if proposal
                         else {}
                     ),
-                    "price": asdict(estimate),
+                    "price": estimate.snapshot(),
                     "revision": version.revision,
                     "total": total,
                 }
@@ -418,7 +475,7 @@ class Sales:
                 recipient="customer" if proposal else product.target,
                 amount=product.amount,
                 winners=product.winners,
-                **asdict(estimate),
+                **estimate.snapshot(),
             ),
         )
         return await self.read(action, key)
@@ -457,7 +514,13 @@ class Sales:
                 or data.get("sandbox", True) is not self.sandbox
                 or data.get("sales_revision") != row.sales_revision
                 or data["payment"] != order.payment_id.hex
-                or order.expires_at.timestamp() != data["expires"]
+                or (
+                    data["created"] != order.created_at.isoformat()
+                    or data["expires"] != order.expires_at.isoformat()
+                    or order.expires_at != order.created_at + timedelta(seconds=60)
+                    if "pricing" in data
+                    else order.expires_at.timestamp() != data["expires"]
+                )
             ):
                 raise ValueError("Customer terms mismatch")
         expected = (
@@ -467,15 +530,18 @@ class Sales:
                 item, order.payment_id, row.nano, order.expires_at, row.fee_reserve
             )
         )
-        offer = Offer(row.nano, row.fee_estimate, row.fee_reserve, row.replacement)
+        offer = Offer(**data["price"])
         policy = Policy.model_validate(row.value)
         deadline = order.created_at + timedelta(
-            seconds=policy.limits(item).quote_seconds
+            seconds=60
+            if customer and "pricing" in data
+            else policy.limits(item).quote_seconds
         )
         if (
             (not customer and item.target != row.recipient)
             or data["invoice"] != (expected.raw if expected else None)
-            or data["price"] != asdict(offer)
+            or (offer.nano, offer.fee, offer.reserve, offer.replacement)
+            != (row.nano, row.fee_estimate, row.fee_reserve, row.replacement)
             or data["revision"] != row.revision
             or data["total"] != order.total
             or (item.amount, item.winners) != (row.amount, row.winners)
@@ -513,28 +579,33 @@ class Sales:
         db: AsyncConnection,
         version: Version,
         sale: Sale,
-        *,
-        updated: Offer | None = None,
     ) -> tuple[Offer, bool]:
         rules = version.active()
         if version.sandbox != self.sandbox or not await version.accepts(
-            db, sale.revision, sale.product.kind
+            db, sale.revision, sale.product.kind, customer=sale.recipient is not None
         ):
             raise ConflictError
         stock = await inventory(db, self.wallet)
-        if sale.recipient:
-            if sale.nano + sale.offer.reserve > rules.auto_nano:
-                raise ConflictError
-            fresh = updated or sale.offer
-        else:
-            fresh = self.price(sale.product, stock)
-        _, warn = await _risk(
-            db, rules, stock, sale.product, fresh, sale, wallet=self.wallet
+        fresh = sale.offer if sale.recipient else self.price(sale.product, stock)
+        _, warn, _ = await _risk(
+            db,
+            rules,
+            stock,
+            sale.product,
+            fresh,
+            sale,
+            wallet=self.wallet,
+            customer=sale.recipient is not None,
         )
         return fresh, warn
 
     async def confirm(
-        self, action: CustomerAction, key: UUID, *, proposal: Proposal | None = None
+        self,
+        action: CustomerAction,
+        key: UUID,
+        *,
+        username: str | None = None,
+        verified: Sale | None = None,
     ) -> Stage:
         self.authorize(action)
         # نمایش قیمت اجازهٔ خرج نیست. هویت در تراکنش برداشت دوباره خوانده شده است.
@@ -553,22 +624,16 @@ class Sales:
         if now >= sale.order.expires_at:
             return await orders.expire(action, sale.order)
         if sale.recipient and (
-            not proposal
-            or proposal.product != sale.product
-            or proposal.recipient != sale.recipient
-            or (self.sandbox and proposal.price != sale.offer)
-            or not proposal.current(now.timestamp(), sandbox=self.sandbox)
+            sale != verified
+            or (
+                sale.recipient.self_purchase
+                and (not username or username.lower() != sale.product.target.lower())
+            )
         ):
             raise ConflictError
         if sale.invoice and int(now.timestamp()) >= sale.invoice.valid_until:
             raise ConflictError
-        _, warn = await self.recheck(
-            db, version, sale, updated=proposal.price if proposal else None
-        )
-        if proposal and not proposal.current(
-            (await _now(db)).timestamp(), sandbox=self.sandbox
-        ):
-            raise ConflictError
+        _, warn = await self.recheck(db, version, sale)
         state = await orders.reserve(action, sale.order)
         if state == Stage.RESERVED:
             if (

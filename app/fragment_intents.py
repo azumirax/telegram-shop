@@ -53,7 +53,6 @@ class Intents:
         from app import orders
         from app.fragment_policy import current
         from app.fragment_sales import Sales
-        from app.wallet import _now
 
         row = (
             await db.execute(
@@ -76,7 +75,6 @@ class Intents:
                 sale.product != product
                 or sale.order.state != orders.Stage.RESERVED
                 or not await orders.prepaid(db, sale.order)
-                or await _now(db) >= sale.order.expires_at
             ):
                 raise ConflictError
             await sales.recheck(db, version, sale)

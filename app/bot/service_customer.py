@@ -53,10 +53,8 @@ def _at(value: datetime) -> str:
     )
 
 
-def receipt_summary(
-    v: View, app: Appearance, total: int, record: dict[str, object]
-) -> bool:
-    """مدرک تحویل و گردش حساب باید منطبق باشند. خود مدرک فقط در گزارش مدیریت می‌آید."""
+def matched_balance(total: int, record: dict[str, object]) -> int | None:
+    """اثر خصوصی تسویه باید با سند برداشت همین سفارش منطبق باشد."""
     receipt, after = record["receipt"], record["balance_after"]
     if (
         not isinstance(receipt, bytes)
@@ -65,6 +63,15 @@ def receipt_summary(
         or record["paid"] != total
         or type(after) is not int
     ):
+        return None
+    return after
+
+
+def receipt_summary(
+    v: View, app: Appearance, total: int, record: dict[str, object]
+) -> bool:
+    after = matched_balance(total, record)
+    if after is None:
         return False
     table(v, app, ("sv_paid", money(total, app)), ("sv_after", money(after, app)))
     return True

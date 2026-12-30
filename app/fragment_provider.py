@@ -19,7 +19,7 @@ from pydantic import SecretStr
 from sqlalchemy import text
 
 from app.fragment_dispatch import Dispatcher, MarketPort
-from app.fragment_fulfilment import Chain, Delivery, Market, Plan
+from app.fragment_fulfilment import Chain, Market, Plan
 from app.fragment_intents import Intents
 from app.fragment_policy import PURCHASE_WALLET, Version
 from app.fragment_sales import Offer, Proposal, Recipient, Sale, Sales, simulation
@@ -52,7 +52,6 @@ ISSUES = frozenset(
         "inventory",
         "rate",
         "recipient",
-        "delivery",
         "policy",
         "production",
     }
@@ -138,13 +137,11 @@ class RemoteMarket:
             price = response["price"]
             recipient = response["recipient"]
             expires = response["valid_until"]
-            observed = response["observed_until"]
             if (
                 response["product"] != asdict(product)
                 or not isinstance(price, dict)
                 or not isinstance(recipient, dict)
                 or type(expires) is not int
-                or type(observed) is not int
             ):
                 raise ValueError
             user = Recipient(**recipient)
@@ -154,12 +151,20 @@ class RemoteMarket:
                 and user.telegram_id != myself
             ):
                 raise ValueError
-            proposal = Proposal(product, user, Offer(**price), expires, observed)
+            proposal = Proposal(product, user, Offer(**price), expires)
             if not proposal.current(time.time(), sandbox=False):
                 raise ValueError
             return proposal
         except (TypeError, KeyError, ValueError):
             raise Unavailable("changed") from None
+
+    async def verify(self, sale: Sale) -> None:
+        if sale.order.sandbox or not sale.recipient or sale.order.state != Stage.QUOTED:
+            raise PermissionError
+        key = str(sale.order.id)
+        response = await self._call({"action": "verify", "key": key})
+        if response.get("key") != key or response.get("verified") is not True:
+            raise Unavailable("recipient")
 
     async def _stage(self, action: str, worker: Dispatcher, key: UUID) -> Stage:
         if worker.market is not self or worker.shop is not self.shop:
@@ -192,6 +197,15 @@ class _TrialMarket(Market):
         context = _RECIPIENT.set(myself if myself is not None else target)
         try:
             return await super().quote(product, myself=myself)
+        finally:
+            _RECIPIENT.reset(context)
+
+    async def verify(self, sale: Sale) -> None:
+        if not sale.recipient or sale.recipient.telegram_id is None:
+            raise PermissionError
+        context = _RECIPIENT.set(sale.recipient.telegram_id)
+        try:
+            await super().verify(sale)
         finally:
             _RECIPIENT.reset(context)
 
@@ -348,16 +362,6 @@ class _TrialBoundary:
             _digest("target", ref),
             signed_body,
             plan.estimate.fee_nanoton,
-        )
-
-    async def delivery(self, expected: InvoiceExpectation) -> Delivery:
-        return Delivery(
-            expected.payment,
-            expected.req_id,
-            expected.product,
-            expected.telegram_id,
-            _digest("receipt", expected.req_id),
-            True,
         )
 
 
