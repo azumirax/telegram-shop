@@ -4,6 +4,7 @@ import asyncio
 import base64
 import os
 import time
+from contextvars import ContextVar
 from dataclasses import asdict
 from hashlib import sha256
 from uuid import UUID
@@ -11,9 +12,9 @@ from uuid import UUID
 from sqlalchemy import text
 
 from app.fragment_fulfilment import Delivery, Market, Plan
-from app.fragment_policy import LIVE_WALLET, audit, current
-from app.fragment_provider import APP_UID, BROKER, request
-from app.fragment_sales import Offer
+from app.fragment_policy import LIVE_WALLET, Policy, audit, current
+from app.fragment_provider import APP_UID, BROKER, SERVICES, ServiceKind, request
+from app.fragment_sales import Offer, offer_total
 from app.fragment_source import Invoice, Product, telegram_user_id
 from app.fragment_source.inspection import InvoiceExpectation
 from app.fragment_source.service import Service
@@ -22,7 +23,7 @@ from app.fragment_source.vault import _credential
 from app.private_data import PrivateData
 from app.sales_mode import control, require_running
 from app.shop import Shop
-from app.ton_sales import inventory
+from app.ton_sales import Stock, inventory
 from deploy.fragment_review import (
     _amount,
     _fee,
@@ -40,6 +41,9 @@ from .authority import committed
 from .market_rpc import AUTH_UID, AUTHORITY, production, serve
 from .profile import STATE, Profiles
 from .runtime import Runtime
+
+# فقط در همان درخواست قیمت. پیشنهادهای هم‌زمان نمی‌توانند مهلت یکدیگر را بخوانند.
+_commercial_until: ContextVar[int | None] = ContextVar("commercial_until", default=None)
 
 
 class ProductionProvider:
@@ -78,7 +82,7 @@ class ProductionProvider:
             "wallet_changed",
         )
 
-    async def _stock(self, balance: int) -> int:
+    async def _stock(self, balance: int, kind: ServiceKind) -> tuple[Stock, Policy]:
         async with self.shop.engine.begin() as db:
             version = await current(db, sandbox=False)
             rules = version.active()
@@ -90,24 +94,20 @@ class ProductionProvider:
             and balance >= stock.available(0),
             "balance",
         )
-        check(
-            rules.auto_nano > 0
-            and any(rules.products[k].enabled for k in ("premium", "stars")),
-            "limit",
-        )
-        return min(stock.available(0), rules.auto_nano)
+        check(rules.auto_nano > 0 and rules.products[kind].enabled, "limit")
+        return stock, rules
 
-    async def ready(self) -> tuple[str, ...]:
+    async def ready(self, kind: ServiceKind, service: Service) -> tuple[str, ...]:
         try:
             self.session.connection.check()
         except Exception:  # noqa: BLE001
             return ("session",)
         try:
-            issues = await self.source.capabilities()
+            issues = await self.source.capabilities(kind)
             if issues:
                 return issues
         except Exception:  # noqa: BLE001
-            return ("recipient", "delivery", "rate")
+            return ("delivery", "rate")
         try:
             await self._signer()
         except Exception:  # noqa: BLE001
@@ -117,15 +117,39 @@ class ProductionProvider:
         except Exception:  # noqa: BLE001
             return ("wallet",)
         try:
-            maximum = await self._stock(balance)
-            check(maximum > self._fee_cap(), "balance")
+            stock, rules = await self._stock(balance, kind)
+            limits = rules.products[kind]
+            units = (
+                limits.min_units
+                if kind == "stars"
+                else next(
+                    term
+                    for term in (3, 6, 12)
+                    if limits.min_units <= term <= limits.max_units
+                )
+            )
+            cap = self._fee_cap()
+            maximum = min(stock.available(0), rules.auto_nano, balance)
+            check(maximum > cap, "balance")
         except Exception:  # noqa: BLE001
             return ("inventory", "policy")
         try:
-            await self.source.replacement(min(maximum - self._fee_cap(), 10**9))
-            return ()
+            # گزینهٔ واقعیِ همین سیاست، بدون گیرنده یا ایجاد فاکتور. سفارش
+            # مشتری همیشه برای حجم خودش جداگانه قیمت‌گذاری می‌شود.
+            nano = await service.probe_price(kind, units)
+            if nano + cap > maximum:
+                return ("inventory",)
+            replacement, _, observed_until = await self.source.replacement(nano, cap)
+            check(time.time() < observed_until, "price")
         except Exception:  # noqa: BLE001
             return ("rate",)
+        try:
+            offer_total(
+                limits, stock, Offer(nano, cap, cap, replacement), wallet=LIVE_WALLET
+            )
+        except Exception:  # noqa: BLE001
+            return ("policy",)
+        return ()
 
     @staticmethod
     def _fee_cap() -> int:
@@ -135,16 +159,25 @@ class ProductionProvider:
 
     async def price(self, product: Product, nano: int) -> tuple[Offer, int]:
         self.session.connection.check()
-        check(not await self.source.capabilities(), "receipt")
+        check(not await self.source.capabilities(product.kind), "receipt")
         await self._signer()
         _, _, balance = await self._wallet()
-        await self._stock(balance)
+        stock, rules = await self._stock(balance, product.kind)
+        rules.limits(product)
         cap = self._fee_cap()
-        check(0 < nano and nano + cap <= balance, "balance")
-        replacement, until = await self.source.replacement(nano)
+        # سفارش در صف از قبل در held منظور شده است. ظرفیت آزاد پیشنهاد
+        # جدید در تراکنش فروش، زیر همان قفل موجودی کنترل می‌شود.
+        check(
+            0 < nano and nano + cap <= min(balance, stock.nano, rules.auto_nano),
+            "balance",
+        )
+        replacement, until, observed_until = await self.source.replacement(nano, cap)
         self.session.connection.check()
-        # پیش از صدور فاکتور فقط سقف محافظه‌کارانه معلوم است.
-        return Offer(nano, cap, cap, replacement), until
+        check(time.time() < observed_until <= until, "price")
+        if _commercial_until.get() is not None:
+            _commercial_until.set(until)
+        # در اقدام مالی، فقط مهلت کوتاه‌ترِ شاهد نرخ پذیرفته می‌شود.
+        return Offer(nano, cap, cap, replacement), observed_until
 
     async def estimate(
         self, invoice: Invoice, expected: InvoiceExpectation
@@ -179,10 +212,10 @@ class ProductionProvider:
         digest = sha256(packet).hexdigest()
         self.session.connection.check()
         async with self.shop.engine.begin() as db:
-            key = (
+            key, price_until = (
                 await db.execute(
                     text("""
-              SELECT a.order_id FROM shop.fragment_audit a
+              SELECT a.order_id, a.detail->'price_until' FROM shop.fragment_audit a
               JOIN shop.fragment_sales s USING(order_id)
               WHERE a.reason='customer_submit' AND a.detail->>'digest'=:digest
               AND a.actor=:actor AND s.wallet=:wallet AND NOT s.sandbox
@@ -193,8 +226,9 @@ class ProductionProvider:
                         "wallet": LIVE_WALLET,
                     },
                 )
-            ).scalar_one()
-            plan = await committed(
+            ).one()
+            check(type(price_until) is int and time.time() < price_until, "clock")
+            plan, _ = await committed(
                 db, self.shop, self.data, key, self.session.payer.address
             )
             CustomerSupplier(self.session.payer, self).verify_packet(plan, packet)
@@ -215,6 +249,7 @@ class ProductionProvider:
             )
         self.session.connection.check()
         plan.check(int(time.time()))
+        check(time.time() < price_until, "clock")
         await broadcast.submit(packet, rpc_timeout=6)
 
     async def transactions(self, signed_body: bytes) -> Transactions:
@@ -249,23 +284,32 @@ class Broker:
             and not runtime.intents.sandbox,
             "scope",
         )
+        action = query.get("action")
+        if action == "ready":
+            kind = query.get("kind")
+            check(query.keys() == {"action", "kind"} and kind in SERVICES, "scope")
+            if not runtime.monitor:
+                return {"kind": kind, "issues": ["session"]}
         if not runtime.monitor:
-            return {"issues": ["session"]} if query == {"action": "ready"} else {}
+            return {}
         session = runtime.monitor.session
         if not self.provider or self.provider.session is not session:
             self.provider = ProductionProvider(
                 runtime.shop, session, runtime.intents.data
             )
-        if query == {"action": "ready"}:
-            return {"issues": await self.provider.ready()}
+        service = Service(session, runtime.intents)
+        if action == "ready":
+            return {
+                "kind": kind,
+                "issues": list(await self.provider.ready(kind, service)),
+            }
         market = Market(
             runtime.shop,
-            Service(session, runtime.intents),
+            service,
             CustomerSupplier(session.payer, self.provider),
             destinations(),
             sandbox=False,
         )
-        action = query.get("action")
         if action == "quote" and query.keys() == {"action", "product", "myself"}:
             uid = query["myself"]
             check(
@@ -281,8 +325,21 @@ class Broker:
                     "scope",
                 )
                 (await current(db, sandbox=False)).active().limits(product)
-            check(not await self.provider.source.capabilities(), "scope")
-            return asdict(await market.quote(product, myself=uid))
+            check(not await self.provider.source.capabilities(product.kind), "scope")
+            context = _commercial_until.set(0)
+            try:
+                proposal = await market.quote(product, myself=uid)
+                until = _commercial_until.get()
+                check(
+                    type(until) is int and time.time() < proposal.valid_until <= until,
+                    "price",
+                )
+                return asdict(proposal) | {
+                    "valid_until": until,
+                    "observed_until": proposal.valid_until,
+                }
+            finally:
+                _commercial_until.reset(context)
         check(
             query.keys() == {"action", "key"} and action in {"process", "follow"},
             "scope",

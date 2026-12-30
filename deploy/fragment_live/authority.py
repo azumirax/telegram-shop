@@ -27,7 +27,7 @@ from .market_rpc import APP_UID, AUTH_UID, AUTHORITY, DEVICE, production, serve
 
 async def committed(
     db: AsyncConnection, shop: Shop, data: PrivateData, key: UUID, sender: str
-) -> Plan:
+) -> tuple[Plan, int]:
     """از دفتر و فاکتور رمز شدهٔ همان مشتری بازسازی کن، هیچ مبلغ ورودی را نپذیر."""
     check(shop.production_allowed, "scope")
     action = await orders.worker_account(db, key)
@@ -76,14 +76,17 @@ async def committed(
     )
     await sales.recheck(db, await current(db, sandbox=False), sale)
     plan.check(int(time.time()))
-    return plan
+    price_until = event.detail.get("customer_price_until")
+    check(type(price_until) is int and price_until > 0, "clock")
+    return plan, price_until
 
 
-def envelope(plan: Plan) -> dict[str, object]:
+def envelope(plan: Plan, price_until: int) -> dict[str, object]:
     expected = asdict(plan.expected)
     expected["payment"] = str(plan.expected.payment)
     return {
         "action": "sign",
+        "price_until": price_until,
         "expected": expected,
         "plan": decode_response(plan.encode().encode()),
     }
@@ -115,7 +118,10 @@ class Authority:
                     {"payment": payment, "wallet": LIVE_WALLET},
                 )
             ).scalar_one()
-            plan = await committed(db, self.shop, self.data, key, query["sender"])
+            plan, price_until = await committed(
+                db, self.shop, self.data, key, query["sender"]
+            )
+            check(time.time() < price_until, "clock")
             check(
                 plan.estimate.digest.hex() == query["digest"]
                 and plan.expected.payment == payment,
@@ -140,7 +146,8 @@ class Authority:
             )
         # قطع بعد از این نقطه به صدور اجازهٔ تازه یا امضای دوباره نمی‌انجامد.
         plan.check(int(time.time()))
-        return await request(DEVICE, 0, envelope(plan), seconds=8)
+        check(time.time() < price_until, "clock")
+        return await request(DEVICE, 0, envelope(plan, price_until), seconds=8)
 
 
 async def main() -> None:

@@ -15,7 +15,7 @@ from math import ceil
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from app.fragment_fulfilment import Delivery
-from app.fragment_provider import APP_UID, request
+from app.fragment_provider import APP_UID, SERVICES, request
 from app.fragment_source.inspection import InvoiceExpectation
 from app.omniston import Omniston, gross_output
 from app.ton_pricing import Rate
@@ -66,64 +66,87 @@ class Attestation:
         )
         return result
 
-    async def capabilities(self) -> tuple[str, ...]:
-        status = await self._read("capabilities", {"products": ["stars", "premium"]})
+    async def capabilities(self, kind: str) -> tuple[str, ...]:
+        check(kind in SERVICES, "scope")
+        status = await self._read("capabilities", {"products": [kind]})
+        # جست‌وجوی گیرنده را خود Fragment انجام می‌دهد. اعلام تعارض صریح رد می‌شود.
+        check(not status.keys() - {"recipient", "delivery", "rate"}, "scope")
         return tuple(
             key
             for key in ("recipient", "delivery", "rate")
-            if status.get(key) is not True
+            if status.get(key, key == "recipient") is not True
         )
 
-    async def replacement(self, nano: int) -> tuple[int, int]:
-        """پوشش دقیق حجم و گس با دو RFQ خواندنی. مبلغ تومانی از پیشنهاد معتبر همان حجم."""
+    async def replacement(self, nano: int, fee_nano: int) -> tuple[int, int, int]:
+        """هزینهٔ سهم اصل از کل حجم مورد تعهد. سهم ارسال جدا محاسبه می‌شود."""
+        check(
+            type(nano) is int and type(fee_nano) is int and min(nano, fee_nano) > 0,
+            "price",
+        )
         async with self.lock:
-            return await self._volume(nano)
+            cost, until, observed_until = await self._volume(nano, fee_nano)
+            # بستن اشتراک نیز ممکن است زمان‌بر باشد.
+            check(time.time() < observed_until <= until, "price")
+            return cost, until, observed_until
 
-    async def _volume(self, nano: int) -> tuple[int, int]:
-        async with self.quotes.quote(output_nano=nano) as live:
+    async def _volume(self, nano: int, fee_nano: int) -> tuple[int, int, int]:
+        async with self.quotes.quote(output_nano=nano + fee_nano) as live:
             initial = live.current()
-            gross = gross_output(nano, 0, initial.gas_nano, self.quotes.slippage_pips)
+            gross = gross_output(
+                nano, fee_nano, initial.gas_nano, self.quotes.slippage_pips
+            )
         async with self.quotes.quote(output_nano=gross) as live:
             swap = live.current()
             check(initial.quote_id != swap.quote_id, "price")
-            swap.require_coverage(nano, 0)
+            swap.require_coverage(nano, fee_nano)
             result = await self._read(
                 "replacement",
                 {"micro_usdt": swap.input_micro, "gas_nano": swap.gas_nano},
             )
             check(
-                result.keys()
-                == {"purchase", "rate", "gas_available_nano", "valid_until"},
+                result.keys() - {"rate"}
+                == {"purchase", "gas_available_nano", "valid_until"},
                 "price",
             )
             terms = ManualPurchase(**result["purchase"])
             terms.require_volume(swap.input_micro)
-            rate = Rate.model_validate(result["rate"])
             now = datetime.now(UTC)
             until = result["valid_until"]
             check(
                 type(result["gas_available_nano"]) is int
                 and result["gas_available_nano"] >= swap.gas_nano
-                and rate.source == "swap_wallet"
-                and rate.received_at <= now < rate.valid_until
-                and (now - rate.as_of).total_seconds() < 60
                 and type(until) is int
                 and now.timestamp() < until <= now.timestamp() + 300,
                 "price",
             )
-            live.check(swap)
-            cost = (
-                max(
-                    terms.principal_toman,
-                    ceil(Fraction(rate.value) * terms.gross_micro / 10**6),
+            # امضای صادرکننده، سقف خرید و کارمزدهای همان حجم را تا مهلت معین
+            # متعهد می‌کند. قیمت نمایشی بی‌زمان به این تعهد تبدیل نمی‌شود.
+            principal = terms.principal_toman
+            if "rate" in result:
+                rate = Rate.model_validate(result["rate"])
+                check(
+                    rate.source == "swap_wallet"
+                    and rate.received_at <= now < rate.valid_until
+                    and (now - rate.as_of).total_seconds() < 60,
+                    "price",
                 )
-                + terms.cash_fees
+                principal = max(
+                    principal, ceil(Fraction(rate.value) * terms.gross_micro / 10**6)
+                )
+                until = min(
+                    until,
+                    int(rate.valid_until.timestamp()),
+                    int(rate.as_of.timestamp()) + 60,
+                )
+            await asyncio.sleep(0)
+            live.check(swap)
+            cost = principal + terms.cash_fees
+            check(0 < cost < 2**63, "price")
+            # مهلت تجاری مشتری از عمر شاهدِ خواندنی نرخ مستقل است.
+            observed_until = min(
+                until, int(swap.as_of.timestamp() + self.quotes.max_age_ms / 1000)
             )
-            return cost, min(
-                until,
-                int(rate.valid_until.timestamp()),
-                int(rate.as_of.timestamp()) + 60,
-            )
+            return ceil(Fraction(cost * nano, nano + fee_nano)), until, observed_until
 
     async def delivery(self, expected: InvoiceExpectation) -> Delivery | None:
         scope = {
@@ -138,7 +161,11 @@ class Attestation:
         if result == {"pending": True}:
             return None
         check(
-            result.keys() == {"delivered", "receipt"} and result["delivered"] is True,
+            result.keys() - {"recipient_hash"} == {"delivered", "receipt"}
+            and result["delivered"] is True
+            and ("recipient_hash" in result or expected.telegram_id is not None)
+            and result.get("recipient_hash", scope["recipient_hash"])
+            == scope["recipient_hash"],
             "receipt",
         )
         digest = bytes.fromhex(result["receipt"])
@@ -153,4 +180,7 @@ class Attestation:
             expected.telegram_id,
             digest,
             True,
+            recipient_hash=bytes.fromhex(result["recipient_hash"])
+            if "recipient_hash" in result
+            else None,
         )

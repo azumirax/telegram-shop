@@ -6,6 +6,8 @@ import json
 import os
 import secrets
 import time
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from hashlib import sha256
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -17,6 +19,7 @@ from nacl.signing import VerifyKey
 from pydantic import SecretStr
 from sqlalchemy import text
 from ton_core import ExternalMessage, begin_cell
+from websockets.protocol import State
 
 from app import orders, wallet
 from app.customers import CustomerAction, locked_profile
@@ -25,6 +28,7 @@ from app.fragment_policy import LIVE_WALLET
 from app.fragment_provider import RemoteMarket, build_market
 from app.fragment_source import Product
 from app.fragment_source.session import Identity
+from app.omniston import USDT_JETTON, LiveQuote, Offer, Omniston
 from app.private_data import PrivateData
 from app.rules import load_policy
 from app.sales_mode import control
@@ -40,8 +44,15 @@ from .attestation import Attestation
 
 
 class Fixture(Local):
+    by_token = True
+
     async def call(self, page, method, fields):
         code, raw = await super().call(page, method, fields)
+        if method.startswith("search") and self.by_token:
+            data = json.loads(raw)
+            found = data["found"]
+            data["found"] = {"recipient": found["recipient"], "name": "Example"}
+            raw = json.dumps(data).encode()
         if method.startswith("get"):
             data = json.loads(raw)
             message = data["transaction"]["messages"][0]
@@ -76,11 +87,11 @@ async def prepare(shop):
         )
         await db.execute(
             text("""INSERT INTO shop.ton_stock(source,wallet,sandbox,nano,cost,actor_id,reason)
-            SELECT :fresh,:wallet,false,nano,cost,actor_id,reason FROM shop.ton_stock WHERE sandbox"""),
+            SELECT :fresh,:wallet,false,nano,15000000,actor_id,reason FROM shop.ton_stock WHERE sandbox"""),
             {"wallet": LIVE_WALLET, "fresh": secrets.token_bytes(32)},
         )
     await wallet.manual_credit(
-        shop, NEW, FAST, uuid4(), 300000, uuid4().hex, "آزمون مستقل"
+        shop, NEW, FAST, uuid4(), 600000, uuid4().hex, "آزمون مستقل"
     )
 
 
@@ -131,7 +142,15 @@ async def exercise(engine, broker_engine, authority_engine):
         assert uid == 0
         if message == {"action": "check"}:
             return {"sender": sha256(case.address.encode()).hexdigest()}
-        plan = customer_device.verify(json.loads(json.dumps(message)))
+        payload = json.loads(json.dumps(message))
+        for deadline in (int(time.time()), int(time.time()) + 30):
+            try:
+                customer_device.verify(payload | {"price_until": deadline})
+            except Stop:
+                pass
+            else:
+                raise AssertionError
+        plan = customer_device.verify(payload)
         assert plan.invoice.product == product and plan.invoice.payment_nanoton > 10**9
         body = strict_body(plan.invoice, plan.expected, plan.evidence.seqno)
         # امضای غیرقابل استفاده. تنها کنترل Ed25519 در مرز پاسخ دستگاه جایگزین می‌شود.
@@ -164,16 +183,64 @@ async def exercise(engine, broker_engine, authority_engine):
             return txs.pop(0)
         raise AssertionError
 
+    @asynccontextmanager
+    async def quote(self, *, output_nano):
+        # فقط اتصال بیرونی RFQ جایگزین شده است. کنترل حجم، گس و زمان واقعی است.
+        now = datetime.now(UTC)
+        swap = Offer(
+            uuid4().hex,
+            (output_nano * 74 + 99999) // 100000,
+            output_nano,
+            output_nano - output_nano * self.slippage_pips // 10**6,
+            260_000_000,
+            12_000_000,
+            0,
+            0,
+            now,
+            now,
+            ("sample",),
+        )
+        yield LiveQuote(SimpleNamespace(state=State.OPEN), swap, self.max_age_ms)
+
     async def attest(self, action, scope):
         if action == "capabilities":
-            return {"rate": True, "recipient": True, "delivery": True}
+            assert scope["products"] in (["stars"], ["premium"])
+            return {"rate": True, "delivery": scope["products"] == ["stars"]}
+        if action == "replacement":
+            assert scope["gas_nano"] == 260_000_000
+            gross = scope["micro_usdt"] + 100000
+            return {
+                "purchase": {
+                    "direct_ton_verified": True,
+                    "jetton": USDT_JETTON,
+                    "gross_micro": gross,
+                    "principal_toman": (gross * 67000 + 999999) // 10**6,
+                    "step_micro": 1,
+                    "trade_fee_micro": 0,
+                    "trade_fee_toman": 125,
+                    "withdrawal_micro": 100000,
+                    "withdrawal_toman": 0,
+                    "min_withdrawal_micro": 100000,
+                    "extra_toman": 50,
+                },
+                "gas_available_nano": 300_000_000,
+                "valid_until": int(time.time()) + 90,
+            }
+        expected_hash = sha256(("token_" + TARGET).encode()).hexdigest()
         assert (
             action == "delivery"
-            and scope["telegram_id"] == 333
+            and scope["telegram_id"] is None
             and scope["request"] == "example-0"
+            and scope["recipient_hash"] == expected_hash
         )
         return (
-            {"pending": True} if pending else {"delivered": True, "receipt": "fe" * 32}
+            {"pending": True}
+            if pending
+            else {
+                "delivered": True,
+                "receipt": "fe" * 32,
+                "recipient_hash": expected_hash,
+            }
         )
 
     async def action(db):
@@ -188,19 +255,25 @@ async def exercise(engine, broker_engine, authority_engine):
         patch.dict(os.environ, MARKET_FEE_CAP_NANO="1000000"),
         patch.object(RemoteMarket, "_call", AsyncMock(side_effect=service.handle)),
         patch.object(Attestation, "_read", attest),
-        patch.object(
-            Attestation,
-            "replacement",
-            AsyncMock(return_value=(20000, int(time.time()) + 90)),
-        ),
+        patch.object(Omniston, "quote", quote),
         patch.object(broker.ProductionProvider, "_rpc", rpc),
         patch.object(authority, "request", device),
         patch.object(broker, "request", authorize),
         patch.object(VerifyKey, "verify"),
         patch.object(broker.broadcast, "submit", AsyncMock()) as submit,
     ):
-        assert not (await service.handle({"action": "ready"}))["issues"]
+        assert await service.handle({"action": "ready", "kind": "premium"}) == {
+            "kind": "premium",
+            "issues": ["delivery"],
+        }
+        assert await service.handle({"action": "ready", "kind": "stars"}) == {
+            "kind": "stars",
+            "issues": [],
+        }
         proposal = await market.quote(product, myself=None)
+        assert proposal.recipient.telegram_id is None
+        assert 250000 < proposal.price.replacement < 300000
+        assert time.time() < proposal.observed_until < proposal.valid_until
         async with engine.begin() as db:
             await worker.sales.issue(
                 await action(db), request, product, proposal=proposal
@@ -227,6 +300,9 @@ async def exercise(engine, broker_engine, authority_engine):
             raise AssertionError
         # نامشخص ماندن تحویل محصول قبلی مانع اقدام مستقل بعدی نیست.
         other = uuid4()
+        upstream.by_token = False
+        proposal = await market.quote(product, myself=None)
+        assert proposal.recipient.telegram_id == 333
         async with engine.begin() as db:
             await worker.sales.issue(
                 await action(db), other, product, proposal=proposal
