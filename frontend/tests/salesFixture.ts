@@ -23,6 +23,13 @@ export function report(): SalesReport {
     value: {
       order_nano: '3000000000', auto_nano: '1111111111', minute_nano: '5000000000', hour_nano: '6000000000',
       day_nano: '9007199254740993', drift_bps: '100', warn_bps: '9000', failures: '3', window_seconds: '120',
+      direct: {
+        refresh_minutes: '5', reserve_nano: '0', low_nano: '0',
+        stars: { profit_bps: '300', floor_toman: '10000', buffer_bps: '50' },
+        premium_3: { profit_bps: '400', floor_toman: '30000', buffer_bps: '50' },
+        premium_6: { profit_bps: '350', floor_toman: '40000', buffer_bps: '50' },
+        premium_12: { profit_bps: '300', floor_toman: '50000', buffer_bps: '50' },
+      },
       products: {
         stars: { ...base }, premium: { ...base, min_units: '3', max_units: '12' },
         giveaway_stars: { ...base, min_units: '1' }, giveaway_premium: { ...base, min_units: '2' },

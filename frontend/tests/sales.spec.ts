@@ -85,6 +85,25 @@ test('sales deep links request only the chosen order and never replay status on 
   expect(mock.paths).toEqual(['POST /api/sales/status', 'GET /api/sales?order_id=' + id, 'POST /api/sales/status'])
 })
 
+test('direct order distinguishes commercial completion, historical rate and inventory gain', async ({ page }) => {
+  const mock = await fixture(page)
+  Object.assign(mock.report.orders[2], {
+    kind: 'premium', recipient: 'customer', completion: 'chain_and_accepted', winners: null, revision: '5',
+    pricing: { rate_source: 'sandbox', rate_at: '1796978200', rate_toman: '195000.123456789',
+      book: '158180', replacement: '157000', cost: '158180' },
+    earnings: { sale_profit: '22000', inventory_gain: '-1180' },
+  })
+  await open(page, '/' + complete)
+  await expect(page.getByText(/وصول به حساب گیرنده به‌طور مستقل مشاهده نشده/)).toBeVisible()
+  await expect(page.getByText('شناسه فنی تحویل')).toHaveCount(0)
+  await expect(page.getByText('شناسه فنی تسویه')).toBeVisible()
+  await expect(page.locator('.sales')).toContainText('۱۹۵۰۰۰٫۱۲۳۴۵۶۷۸۹ تومان برای هر TON')
+  await expect(page.locator('.sales')).toContainText('۲۲٬۰۰۰ تومان')
+  await expect(page.locator('.sales')).toContainText('۱٬۱۸۰ تومان')
+  await page.setViewportSize({ width: 320, height: 740 })
+  await fits(page)
+})
+
 test('sales navigation, pending approval, settled package and cost breakdown fit a narrow screen', async ({ page }) => {
   const mock = await fixture(page)
   await open(page)
@@ -226,6 +245,52 @@ test.describe('mobile sales', () => {
   const foreground = (page: Page) => page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
   const limits = ['۱', '۰٫۱', '۲', '۳', '۴']
   const inputs = (page: Page) => page.locator('.sales .fields input')
+
+  test('direct rates and four price rows use the current owner confirmation and history', async ({ page }) => {
+    const mock = await fixture(page)
+    mock.report.sales_revision = '19'
+    mock.report.history.push({ at: mock.report.at!, value: report().value, revision: '7', completed: ['stars'],
+      action: 'configure', reason: 'مرحله قبل', change_id: null, section: 'stars', paused: false })
+    await open(page)
+    await section(page).selectOption('products')
+    await page.getByRole('combobox', { name: 'خدمت', exact: true }).selectOption('direct')
+    const review = button(page, 'مرور قیمت خرید مستقیم مشتری')
+    await expect(page.getByLabel('پرمیوم ۶ ماهه · سود')).toHaveValue('3.5')
+    await page.getByLabel('استارز · حاشیه نوسان').fill('۰')
+    await page.getByLabel('پرمیوم ۶ ماهه · سود').fill('۳٫۲۵')
+    await page.getByLabel('پرمیوم ۱۲ ماهه · حداقل سود').fill('۴۹۹۹۹')
+    await page.getByLabel('حداقل ذخیره').fill('۲٫۰۰۰۰۰۰۰۰۱')
+    await page.getByLabel('هشدار کمبود').fill('۳')
+    const refresh = page.getByLabel('فاصله دریافت نرخ')
+    await refresh.fill('۰')
+    await review.tap()
+    await expect(refresh).toBeFocused()
+    expect(mock.requests).toHaveLength(0)
+    await refresh.fill('۷')
+    await fits(page)
+    await review.tap()
+    await fits(page)
+    await challenge(page)
+    await backup(page)
+    await expect(page.getByText('قیمت خرید مستقیم مشتری ذخیره شد.')).toBeVisible()
+    expect(mock.requests).toHaveLength(1)
+    expect(mock.requests[0]).toMatchObject({
+      sales_revision: '19', trial: true, section: 'direct', revision: '7',
+      value: { refresh_minutes: '7', low_nano: '3000000000', reserve_nano: '2000000001',
+        stars: { buffer_bps: '0' }, premium_3: { profit_bps: '400' }, premium_6: { profit_bps: '325' },
+        premium_12: { floor_toman: '49999' } },
+    })
+    await section(page).selectOption('history')
+    await page.locator('.sales summary').first().click()
+    await expect(page.locator('.sales')).toContainText('۴۹٬۹۹۹')
+    await page.reload()
+    await section(page).selectOption('products')
+    await page.getByRole('combobox', { name: 'خدمت', exact: true }).selectOption('direct')
+    await expect(refresh).toHaveValue('7')
+    await review.tap()
+    await expect(page.getByText('چیزی تغییر نکرده.')).toBeVisible()
+    expect(mock.requests).toHaveLength(1)
+  })
   async function fillLimits(page: Page) {
     await section(page).selectOption('limits')
     for (const [index, value] of limits.entries()) {

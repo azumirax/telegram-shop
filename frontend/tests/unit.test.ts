@@ -313,6 +313,34 @@ describe('Fragment sales', () => {
       sales.applyPatch(parsed, section, sales.validate(form, section))
     return parsed
   }
+  it('keeps independent direct prices exact and applies changes only to the reviewed section', () => {
+    const original = report().value, form = sales.draft(original)
+    expect(form.direct.premium_6.profit_bps).toBe('3.5')
+    form.direct.reserve_nano = '۰٫۰۰۰۰۰۰۰۰۱'
+    form.direct.low_nano = '۹۰۰۷۱۹۹٫۲۵۴۷۴۰۹۹۳'
+    form.direct.stars.buffer_bps = '۰'
+    form.direct.premium_6.profit_bps = '۳٫۲۵'
+    form.products.premium.min_units = 'x'
+    const result = report().value
+    sales.applyPatch(result, 'direct', sales.validate(form, 'direct'))
+    expect(result.direct.reserve_nano).toBe('1')
+    expect(result.direct.low_nano).toBe('9007199254740993')
+    expect(result.direct.stars.buffer_bps).toBe('0')
+    expect(result.direct.premium_6.profit_bps).toBe('325')
+    expect(result.direct.premium_3).toEqual(original.direct.premium_3)
+    expect(result.direct.premium_12).toEqual(original.direct.premium_12)
+    expect(result.products).toEqual(original.products)
+    expect(sales.changes(original, result)).toHaveLength(4)
+    for (const bad of ['0', '۱۴۴۱', '۰٫۵']) {
+      form.direct.refresh_minutes = bad
+      expect(() => sales.validate(form, 'direct')).toThrow(expect.objectContaining({ key: 'refresh_minutes' }))
+    }
+    form.direct.refresh_minutes = '۱'
+    for (const bad of ['100.01', '0.001', '-1', '']) {
+      form.direct.premium_3.buffer_bps = bad
+      expect(() => sales.validate(form, 'direct')).toThrow(expect.objectContaining({ key: 'premium_3.buffer_bps' }))
+    }
+  })
   it('scopes the panel to trial owners and accepts only explicit order status links', () => {
     const session = owner()
     expect(availableSections(session)).not.toContain('sales')

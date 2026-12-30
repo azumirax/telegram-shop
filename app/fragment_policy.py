@@ -3,6 +3,8 @@
 import json
 from dataclasses import dataclass
 from datetime import datetime
+from fractions import Fraction
+from math import ceil
 from typing import Literal, Self, cast, get_args
 from uuid import UUID
 
@@ -33,10 +35,23 @@ class Limits(RuleModel):
 
     @model_validator(mode="after")
     def valid(self) -> Self:
-        if self.enabled and (
-            not 0 < self.min_units <= self.max_units
-            or not self.quote_seconds
-            or bool(self.markup_bps) == bool(self.markup_toman)
+        if self.enabled and not 0 < self.min_units <= self.max_units:
+            raise ValueError("Invalid product limits")
+        # این چهار مقدار فقط برای روش قدیم هستند. مسیر مشتری مهلت و فرمول مستقل دارد.
+        if (
+            self.enabled
+            and any(
+                (
+                    self.quote_seconds,
+                    self.markup_bps,
+                    self.markup_toman,
+                    self.min_profit_toman,
+                )
+            )
+            and (
+                not self.quote_seconds
+                or bool(self.markup_bps) == bool(self.markup_toman)
+            )
         ):
             raise ValueError("Incomplete pricing")
         return self
@@ -50,6 +65,7 @@ class Limits(RuleModel):
             or (kind == "premium" and not any(lo <= n <= hi for n in (3, 6, 12)))
             or (kind == "giveaway_stars" and hi > 10_000)
             or (kind == "giveaway_premium" and hi > 24_000)
+            or (kind.startswith("giveaway") and not self.quote_seconds)
         ):
             raise ValueError("Invalid range for product")
 
@@ -84,8 +100,51 @@ class Circuit(RuleModel):
     warn_bps: int = Field(gt=0, le=10000)
 
 
-Section = Literal["limits", "drift", "circuit"] | Kind
-Part = Caps | Drift | Circuit | Limits
+class PriceRow(RuleModel):
+    profit_bps: int = Field(ge=0, le=10000)
+    floor_toman: Nonnegative
+    buffer_bps: int = Field(ge=0, le=10000)
+
+
+class Direct(RuleModel):
+    """فقط سفارش مستقیم مشتری. قیمت در لحظه صدور، با یک بار گرد کردن."""
+
+    refresh_minutes: int = Field(ge=1, le=1440)
+    low_nano: Nonnegative
+    reserve_nano: Nonnegative
+    stars: PriceRow
+    premium_3: PriceRow
+    premium_6: PriceRow
+    premium_12: PriceRow
+
+    def price(self, kind: str, amount: int, cost: Fraction) -> int:
+        if type(amount) is not int or type(cost) not in (int, Fraction) or cost <= 0:
+            raise ValueError("Invalid customer quote")
+        if kind == "stars" and 50 <= amount <= 10_000_000:
+            row = self.stars
+        elif kind == "premium" and amount in (3, 6, 12):
+            row = {3: self.premium_3, 6: self.premium_6, 12: self.premium_12}[amount]
+        else:
+            raise ValueError("Invalid direct product")
+        basis_point = Fraction(cost, 10000)
+        profit = max(basis_point * row.profit_bps, Fraction(row.floor_toman))
+        total = ceil(cost + profit + basis_point * row.buffer_bps)
+        if total >= 2**63:
+            raise ValueError("Customer price too large")
+        return total
+
+
+DEFAULT_DIRECT = Direct(
+    refresh_minutes=5,
+    low_nano=0,
+    reserve_nano=0,
+    stars=PriceRow(profit_bps=300, floor_toman=10_000, buffer_bps=50),
+    premium_3=PriceRow(profit_bps=400, floor_toman=30_000, buffer_bps=50),
+    premium_6=PriceRow(profit_bps=350, floor_toman=40_000, buffer_bps=50),
+    premium_12=PriceRow(profit_bps=300, floor_toman=50_000, buffer_bps=50),
+)
+Section = Literal["limits", "drift", "circuit", "direct"] | Kind
+Part = Caps | Drift | Circuit | Limits | Direct
 GROUPS: dict[str, type[Part]] = {"limits": Caps, "drift": Drift, "circuit": Circuit}
 OFF = Limits.model_validate(
     {k: False if k == "enabled" else 0 for k in Limits.model_fields}
@@ -93,7 +152,10 @@ OFF = Limits.model_validate(
 
 
 class Policy(Caps, Drift, Circuit):
+    # فقط برای مسیر پیشین. مقدار پیش‌فرض در نسخهٔ فاقد این بخش نوشته نمی‌شود.
+    drift_bps: int = Field(default=0, ge=0, le=10000)
     products: dict[Kind, Limits]
+    direct: Direct = DEFAULT_DIRECT
 
     @model_validator(mode="after")
     def valid(self) -> Self:
@@ -121,6 +183,7 @@ class Draft(RuleModel):
     drift: Drift | None = None
     circuit: Circuit | None = None
     products: dict[Kind, Limits] = Field(default_factory=dict)
+    direct: Direct = DEFAULT_DIRECT
 
     @classmethod
     def from_policy(cls, policy: Policy) -> Self:
@@ -129,8 +192,10 @@ class Draft(RuleModel):
                 **{
                     name: policy.model_dump(include=set(model.model_fields))
                     for name, model in GROUPS.items()
+                    if name != "drift" or "drift_bps" in policy.model_fields_set
                 },
                 "products": policy.products,
+                **policy.model_dump(include={"direct"}, exclude_unset=True),
             }
         )
 
@@ -140,17 +205,30 @@ class Draft(RuleModel):
             if part is not None:
                 fields.update(part.model_dump())
         fields["products"] = {k: self.products.get(k, OFF).model_dump() for k in KINDS}
+        fields["direct"] = self.direct.model_dump()
         return fields
 
     def completed(self) -> list[str]:
-        return [key for key in GROUPS if getattr(self, key) is not None] + [
-            k for k in KINDS if self.products.get(k, OFF) != OFF
-        ]
+        return (
+            [key for key in GROUPS if getattr(self, key) is not None]
+            + [k for k in KINDS if self.products.get(k, OFF) != OFF]
+            + (["direct"] if "direct" in self.model_fields_set else [])
+        )
 
     def policy(self) -> Policy | None:
-        if not (self.limits and self.drift and self.circuit):
+        if not (self.limits and self.circuit):
             return None
-        return Policy.model_validate(self.fields())
+        fields = self.fields()
+        if self.drift is None:
+            if not (
+                self.products.get("stars", OFF).enabled
+                or self.products.get("premium", OFF).enabled
+            ):
+                return None
+            del fields["drift_bps"]
+        if "direct" not in self.model_fields_set:
+            del fields["direct"]
+        return Policy.model_validate(fields)
 
     def patch(self, section: Section, value: Part) -> Self:
         validate_part(section, value)
@@ -162,7 +240,8 @@ class Draft(RuleModel):
 
 
 def validate_part(section: Section, value: Part) -> None:
-    if type(value) is not GROUPS.get(section, Limits):
+    expected = Direct if section == "direct" else GROUPS.get(section, Limits)
+    if type(value) is not expected:
         raise ValueError("Invalid section")
     if isinstance(value, Limits):
         value.check_product(cast(Kind, section))
@@ -199,19 +278,26 @@ class Version:
             return "unconfigured"  # رفع توقف دستی تون، بدون فعال شدن فرگمنت
         raise ConflictError
 
-    async def accepts(self, db: AsyncConnection, revision: int, kind: Kind) -> bool:
-        """همه نسخه‌های میانی باید پیوسته، فعال و برای همین خدمت یکسان باشند."""
+    async def accepts(
+        self, db: AsyncConnection, revision: int, kind: Kind, *, customer: bool = False
+    ) -> bool:
+        """توقف و قید امنیتی میانی معتبرند. قیمت مشتری با نسخه صدور می‌ماند."""
         if self.paused or not self.value or not 0 < revision <= self.revision:
+            return False
+        if customer and (
+            kind not in ("stars", "premium") or not self.value.products[kind].enabled
+        ):
             return False
         if revision == self.revision:
             return True
         result = await db.scalar(
             text("""
             SELECT min(revision)=:first AND max(revision)=:last AND bool_and(
-                NOT paused AND value - 'products' = snapshot - 'products'
-                AND coalesce((value->'products'->CAST(:kind AS text)) =
-                             (snapshot->'products'->CAST(:kind AS text)), false))
+                NOT paused AND value - omit = snapshot - omit
+                AND coalesce((value->'products'->CAST(:kind AS text)) - pricing =
+                             (snapshot->'products'->CAST(:kind AS text)) - pricing, false))
             FROM shop.fragment_policy CROSS JOIN (SELECT CAST(:snapshot AS jsonb) AS snapshot) x
+            CROSS JOIN (SELECT CAST(:omit AS text[]) AS omit, CAST(:pricing AS text[]) AS pricing) f
             WHERE sandbox=:sandbox AND revision BETWEEN :first AND :last
         """),
             {
@@ -219,7 +305,16 @@ class Version:
                 "first": revision,
                 "last": self.revision,
                 "kind": kind,
-                "snapshot": self.value.model_dump_json(),
+                "snapshot": self.value.model_dump_json(exclude_unset=True),
+                "omit": ["products", "direct"] + (["drift_bps"] if customer else []),
+                "pricing": [
+                    "markup_toman",
+                    "markup_bps",
+                    "min_profit_toman",
+                    "quote_seconds",
+                ]
+                if customer
+                else [],
             },
         )
         return result is True
@@ -292,10 +387,10 @@ async def save(
     else:
         raise ConflictError
     raw = (
-        policy.model_dump()
+        policy.model_dump(exclude_unset=True)
         if policy
-        else {"draft": draft.model_dump(exclude_none=True)}
-        if draft != Draft()
+        else {"draft": draft.model_dump(exclude_none=True, exclude_unset=True)}
+        if draft != Draft() or "direct" in draft.model_fields_set
         else {}
     )
     await db.execute(

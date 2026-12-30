@@ -10,18 +10,29 @@ export const kinds = {
 export type Kind = keyof typeof kinds
 export const products = Object.keys(kinds) as Kind[]
 export const shared = { limits: 'محدودیت‌ها', drift: 'کنترل تغییر قیمت', circuit: 'توقف خودکار' }
-export const sections = { ...shared, ...kinds }
+export const sections = { ...shared, ...kinds, direct: 'قیمت خرید مستقیم مشتری' }
 export type SalesSection = keyof typeof sections
+export const directRows = {
+  stars: 'استارز', premium_3: 'پرمیوم ۳ ماهه', premium_6: 'پرمیوم ۶ ماهه', premium_12: 'پرمیوم ۱۲ ماهه',
+}
+export const directPrices = {
+  profit_bps: ['سود (٪)'], floor_toman: ['حداقل سود کل سفارش (تومان)'], buffer_bps: ['حاشیه نوسان (٪)'],
+}
+export const directFields = {
+  refresh_minutes: ['فاصله دریافت نرخ (دقیقه)', 'از ۱ تا ۱۴۴۰ دقیقه. بدون نرخ تازه، پیشنهاد جدید صادر نمی‌شه.'],
+  reserve_nano: ['حداقل ذخیره (TON)', 'این مقدار از موجودی تامین برای فروش مستقیم خرج نمی‌شه.'],
+  low_nano: ['هشدار کمبود (TON)', 'وقتی موجودی آزاد به این مقدار یا کمتر برسه هشدار می‌گیرین.'],
+}
 export const ceilings = {
   order_nano: ['سقف هر سفارش (TON)', 'حتی با تایید مالک، پرداخت بالاتر از این حد انجام نمی‌شه.'],
-  auto_nano: ['سقف پرداخت خودکار (TON)', 'مبلغ بیشتر برای تایید جداگانه شما می‌مونه. صفر یعنی همه سفارش‌ها تایید می‌خوان.'],
+  auto_nano: ['سقف پرداخت خودکار (TON)', 'خرید مستقیم مشتری فقط تا این سقف ممکنه. صفر یعنی این مسیر بسته‌ست.'],
   minute_nano: ['سقف یک دقیقه (TON)', 'مجموع پرداخت‌های یک دقیقه گذشته و همه رزروهای باز فرگمنت.'],
   hour_nano: ['سقف یک ساعت (TON)', 'چند سفارش کوچک هم با هم حساب می‌شن.'],
   day_nano: ['سقف یک روز (TON)', 'مجموع متحرک ۲۴ ساعت گذشته.'],
 }
 export const periods = ['minute_nano', 'hour_nano', 'day_nano'] as const
 export const tolerance = {
-  drift_bps: ['حداکثر اختلاف قیمت (٪)', 'تغییر هزینه بیشتر از این حد، همون سفارش رو متوقف می‌کنه. مبلغ مشتری بدون تاییدش تغییر نمی‌کنه.'],
+  drift_bps: ['حداکثر اختلاف قیمت (٪)', 'فقط برای روش قبلی آزمایش. قیمت خرید مستقیم مشتری تا ۶۰ ثانیه ثابته.'],
 }
 export const circuit = {
   failures: ['تعداد خطاهای مالی پیاپی', 'با رسیدن به این تعداد خطا، پرداخت تازه متوقف می‌شه.'],
@@ -52,20 +63,25 @@ export const supplyFields = {
   ...costs,
 }
 export type Product = Record<keyof typeof pricing, string> & { enabled: boolean }
-export type Policy = Record<keyof typeof policyFields, string> & { products: Record<Kind, Product> }
+type Direct = Record<keyof typeof directFields, string> & Record<keyof typeof directRows, Record<keyof typeof directPrices, string>>
+export type Policy = Record<keyof typeof policyFields, string> & { products: Record<Kind, Product>; direct: Direct }
 export type Supply = Document
 export interface Order {
   id: string; kind: Kind; amount: string; winners: string | null; recipient: string; total: string; nano: string
   state: Stage; at: string; needs_approval: boolean; reason: string; fee_estimate: string
   cost: string | null; fee: string | null; fee_units: string | null; profit: string | null; extras: string | null
   receipt?: string | null
+  revision?: string
+  completion?: 'chain_and_accepted' | 'independent_receipt' | null
+  pricing?: { rate_source: string; rate_toman: string; rate_at: string; book: string; replacement: string; cost: string } | null
+  earnings?: { sale_profit: string; inventory_gain: string } | null
   breakdown: Record<string, string> | null
 }
 export const actions = {
   configure: 'تغییر تنظیمات', resume: 'ازسرگیری پرداخت‌ها', approve: 'تایید همین سفارش',
   reject: 'رد پیش از ارسال', supply: 'ثبت تامین آزمایشی',
 }
-export type Patch = Partial<Record<keyof typeof policyFields, string>> | Product
+export type Patch = Partial<Record<keyof typeof policyFields, string>> | Product | Direct
 export interface SalesMemory {
   scope?: string
   draft?: { changes: Partial<Record<SalesSection, Patch>>; fixed: Record<Kind, boolean>; current?: SalesSection }
@@ -105,6 +121,7 @@ const decimal = (key: string, n: string) => scale(key) ? scaled(n, scale(key)) :
 const persian = (s: string) => s.replace(/[0-9]/g, c => '۰۱۲۳۴۵۶۷۸۹'[+c]).replace('.', '٫')
 export const display = (key: string, n: string) => scale(key) ? persian(decimal(key, n)) : number(n)
 export const ton = (v: string | null) => v == null ? '—' : display('nano', v) + ' TON'
+export const rateLabel = (v: string) => persian(v) + ' تومان برای هر TON'
 export const remainder = (value: string, used: string) => BigInt(value) > BigInt(used) ? String(BigInt(value) - BigInt(used)) : '0'
 export const unit = (kind: Kind) => kind === 'stars' ? 'استارز' : kind === 'premium' ? 'ماه' : 'برنده'
 export const payment = (order: Order) => order.kind.endsWith('premium')
@@ -128,16 +145,16 @@ export function draft(value: Policy) {
     const v = value.products[kind]
     data[kind] = { ...edit(pricing, v), enabled: v.enabled }
   }
-  return { ...edit(policyFields, value), products: data }
+  return { ...edit(policyFields, value), products: data, direct: convertDirect(value.direct, false) }
 }
 export class FieldError extends Error {
   constructor(readonly key: string, message: string) { super(message) }
 }
-function parse<K extends string>(fields: Record<K, string[]>, form: Record<NoInfer<K>, string>) {
+function parse<K extends string>(fields: Record<K, string[]>, form: Record<NoInfer<K>, string>, prefix = '') {
   const result = {} as Record<K, string>
   for (const key of keys(fields)) {
     const value = exact(form[key], scale(key))
-    if (value == null) throw new FieldError(key, scale(key)
+    if (value == null) throw new FieldError(prefix + key, scale(key)
       ? 'عدد مثبت یا صفر با حداکثر ' + number(String(scale(key))) + ' رقم اعشار بنویسین.'
       : 'عدد صحیح مثبت یا صفر بنویسین.')
     result[key] = value
@@ -145,17 +162,32 @@ function parse<K extends string>(fields: Record<K, string[]>, form: Record<NoInf
   return result
 }
 
+function convertDirect(value: Direct, submit: boolean): Direct {
+  const result = { ...value, ...(submit ? parse(directFields, value) : edit(directFields, value)) }
+  if (submit && (result.refresh_minutes === '0' || BigInt(result.refresh_minutes) > 1440n))
+    throw new FieldError('refresh_minutes', 'فاصله دریافت نرخ باید از ۱ تا ۱۴۴۰ دقیقه باشه.')
+  for (const row of keys(directRows)) {
+    result[row] = submit ? parse(directPrices, value[row], row + '.') : edit(directPrices, value[row])
+    if (submit) for (const key of ['profit_bps', 'buffer_bps'] as const)
+      if (BigInt(result[row][key]) > 10000n) throw new FieldError(row + '.' + key, 'حداکثر ۱۰۰ درصد مجازه.')
+  }
+  return result
+}
+
 export function sectionValue(policy: Policy, section: SalesSection): Patch {
+  if (section === 'direct') return policy.direct
   if (section in kinds) return { ...policy.products[section as Kind] }
   const fields = section === 'limits' ? ceilings : section === 'drift' ? tolerance : circuit
   return Object.fromEntries(keys(fields).map(key => [key, policy[key]]))
 }
 export function applyPatch(policy: Policy, section: SalesSection, patch: Patch) {
-  if ('enabled' in patch) policy.products[section as Kind] = { ...patch }
+  if ('refresh_minutes' in patch) policy.direct = patch
+  else if ('enabled' in patch) policy.products[section as Kind] = { ...patch }
   else Object.assign(policy, patch)
 }
 
 export function validate(form: Policy, section: SalesSection, fixed = false): Patch {
+  if (section === 'direct') return convertDirect(form.direct, true)
   if (section === 'limits') {
     const v = parse(ceilings, form)
     if (v.order_nano === '0') throw new FieldError('order_nano', 'سقف هر سفارش باید بیشتر از صفر باشه.')
@@ -196,6 +228,8 @@ export function validate(form: Policy, section: SalesSection, fixed = false): Pa
       throw new FieldError(low > 12n ? 'min_units' : 'max_units', 'دوره ۳، ۶ یا ۱۲ ماهه باید در این بازه باشه.')
     if (section.startsWith('giveaway') && high > (section === 'giveaway_stars' ? 10000n : 24000n))
       throw new FieldError('max_units', 'تعداد برنده‌ها بیشتر از حد مجازه.')
+    if (!section.startsWith('giveaway') && [value.markup_bps, value.markup_toman, value.quote_seconds, value.min_profit_toman].every(v => v === '0'))
+      return value
     if (value.quote_seconds === '0') throw new FieldError('quote_seconds', 'مهلت تایید باید بیشتر از صفر باشه.')
     if ((value.markup_bps === '0') === (value.markup_toman === '0'))
       throw new FieldError(fixed ? 'markup_toman' : 'markup_bps', 'یک نوع سود مثبت انتخاب کنین.')
@@ -211,6 +245,9 @@ export function changes(before: Policy, after: Policy, initial?: SalesSection) {
     const first = initial === (k in ceilings ? 'limits' : k in tolerance ? 'drift' : 'circuit')
     add(k, policyFields[k][0], before[k], after[k], first)
   }
+  for (const k of keys(directFields)) add(k, directFields[k][0], before.direct[k], after.direct[k], initial === 'direct')
+  for (const row of keys(directRows)) for (const k of keys(directPrices))
+    add(k, directRows[row] + ' · ' + directPrices[k][0], before.direct[row][k], after.direct[row][k], initial === 'direct')
   for (const kind of products) {
     const a = before.products[kind], b = after.products[kind]
     const prefix = kinds[kind] + ' · '

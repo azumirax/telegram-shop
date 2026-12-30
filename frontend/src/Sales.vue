@@ -8,7 +8,7 @@ import { failureText, toman } from './ton'
 import CostBreakdown from './CostBreakdown.vue'
 import { conversion, supplyTotal } from './tonOperations'
 import SalesApproval from './SalesApproval.vue'
-import { actions, applyPatch, ceilings, changes, circuit, draft, keys, kinds, parseSupply, payment, periods, policyFields,
+import { actions, applyPatch, ceilings, changes, circuit, directFields, directPrices, directRows, draft, keys, kinds, parseSupply, payment, periods, policyFields, rateLabel,
   pricing, products, remainder, salesLink, scale, sections, sectionValue, shared, FieldError, supplyFields, supplyMethod, supplyRows, tolerance, ton, unit, validate,
   type Change, type Kind, type Order, type Policy, type ReviewRow, type SalesMemory, type SalesReport, type SalesSection, type Supply } from './sales'
 
@@ -25,10 +25,17 @@ type Tab = keyof typeof tabs
 const data = shallowRef<SalesReport>(), form = ref<Policy>()
 const start = salesLink(location.hash)
 const tab = ref<Tab>(start?.id ? 'follow' : 'overview'), detail = ref(start?.id ?? '')
-const selected = ref<Kind>('stars'), query = ref(''), stopping = ref(false)
+const selected = ref<Kind | 'direct'>('stars'), query = ref(''), stopping = ref(false)
 const error = ref(''), success = ref(''), stale = ref(false), checked = ref('')
 const review = shallowRef<{ change: Change; rows: ReviewRow[] }>()
-const product = computed(() => form.value!.products[selected.value])
+const kind = computed(() => selected.value === 'direct' ? 'stars' : selected.value)
+const product = computed(() => form.value!.products[kind.value])
+const fixed = ref<Record<Kind, boolean>>({ stars: false, premium: false, giveaway_stars: false, giveaway_premium: false })
+const productFields = computed(() => {
+  const limits = keys(pricing).filter(k => k.endsWith('_units') || k === 'max_fee_toman')
+  const excluded = fixed.value[kind.value] ? 'markup_bps' : 'markup_toman'
+  return data.value?.trial ? [limits, keys(pricing).filter(k => !limits.includes(k) && k !== excluded)] : [limits]
+})
 const reasons: Record<string, string> = {
   unconfigured: 'آماده‌سازی فروش کامل نشده.', manual: 'توقف دستی مالک', security: 'مغایرت امنیتی',
   failures: 'خطاهای مالی پیاپی', '': 'بدون توقف',
@@ -38,6 +45,21 @@ const outcomes: Record<string, string> = {
   unknown: 'نتیجه قطعی نرسیده', transfer: 'پرداخت ثبت شده و منتظر تایید تحویلیم', failures: 'پرداخت یا تحویل با خطا روبرو شده',
   security: 'اطلاعات پرداخت با سفارش یکی نیست', delivered: 'تحویل تایید شده', rejected: 'تحویل رد شده',
   expired: 'مهلت سفارش تموم شده', price: 'هزینه سفارش تغییر کرده', paused: 'پرداخت تازه متوقفه', unavailable: 'خدمت در دسترس نیست',
+}
+function orderState(item: Order) {
+  if (item.recipient === 'customer' && item.state === 'delivered' && item.completion !== 'independent_receipt')
+    return 'تکمیل شد'
+  return stages[item.state]
+}
+function lastOutcome(item: Order) {
+  if (item.recipient === 'customer') {
+    if (item.completion === 'chain_and_accepted') return 'انتقال نهایی تون و پذیرش گزارش پرداخت توسط فرگمنت'
+    if (item.completion === 'independent_receipt') return 'رسید مستقل تحویل ثبت شده'
+    if (item.state === 'delivered') return 'تسویه ثبت شده'
+    if (item.state === 'unknown') return 'پرداخت یا پذیرش گزارش در حال بررسیه'
+    if (item.state === 'reserved') return 'مبلغ مشتری کسر شده و سفارش در صفه'
+  }
+  return outcomes[item.reason] ?? 'هنوز نتیجه‌ای ثبت نشده'
 }
 const configured = computed(() => data.value?.ready === true)
 const brokerStatus = computed(() => {
@@ -57,7 +79,6 @@ const reason = computed(() => data.value?.cause === 'unconfigured' && configured
   : reasons[data.value?.cause ?? ''] ?? 'پرداخت نیاز به بررسی داره.')
 const policyKeys = computed(() => tab.value === 'limits' ? keys(ceilings) : tab.value === 'drift' ? keys(tolerance) :
   tab.value === 'circuit' ? keys(circuit) : [])
-const fixed = ref<Record<Kind, boolean>>({ stars: false, premium: false, giveaway_stars: false, giveaway_premium: false })
 const supply = ref<Supply>(emptySupply())
 const supplyKeys = computed(() => keys(supplyFields).filter(k => supply.value.method === 'usdt' ||
   !conversion(k)))
@@ -66,7 +87,7 @@ const approvals = computed(() => rows.value.filter(o => o.needs_approval))
 const needsReview = computed(() => rows.value.filter(o => o.state === 'unknown' || o.state === 'reserved' && !o.needs_approval))
 const visible = computed(() => tab.value === 'approvals' ? approvals.value : tab.value === 'follow' ? needsReview.value : rows.value)
 const order = computed(() => rows.value.find(o => o.id === detail.value))
-const available = computed(() => data.value ? ton(remainder(data.value.stock.nano, data.value.stock.held)) : '—')
+const available = computed(() => data.value ? ton(remainder(remainder(data.value.stock.nano, data.value.stock.held), data.value.value.direct.reserve_nano)) : '—')
 const previous = computed(() => data.value?.history.map((change, i, rows) => ({
   ...change, title: actions[change.action as keyof typeof actions] ?? reasons[change.action] ?? 'تغییر وضعیت',
   rows: rows[i + 1] ? changes(rows[i + 1].value, change.value,
@@ -96,7 +117,7 @@ function overview(target: Tab) {
 function resetSection() {
   const k = current.value
   applyPatch(form.value!, k, sectionValue(draft(data.value!.value), k))
-  if (tab.value === 'products') fixed.value[selected.value] = product.value.markup_toman !== '0'
+  if (tab.value === 'products' && k !== 'direct') fixed.value[kind.value] = product.value.markup_toman !== '0'
   clear()
 }
 function edits(): SalesMemory['draft'] {
@@ -240,7 +261,7 @@ function configure(section: SalesSection, previous?: Policy) {
   clear()
   try {
     const report = data.value!
-    const patch = validate(previous ? draft(previous) : form.value!, section, fixed.value[selected.value])
+    const patch = validate(previous ? draft(previous) : form.value!, section, fixed.value[kind.value])
     const next = { ...report.value, products: { ...report.value.products } }
     applyPatch(next, section, patch)
     const first = !report.completed.includes(section) && (!('enabled' in patch) || patch.enabled ||
@@ -316,7 +337,7 @@ function decide(item: Order, action: 'approve' | 'reject') {
         <span>پرداخت تازه فرگمنت متوقفه · {{ reason }} پیگیری‌های قبلی ادامه دارن.
           <template v-if="data.trial && data.cause !== 'unconfigured'">ارسال تازه تون هم متوقفه.</template>
           <template v-if="!configured && data.cause === 'manual'">ازسرگیری فعلا فقط روی ارسال تون اثر داره.</template>
-          <template v-else-if="!configured">برای شروع، سه بخش مشترک و حداقل یک خدمت رو تکمیل کنین.</template>
+          <template v-else-if="!configured">برای خرید مستقیم، محدودیت‌ها، توقف خودکار و حداقل یک خدمت رو تکمیل کنین.</template>
         </span>
         <button class="btn white" :disabled="pending || blocked || (!configured && data.cause !== 'manual')" @click="resume">ازسرگیری پرداخت‌ها</button>
       </div>
@@ -341,7 +362,7 @@ function decide(item: Order, action: 'approve' | 'reject') {
             <span>خدمات و قیمت فروش</span>
             <b>{{ prepared.length ? number(String(prepared.length)) + ' خدمت آماده' : 'بدون خدمت آماده' }}</b>
           </div>
-          <p v-if="!configured" class="hint mt-3">برای شروع، سه بخش مشترک و حداقل یک خدمت رو تکمیل کنین.
+          <p v-if="!configured" class="hint mt-3">برای خرید مستقیم، محدودیت‌ها، توقف خودکار و حداقل یک خدمت رو تکمیل کنین.
             ثبت هر بخش جداست. شروع پرداخت به تایید جداگانه نیاز داره.</p>
           <p v-else-if="data.paused" class="hint mt-3">تنظیمات کامل شده. برای شروع، وضعیت توقف رو بررسی و ازسرگیری رو جدا تایید کنین.</p>
           <div class="actions"><button class="btn white" @click="overview('products')">رفتن به خدمات و قیمت فروش</button></div>
@@ -349,7 +370,7 @@ function decide(item: Order, action: 'approve' | 'reject') {
         <div v-if="tab === 'overview' || tab === 'wallet'" class="stats">
           <div class="panel"><div><small>موجودی کیف خرید</small><strong><bdi>{{ ton(data.stock.nano) }}</bdi></strong></div></div>
           <div class="panel"><div><small>تعهد سفارش‌های باز</small><strong><bdi>{{ ton(data.stock.held) }}</bdi></strong></div></div>
-          <div class="panel"><div><small>قابل خرج</small><strong><bdi>{{ available }}</bdi></strong></div></div>
+          <div class="panel"><div><small>قابل خرج برای خرید مستقیم</small><strong><bdi>{{ available }}</bdi></strong></div></div>
         </div>
         <div v-if="tab === 'overview'" class="grid lg:grid-cols-2 gap-4">
           <section class="panel">
@@ -391,7 +412,7 @@ function decide(item: Order, action: 'approve' | 'reject') {
               <label>روش تهیه<select class="field" v-model="supply.method">
                 <option value="ton">خرید مستقیم تون</option><option value="usdt">خرید تتر و تبدیل به تون</option></select></label>
               <label>شناسه یکتای تامین<input class="field" v-model="supply.source" maxlength="64" dir="ltr" autocomplete="off">
-                <small>از شناسه ساختگی استفاده کنین. اطلاعات خصوصی ننویسین.</small></label>
+                <small>{{ data.trial ? 'از شناسه ساختگی استفاده کنین.' : 'شناسه یکتای این نوبت تامین رو وارد کنین.' }} اطلاعات خصوصی ننویسین.</small></label>
               <label v-for="k in supplyKeys" :key="k">{{ supplyFields[k][0] }} {{ k.endsWith('_toman') ? '(تومان)' : '' }}
                 <input class="field" inputmode="decimal" maxlength="30" dir="ltr" v-model="supply[k]"><small>{{ supplyFields[k][1] }}</small></label>
             </div>
@@ -411,35 +432,62 @@ function decide(item: Order, action: 'approve' | 'reject') {
           </section>
         </template>
         <section v-else-if="tab === 'products' || policyKeys.length" class="panel">
-          <p class="hint mb-4">{{ sections[current] }} · {{ data.completed.includes(current) ? 'ثبت شده' : 'ثبت نشده' }}</p>
+          <p class="hint mb-4">{{ sections[current] }} · {{ data.completed.includes(current) ? 'ثبت شده' : current === 'direct' ? 'پیش‌فرض' : 'ثبت نشده' }}</p>
           <p v-if="tab !== 'products'" class="hint">فقط مقدارهای همین بخش رو بررسی می‌کنیم. صفر به معنی نامحدود نیست.</p>
           <template v-if="tab === 'products'">
             <div class="fields">
               <label>خدمت<select class="field" v-model="selected" @change="clear">
+                <option value="direct">{{ sections.direct }}</option>
                 <option v-for="(name,k) in kinds" :key="k" :disabled="!data.trial && k.startsWith('giveaway')" :value="k">{{ name }}</option></select></label>
-              <label>فروش {{ data.trial ? "آزمایشی" : "واقعی" }}<select class="field" v-model="product.enabled" @change="clear">
+              <label v-if="selected !== 'direct'">فروش {{ data.trial ? "آزمایشی" : "واقعی" }}<select class="field" v-model="product.enabled" @change="clear">
                 <option :value="false">خاموش</option><option :value="true">روشن</option></select>
                 <small>روشن بودن این خدمت فقط با تکمیل تنظیمات و رفع توقف اثر داره. پیگیری سفارش‌های باز ادامه پیدا می‌کنه.</small></label>
             </div>
-            <p v-if="selected.startsWith('giveaway')" class="warning">خرید فقط برای بسته‌ست. شروع قرعه‌کشی در تلگرام با مدیر کاناله.
-              محدودیت اینجا برای تعداد برنده‌هاست. ترکیب بسته هم باید تایید بشه.
-              <template v-if="selected === 'giveaway_stars'">در آزمایش برای هر برنده حداقل ۱۰۰ استارز و حداکثر ۱۰٬۰۰۰ برنده برای کل بسته در نظر می‌گیریم.</template>
-              <template v-else>در آزمایش برای دوره‌های ۳، ۶ و ۱۲ ماهه تا ۲۴٬۰۰۰ برنده قابل انتخابه.</template>
-            </p>
-            <p v-else-if="selected === 'premium'">فقط اشتراک ۳، ۶ و ۱۲ ماهه در بازه انتخابی بررسی می‌شه.</p>
-            <p v-else>بازه از ۵۰ تا ۱۰٬۰۰۰٬۰۰۰ استارزه.</p>
-            <div class="fields">
-              <label>روش تعیین سود<select class="field" v-model="fixed[selected]" @change="product.markup_bps = product.markup_toman = '0'; clear()">
-                <option :value="false">درصدی</option><option :value="true">مبلغ ثابت هر سفارش</option></select></label>
-              <template v-for="(field,k) in pricing" :key="k">
-                <label v-if="k !== (fixed[selected] ? 'markup_bps' : 'markup_toman')">{{ field[0] }} {{ k.endsWith('_units') ? '(' + unit(selected) + ')' : '' }}
-                  <input class="field" :inputmode="scale(k) ? 'decimal' : 'numeric'" maxlength="22" dir="ltr" v-model="product[k]"
+            <template v-if="selected === 'direct'">
+              <p>پیشنهاد مشتری ۶۰ ثانیه ثابته. هزینه بر اساس رقم بیشتر بین بهای موجودی و جایگزینی محاسبه می‌شه. بین سود درصدی و حداقل سود هم فقط رقم بیشتر اعمال می‌شه.</p>
+              <p class="hint mt-2">حاشیه نوسان یک بار به نسبت هزینه اضافه می‌شه. برای خاموش کردنش صفر بنویسین. تغییر قیمت روی پیشنهاد قبلی اثر نداره.</p>
+              <template v-for="(name,row) in directRows" :key="row">
+                <h3 class="mt-4">{{ name }}</h3>
+                <div class="fields">
+                  <label v-for="(field,k) in directPrices" :key="k">{{ field[0] }}
+                    <input class="field" :aria-label="name + ' · ' + field[0]" :inputmode="scale(k) ? 'decimal' : 'numeric'" maxlength="22" dir="ltr" v-model="form.direct[row][k]"
+                      :aria-invalid="fieldError?.key === row + '.' + k" :aria-describedby="fieldError?.key === row + '.' + k ? 'sales-error' : undefined" @input="clear">
+                    <small v-if="fieldError?.key === row + '.' + k" id="sales-error" role="alert">{{ fieldError.message }}</small>
+                  </label>
+                </div>
+              </template>
+              <h3>نرخ روز و موجودی تامین</h3>
+              <div class="fields">
+                <label v-for="(field,k) in directFields" :key="k">{{ field[0] }}
+                  <input class="field" :inputmode="scale(k) ? 'decimal' : 'numeric'" maxlength="30" dir="ltr" v-model="form.direct[k]"
                     :aria-invalid="fieldError?.key === k" :aria-describedby="fieldError?.key === k ? 'sales-error' : undefined" @input="clear">
                   <small v-if="fieldError?.key === k" id="sales-error" role="alert">{{ fieldError.message }}</small>
-                  <small>{{ field[1] }}</small></label>
+                  <small>{{ field[1] }}</small>
+                </label>
+              </div>
+            </template>
+            <template v-else>
+              <p v-if="kind.startsWith('giveaway')" class="warning">خرید فقط برای بسته‌ست. شروع قرعه‌کشی در تلگرام با مدیر کاناله.
+                محدودیت اینجا برای تعداد برنده‌هاست. ترکیب بسته هم باید تایید بشه.
+                <template v-if="selected === 'giveaway_stars'">در آزمایش برای هر برنده حداقل ۱۰۰ استارز و حداکثر ۱۰٬۰۰۰ برنده برای کل بسته در نظر می‌گیریم.</template>
+                <template v-else>در آزمایش برای دوره‌های ۳، ۶ و ۱۲ ماهه تا ۲۴٬۰۰۰ برنده قابل انتخابه.</template>
+              </p>
+              <p v-else-if="selected === 'premium'">فقط اشتراک ۳، ۶ و ۱۲ ماهه در بازه انتخابی بررسی می‌شه.</p>
+              <p v-else>بازه از ۵۰ تا ۱۰٬۰۰۰٬۰۰۰ استارزه.</p>
+              <p v-if="!kind.startsWith('giveaway')" class="hint">برای تنظیم سود، حاشیه و نرخ از همین فهرست «قیمت خرید مستقیم مشتری» رو انتخاب کنین. مهلت تایید مشتری همیشه ۶۰ ثانیه‌ست.</p>
+              <template v-for="(fields,group) in productFields" :key="group">
+                <h3 v-if="group === 1 && !kind.startsWith('giveaway')">فقط برای روش قبلی آزمایش</h3>
+                <div class="fields">
+                  <label v-if="group === 1">روش تعیین سود<select class="field" v-model="fixed[kind]" @change="product.markup_bps = product.markup_toman = '0'; clear()">
+                    <option :value="false">درصدی</option><option :value="true">مبلغ ثابت هر سفارش</option></select></label>
+                  <label v-for="k in fields" :key="k">{{ pricing[k][0] }} {{ k.endsWith('_units') ? '(' + unit(kind) + ')' : '' }}
+                    <input class="field" :inputmode="scale(k) ? 'decimal' : 'numeric'" maxlength="22" dir="ltr" v-model="product[k]"
+                      :aria-invalid="fieldError?.key === k" :aria-describedby="fieldError?.key === k ? 'sales-error' : undefined" @input="clear">
+                    <small v-if="fieldError?.key === k" id="sales-error" role="alert">{{ fieldError.message }}</small>
+                    <small>{{ pricing[k][1] }}</small></label>
+                </div>
               </template>
-            </div>
-            <p class="hint">فاصله دریافت نرخ نمایشی تتر از تنظیمات خرید تون قابل تغییره. نرخ نمایشی جای هزینه واقعی تهیه رو نمی‌گیره.</p>
+            </template>
           </template>
           <template v-else>
             <template v-if="tab === 'limits'">
@@ -483,15 +531,25 @@ function decide(item: Order, action: 'approve' | 'reject') {
           <template v-if="order">
             <div class="detail"><span>کد پیگیری</span><bdi class="select-all">{{ order.id }}</bdi></div>
             <div class="detail"><span>خدمت</span>{{ kinds[order.kind] }}</div>
-            <div class="detail"><span>مقصد نمونه</span><bdi>{{ order.recipient }}</bdi></div>
+            <div class="detail"><span>مقصد</span><bdi>{{ order.recipient === 'customer' ? 'گیرنده انتخابی مشتری' : order.recipient }}</bdi></div>
             <div class="detail"><span>{{ order.kind.endsWith('premium') ? 'مدت اشتراک' : 'مجموع استارز' }}</span>{{ payment(order) }}</div>
             <div v-if="order.winners" class="detail"><span>تعداد برندگان</span>{{ number(order.winners) }}</div>
-            <div class="detail"><span>وضعیت</span>{{ order.needs_approval ? 'منتظر تایید مالک' : stages[order.state] }}</div>
-            <div class="detail"><span>آخرین نتیجه پیگیری</span>{{ outcomes[order.reason] ?? 'هنوز نتیجه‌ای ثبت نشده' }}</div>
+            <div class="detail"><span>وضعیت</span>{{ order.needs_approval ? 'منتظر تایید مالک' : orderState(order) }}</div>
+            <div class="detail"><span>آخرین نتیجه پیگیری</span>{{ lastOutcome(order) }}</div>
+            <p v-if="order.completion === 'chain_and_accepted'" class="hint">سفارش طبق سیاست فروشگاه تکمیل شده. وصول به حساب گیرنده به‌طور مستقل مشاهده نشده.</p>
             <div class="detail"><span>زمان سفارش به وقت تهران</span>{{ stamp(order.at) }}</div>
             <div class="detail"><span>مبلغ سفارش مشتری</span>{{ toman(order.total) }}</div>
             <div class="detail"><span>اصل فاکتور فرگمنت</span><bdi>{{ ton(order.nano) }}</bdi></div>
             <div class="detail"><span>تخمین شبکه پیش از پرداخت</span><bdi>{{ ton(order.fee_estimate) }}</bdi></div>
+            <template v-if="order.pricing">
+              <h3 class="mt-5">مبنای پیش‌فاکتور · نسخه {{ number(order.revision!) }}</h3>
+              <div class="detail"><span>منبع نرخ</span><bdi>{{ order.pricing.rate_source === 'sandbox' ? 'آزمایشی' : order.pricing.rate_source }}</bdi></div>
+              <div v-if="Number(order.pricing.rate_at) > 0" class="detail"><span>زمان دریافت نرخ به وقت تهران</span>{{ stamp(new Date(Number(order.pricing.rate_at) * 1000).toISOString()) }}</div>
+              <div v-if="order.pricing.rate_toman" class="detail"><span>نرخ روز</span><bdi>{{ rateLabel(order.pricing.rate_toman) }}</bdi></div>
+              <div class="detail"><span>بهای موجودی با تخمین شبکه</span>{{ toman(order.pricing.book) }}</div>
+              <div class="detail"><span>هزینه جایگزینی با تخمین شبکه</span>{{ toman(order.pricing.replacement) }}</div>
+              <div class="detail"><span>هزینه مبنای قیمت</span>{{ toman(order.pricing.cost) }}</div>
+            </template>
             <template v-if="order.needs_approval">
               <p class="warning">مبلغ از سقف خودکار بیشتره. تایید شما فقط برای همین سفارشه. سقف‌های قطعی دوباره بررسی می‌شن.</p>
               <div class="actions">
@@ -500,15 +558,14 @@ function decide(item: Order, action: 'approve' | 'reject') {
               </div>
             </template>
             <template v-else-if="order.state === 'unknown' || order.state === 'reserved'">
-              <p class="warning">{{ order.state === 'unknown' ? 'هنوز مدرک قطعی تحویل نداریم.' : 'مبلغ و موجودی رزرو شدن.' }}
-                انتقال به تنهایی رسید خرید نیست. دوباره پرداخت نکنین و رزرو رو برنگردونین.</p>
+              <p class="warning">تا روشن شدن نتیجه دوباره پرداخت نکنین و مبلغ رو برنگردونین.</p>
               <button class="btn mt-4" @click="sync('status')">بررسی مجدد وضعیت</button>
               <p class="hint mt-2">فقط وضعیت همین سفارش رو می‌پرسیم. پرداخت تازه‌ای انجام نمی‌شه.</p>
             </template>
             <template v-else-if="order.state === 'delivered' || order.state === 'failed' && order.fee !== null">
               <p v-if="order.winners && order.state === 'delivered'" class="success">بسته خریداری شد. مدیر کانال باید قرعه‌کشی رو در تلگرام شروع کنه.</p>
               <div v-if="order.state === 'delivered' && order.receipt" class="detail">
-                <span>شناسه فنی تحویل</span><bdi class="select-all receipt" dir="ltr">{{ order.receipt }}</bdi>
+                <span>{{ order.recipient === 'customer' && order.completion !== 'independent_receipt' ? 'شناسه فنی تسویه' : 'شناسه فنی تحویل' }}</span><bdi class="select-all receipt" dir="ltr">{{ order.receipt }}</bdi>
               </div>
               <h3 class="mt-5">هزینه‌ها و سود نهایی</h3>
               <CostBreakdown v-if="order.breakdown" :parts="order.breakdown" />
@@ -516,6 +573,10 @@ function decide(item: Order, action: 'approve' | 'reject') {
               <div class="detail"><span>جمع هزینه تامین</span>{{ toman(order.cost) }}</div>
               <div class="detail"><span>کارمزد داخلی و امضای محلی</span>صفر</div>
               <div class="detail"><span>شبکه بعد از برگشت‌ها</span><bdi>{{ ton(order.fee_units) }} · {{ toman(order.fee) }}</bdi></div>
+              <template v-if="order.earnings">
+                <div class="detail"><span>سود فروش</span>{{ toman(order.earnings.sale_profit) }}</div>
+                <div class="detail"><span>تغییر ارزش موجودی</span>{{ toman(order.earnings.inventory_gain) }}</div>
+              </template>
               <div class="detail"><span>سود نهایی</span><b>{{ toman(order.profit) }}</b></div>
               <p class="hint">تخمین و ذخیره احتیاطی شبکه رو به هزینه نهایی اضافه نمی‌کنیم. {{ data.trial ? "همه مبلغ‌ها آزمایشی‌ان." : "مبالغ دفتر واقعی" }}</p>
             </template>
@@ -531,7 +592,7 @@ function decide(item: Order, action: 'approve' | 'reject') {
           <article v-for="item in visible" :key="item.id" class="split flex-wrap border-t border-line py-3">
             <div><h3>{{ kinds[item.kind] }} · {{ payment(item) }}</h3>
               <small class="hint"><bdi>{{ item.id }}</bdi> · {{ stamp(item.at) }}</small></div>
-            <div>{{ toman(item.total) }} · {{ item.needs_approval ? 'منتظر تایید' : stages[item.state] }}</div>
+            <div>{{ toman(item.total) }} · {{ item.needs_approval ? 'منتظر تایید' : orderState(item) }}</div>
             <button class="btn white" @click="inspect(item.id)">مشاهده جزئیات سفارش</button>
           </article>
         </section>

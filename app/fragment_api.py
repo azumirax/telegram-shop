@@ -161,11 +161,19 @@ async def report(
         )
         rows = await db.execute(
             text("""
-            SELECT o.id,o.service,o.total,o.state,o.created_at,s.amount,s.winners,s.nano,s.fee_estimate,
+            SELECT o.id,o.service,o.total,o.state,o.created_at,s.amount,s.winners,s.nano,s.fee_estimate,s.revision,
             CASE WHEN o.state='delivered' AND CAST(:id AS uuid) IS NOT NULL
                 THEN encode(r.receipt, 'hex') END AS receipt,
+            CASE WHEN s.recipient='customer' AND o.state='delivered' THEN (
+                SELECT CASE WHEN a.reason='customer_completion' AND a.detail->>'policy'='chain_and_accepted'
+                                AND a.detail->'independent_receipt'='false'::jsonb THEN 'chain_and_accepted'
+                            WHEN a.reason='customer_delivery' THEN 'independent_receipt' END
+                FROM shop.fragment_audit a WHERE a.order_id=o.id AND a.detail->>'receipt'=encode(r.receipt,'hex')
+                AND a.reason IN ('customer_completion','customer_delivery') ORDER BY a.id DESC LIMIT 1
+            ) END AS completion,
+            q.detail->'pricing' AS pricing, ev.detail->'earnings' AS earnings,
             r.cost,r.fee,r.fee_units,r.profit,ev.detail->'breakdown' AS breakdown,
-            (o.state='reserved' AND s.nano+s.fee_reserve>(p.value->>'auto_nano')::bigint AND NOT EXISTS(
+            (s.recipient<>'customer' AND o.state='reserved' AND s.nano+s.fee_reserve>(p.value->>'auto_nano')::bigint AND NOT EXISTS(
                 SELECT FROM shop.fragment_audit a WHERE a.order_id=o.id AND a.reason='approved')) needs_approval,
             coalesce((SELECT a.reason FROM shop.fragment_audit a WHERE a.order_id=o.id
             AND a.reason<>'evidence' ORDER BY a.id DESC LIMIT 1),'') reason,
@@ -174,6 +182,7 @@ async def report(
             JOIN shop.fragment_policy p USING(revision)
             LEFT JOIN shop.order_results r ON r.order_id=o.id
             LEFT JOIN shop.order_events ev ON ev.order_id=o.id AND ev.state=o.state
+            LEFT JOIN shop.order_events q ON q.order_id=o.id AND q.state='quoted'
             WHERE (o.user_id=:actor OR s.recipient='customer') AND s.wallet=:w AND (CAST(:id AS uuid) IS NULL OR o.id=:id)
             ORDER BY (o.state IN ('reserved','unknown')) DESC,o.created_at DESC LIMIT 100
         """),
@@ -197,7 +206,27 @@ async def report(
                         "needs_approval": r.needs_approval,
                         "reason": r.reason,
                         "at": r.created_at,
+                        "revision": r.revision,
                         "receipt": r.receipt,
+                        "completion": r.completion,
+                        "pricing": {
+                            k: r.pricing[k]
+                            for k in (
+                                "rate_source",
+                                "rate_at",
+                                "rate_toman",
+                                "book",
+                                "replacement",
+                                "cost",
+                            )
+                        }
+                        if r.pricing
+                        else None,
+                        "earnings": {
+                            k: r.earnings[k] for k in ("sale_profit", "inventory_gain")
+                        }
+                        if r.earnings
+                        else None,
                         "cost": r.cost,
                         "fee": r.fee,
                         "fee_units": r.fee_units,

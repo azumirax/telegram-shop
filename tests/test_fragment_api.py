@@ -1,6 +1,7 @@
 """مرز احراز مجدد و استعلام در API عمومی پنل."""
 
 from collections.abc import Mapping
+from fractions import Fraction
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
@@ -14,9 +15,10 @@ from app import fragment_api
 from app.access import AccessPolicy
 from app.appearance import Appearance
 from app.fragment_api import Change
-from app.fragment_policy import Version
+from app.fragment_policy import DEFAULT_DIRECT, Direct, Draft, Version
 from app.main import app
 from app.shop import Shop
+from app.ton_api import _wire
 from app.ton_notices import Notice, render
 
 
@@ -107,6 +109,79 @@ def test_bound(panel: AsyncMock, monkeypatch: pytest.MonkeyPatch) -> None:
         ("status", {"order_id": str(key)}),
     ):
         assert manager.post(url + route, json=data).status_code == 403
+
+
+def test_direct_price_only_rounds_once_and_preserves_independent_rows() -> None:
+    rules = Draft.model_validate({}).direct
+    assert rules == DEFAULT_DIRECT
+    assert rules.refresh_minutes == 5 and not rules.reserve_nano and not rules.low_nano
+    assert rules.price("stars", 50, Fraction(220_000)) == 231_100
+    assert rules.price("stars", 1000, Fraction(1_000_000)) == 1_035_000
+    assert rules.price("stars", 50, Fraction(440_001, 2)) == 231_101
+    assert rules.price("stars", 50, Fraction(1_000_001)) == 1_035_002
+    assert [rules.price("premium", n, Fraction(100_000)) for n in (3, 6, 12)] == [
+        130_500,
+        140_500,
+        150_500,
+    ]
+    assert [rules.price("premium", n, Fraction(2_000_000)) for n in (3, 6, 12)] == [
+        2_090_000,
+        2_080_000,
+        2_070_000,
+    ]
+    changed = rules.model_dump()
+    changed["stars"]["buffer_bps"] = 0
+    changed["premium_6"]["profit_bps"] = 275
+    edited = Direct.model_validate(changed)
+    assert edited.price("stars", 50, Fraction(220_000)) == 230_000
+    assert edited.price("premium", 6, Fraction(2_000_000)) == 2_065_000
+    assert edited.premium_3 == rules.premium_3 and edited.premium_12 == rules.premium_12
+    for kind, amount, cost in (
+        ("premium", 5, 1),
+        ("giveaway_stars", 100, 1),
+        ("stars", 49, 1),
+        ("stars", 50, 0),
+        ("stars", 50, 2**63 - 1),
+    ):
+        with pytest.raises(ValueError):
+            edited.price(kind, amount, Fraction(cost))
+
+
+def test_direct_settings_bound_to_owner_and_complete_section(panel: AsyncMock) -> None:
+    value = _wire(DEFAULT_DIRECT.model_dump())
+    payload = {
+        "action": "configure",
+        "revision": "0",
+        "trial": True,
+        "sales_revision": "1",
+        "reason": "قیمت مستقیم",
+        "confirmed": True,
+        "section": "direct",
+        "change_id": str(uuid4()),
+        "value": value,
+    }
+    url = "/api/sales/challenge"
+    assert browser(MANAGER).post(url, json=payload).status_code == 403
+    client = browser()
+    assert client.post(url, json=payload).status_code == 200
+    assert (
+        panel.begin.await_args.args[1]["change"]["value"] == DEFAULT_DIRECT.model_dump()
+    )
+    assert client.post("/api/sales/change", json=payload).status_code == 422
+    for invalid in (
+        {"stars": {"profit_bps": 300}},
+        {"premium_6": {**DEFAULT_DIRECT.premium_6.model_dump(), "buffer_bps": False}},
+        {"stars": {**DEFAULT_DIRECT.stars.model_dump(), "profit_bps": 10001}},
+        {"premium_3": {**DEFAULT_DIRECT.premium_3.model_dump(), "floor_toman": -1}},
+        {"refresh_minutes": 0},
+        {"refresh_minutes": 1441},
+        {"reserve_nano": 2**63},
+        {"low_nano": -1},
+        {"quote_seconds": 120},
+    ):
+        response = client.post(url, json={**payload, "value": {**value, **invalid}})
+        assert response.status_code == 422
+    assert panel.begin.await_count == 1
 
 
 def test_only_scoped_intent() -> None:
