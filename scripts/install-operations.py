@@ -233,14 +233,19 @@ def previous_files(root: Path, project: str, target: Path, files: Files) -> File
 
 
 def publish(root: Path, opts: argparse.Namespace, config: dict[str, object]) -> None:
+    timer = "starino-shop-backup" if config.get("retained") else TIMER
     files: Files = {
         LOCAL / PROGRAM: (wrapper(root, False), 0o700),
-        LOCAL / TIMER: (wrapper(root, True), 0o700),
+        LOCAL / timer: (wrapper(root, True), 0o700),
         PUBLIC: (launcher(), 0o755),
     }
     for ext in ("service", "timer"):
-        name = TIMER + "." + ext
-        unit = (root / "deploy/operations" / name).read_bytes()
+        name = timer + "." + ext
+        unit = (root / "deploy/operations" / (TIMER + "." + ext)).read_bytes()
+        unit = unit.replace(
+            b"/usr/local/sbin/starino-backup",
+            b"/usr/local/sbin/" + timer.encode("ascii"),
+        )
         if opts.device and ext == "service":
             unit = unit.replace(
                 b"CapabilityBoundingSet=\n",

@@ -352,3 +352,31 @@ def test_system_units_in_an_offline_root(tmp_path: Path) -> None:
         timeout=15,
         check=True,
     )
+
+
+def test_retained_install_leaves_existing_timer_alone(installer: ModuleType) -> None:
+    opts = argparse.Namespace(project="temporary", device=True)
+    normal = installer.validate
+
+    def retained(path: Path, args: argparse.Namespace) -> dict[str, object]:
+        return {
+            **normal(path, args),
+            "retained": {
+                "base": "/home/demo/shop-phase5-ui-1234567",
+                "device": "/home/demo/shop-phase5-device",
+            },
+        }
+
+    vars(installer)["validate"] = retained
+    existing = installer.UNITS / "starino-backup.timer"
+    existing.write_bytes(b"other service")
+    release = installer.LOCAL.parent / "release"
+    installer.install(release, opts)
+    installer.install(release, opts)
+    assert existing.read_bytes() == b"other service"
+    assert not (installer.LOCAL / "starino-backup").exists()
+    assert (installer.LOCAL / "starino-shop-backup").is_file()
+    unit = (installer.UNITS / "starino-shop-backup.service").read_text()
+    assert "ExecStart=/usr/local/sbin/starino-shop-backup" in unit
+    assert "ProtectHome=tmpfs" in unit and "BindReadOnlyPaths=" in unit
+    assert (installer.UNITS / "starino-shop-backup.timer").is_file()

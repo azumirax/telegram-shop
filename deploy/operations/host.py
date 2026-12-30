@@ -556,6 +556,8 @@ def overview(host: Host) -> None:
     except Unavailable:
         say("Code version unknown.", "warn")
     for unit, title in UNITS.items():
+        if host.retained_env and unit == "starino-backup.timer":
+            unit = "starino-shop-backup.timer"
         try:
             run(
                 host.root,
