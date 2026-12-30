@@ -58,6 +58,7 @@ class Settings(BaseSettings):
             self.manager_id or None,
             self.owner_name,
             self.manager_name,
+            production_allowed=self.production_allowed,
             trial_owner_id=self.trial_owner_id
             if self.environment == "staging" and not self.production_allowed
             else 0,

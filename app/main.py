@@ -62,6 +62,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             app.state.cache = cache
             app.state.timeout = settings.timeout
             app.state.shop = settings.shop(engine)
+            if app.state.shop:
+                from app.sales_mode import require_running
+
+                await require_running(app.state.shop)
             app.state.production_allowed = settings.production_allowed
             app.state.devices = DeviceStore(settings) if settings.device_store else None
             if app.state.devices:
@@ -89,6 +93,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                         settings.panel_origin,
                         Contract(client),
                         owner_id=settings.owner_id,
+                        shop=app.state.shop,
                         trial_owner_id=app.state.shop.trial_owner_id
                         if app.state.shop
                         else 0,
@@ -184,7 +189,7 @@ async def live() -> dict[str, str]:
 async def check_database(engine: AsyncEngine) -> bool:
     async with engine.connect() as conn:
         return bool(
-            await conn.scalar(text("SELECT version_num FROM alembic_version")) == "0019"
+            await conn.scalar(text("SELECT version_num FROM alembic_version")) == "0020"
         )
 
 

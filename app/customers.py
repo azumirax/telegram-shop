@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from app.access import _validate_user_id
 from app.channels import is_admin
 from app.rules import Channel, Policy, load_policy
+from app.sales_mode import Scope, control
 from app.shop import ConflictError, Shop
 
 TRIAL_LIMIT = 650_000
@@ -93,7 +94,7 @@ async def locked_profile(
     if not profile:
         raise ValueError("Unknown account")
     # A trial never impersonates a phone verification or replaces an existing one.
-    trial = user_id == trial_owner_id and profile["verified_at"] is None
+    trial = user_id == trial_owner_id
     return Profile(**profile, trial=trial)
 
 
@@ -102,6 +103,7 @@ class CustomerAction:
     db: AsyncConnection
     profile: Profile
     policy: Policy
+    scope: Scope | None = None
 
 
 class Customers:
@@ -128,7 +130,8 @@ class Customers:
             """),
                 {"id": user_id},
             )
+            scope = (await control(db)).scope(self.shop, user_id)
             profile = await locked_profile(
-                db, user_id, trial_owner_id=self.shop.trial_owner_id
+                db, user_id, trial_owner_id=user_id if scope.sandbox else 0
             )
-            yield CustomerAction(db, profile, policy)
+            yield CustomerAction(db, profile, policy, scope)
