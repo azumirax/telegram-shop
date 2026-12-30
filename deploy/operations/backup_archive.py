@@ -470,6 +470,47 @@ def _isolated() -> Iterator[list[str]]:
         command([*docker, "rm", "-f", "-v", identifier])
 
 
+def _financial_digest(prefix: list[str]) -> str:
+    """اثر مرتب ردیف‌های مقصد با همان طرح و زمان UTC، بدون خروج مقادیر شخصی."""
+    tables = (
+        "sales_control",
+        "journal",
+        "deposits",
+        "payments",
+        "orders",
+        "order_results",
+        "order_events",
+        "fragment_sales",
+        "fragment_intents",
+        "fragment_audit",
+        "ton_stock",
+        "ton_incoming",
+    )
+    parts = " UNION ALL ".join(
+        f"SELECT '{name}' AS kind, sha256(convert_to(to_jsonb(t)::text, 'UTF8')) AS h FROM shop.{name} t"
+        for name in tables
+    )
+    with open(os.devnull, "wb") as sink:
+        return _stream(
+            [
+                *prefix,
+                "psql",
+                "-XqAt",
+                "-U",
+                "shop",
+                "-d",
+                "shop",
+                "-v",
+                "ON_ERROR_STOP=1",
+                "-c",
+                "SET TIME ZONE 'UTC'; SELECT kind, encode(h,'hex') FROM ("
+                + parts
+                + ') x ORDER BY kind COLLATE "C", h',
+            ],
+            sink,
+        )
+
+
 def _rebuild(directory: Path, prefix: list[str], export: bool) -> int:
     raw = directory / "store.dump"
     if _query(prefix, "SELECT to_regnamespace('shop') IS NULL") != "t":
@@ -498,6 +539,8 @@ def _rebuild(directory: Path, prefix: list[str], export: bool) -> int:
         raise ValueError
     pending = int(_query(prefix, _RECONCILE))
     if export:
+        with (directory / "ledger.sha256").open("x") as record:
+            record.write(_financial_digest(prefix))
         with (directory / "issued.sha256").open("xb") as marks:
             os.fchmod(marks.fileno(), 0o600)
             _stream(

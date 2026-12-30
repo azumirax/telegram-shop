@@ -91,11 +91,18 @@ def sales(host: Host) -> None:
     actions = {"status": "بررسی آمادگی و علت عدم دسترسی"}
     if host.owner and not current["quarantine"]:
         actions.update(MODES)
+    elif host.owner:
+        actions["restore"] = "پایان بازیابی روی مقصد تازه با حفظ توقف فروش"
     mode = choose("فروش و دسترسی", actions)
     if mode == "status":
         show(host.rpc("sales_admin", {"action": "status"}))
         return
     host.require_owner()
+    if mode == "restore":
+        from .backup import finish_restore
+
+        finish_restore(host, count(current, "revision"))
+        return
     audience: list[int] = []
     manager = False
     message = (

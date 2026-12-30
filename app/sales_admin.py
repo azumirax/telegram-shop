@@ -50,6 +50,8 @@ async def issues(shop: Shop, settings: Settings) -> list[str]:
     if not settings.data_key.get_secret_value():
         return ["کلید داده آماده نیست"]
     async with shop.engine.begin() as db:
+        if (await control(db)).quarantine:
+            return ["پایگاه در قرنطینه بازیابی است"]
         policy = (await load_policy(db)).rules
         if not (
             settings.phone_ready

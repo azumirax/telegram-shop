@@ -1,5 +1,6 @@
 """بخش پشتیبان منوی سرور. زمان‌بند از قفل مشترک و همین مسیر اجرایی استفاده می‌کند."""
 
+import os
 import re
 import time
 from datetime import UTC, datetime
@@ -11,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from deploy.operations.backup_archive import command, create, recover, verify
 from deploy.operations.backup_delivery import Destination, deliver
-from deploy.operations.host import verify_project
+from deploy.operations.host import Host, verify_project
 from deploy.operations.secure import atomic, audit, change, hidden, locked
 
 _FILE = "schedule.json"
@@ -312,3 +313,68 @@ def menu(root: Path, project: str, compose: list[str], state: Path) -> None:
             print(
                 "عملیات تأیید نشد. پیش‌نیازها، فضای آزاد، آخرین وضعیت و راهنمای بازیابی را بررسی کنید."
             )
+
+
+def finish_restore(host: Host, revision: int) -> None:
+    """فقط پایگاه بازیابی‌شدهٔ همان میزبان، با خدمات خاموش و فروش متوقف."""
+    from . import backup_archive as archive
+    from .credentials import read
+
+    host.require_owner()
+    if type(revision) is not int or revision < 1:
+        raise ValueError
+    confirmed = hidden(
+        "پس از تطبیق مستقل مبدأ، تراکنش‌های جدیدتر و نشان‌های مصرف، «تطبیق شد» را وارد کنید."
+    )
+    if confirmed != "تطبیق شد":
+        raise InterruptedError
+    with change(
+        host.state,
+        "restore_stopped",
+        "با اجازه مالک و پس از گرفتن پشتیبان، توقف مبدأ و بررسی بازپخش، تنها قرنطینه این مقصد رفع شود. فروش متوقف می‌ماند.",
+    ):
+        verified = host.state / "recovery" / "verified"
+        plan = _load(host.state / "backups")
+        values = read(host.root / ".env")[1]
+        if (
+            plan.minutes
+            or plan.send
+            or plan.sealed
+            or (host.state / "pending").exists()
+            or values.get("SHOP_PRODUCTION_ALLOWED", "false") != "false"
+            or verified.is_symlink()
+            or verified.stat().st_mode & 0o077
+            or verified.stat().st_uid != os.geteuid()
+        ):
+            raise PermissionError
+        processes = host.processes()
+        if processes.get("postgres") != ("running", "healthy") or any(
+            service != "postgres" and phase not in ("created", "exited")
+            for service, (phase, _) in processes.items()
+        ):
+            raise PermissionError
+        prefix = [*host.compose, "exec", "-T", "-u", "postgres", "postgres"]
+        if (
+            archive._query(prefix, archive._CHECK) != archive._SCHEMA
+            or not archive._query(prefix, archive._RECONCILE).isdecimal()
+            or (verified / "ledger.sha256").read_text()
+            != archive._financial_digest(prefix)
+            or (verified / "issued.sha256").read_text().strip()
+            != archive._query(prefix, archive._ISSUED)
+        ):
+            raise ValueError
+        # تعهد واقعی ناتمام ممکن است در فاصلهٔ تهیه نسخه تا توقف مبدأ تغییر کرده باشد.
+        result = archive._query(
+            prefix,
+            f"""
+            UPDATE shop.sales_control SET quarantine=false, revision=revision+1
+            WHERE singleton AND mode='stopped' AND quarantine AND revision={revision}
+              AND manager_id IS NULL AND audience='{{}}'
+              AND NOT EXISTS (SELECT FROM shop.orders WHERE NOT sandbox AND state IN ('reserved','unknown'))
+              AND NOT EXISTS (SELECT FROM shop.deposits WHERE NOT sandbox AND state IN ('open','sending','review','unknown'))
+            RETURNING mode
+        """,
+        )
+        if result != "stopped":
+            raise PermissionError
+        print("فروش متوقف است. هیچ سرویسی شروع نشد.")

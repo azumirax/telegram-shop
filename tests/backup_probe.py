@@ -11,8 +11,11 @@ from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 from deploy.operations import backup
 from deploy.operations import backup_archive as archive
+from deploy.operations.host import Host
 from deploy.operations.secure import locked
 
 
@@ -56,7 +59,9 @@ def exercise(source: str, target: str) -> None:
         (root / ".env").write_text(
             "SHOP_ENVIRONMENT=test\nSHOP_BOT_TOKEN=DO-NOT-BACK-UP\n"
         )
-        staging = base / "fresh"
+        state = base / "fresh"
+        state.mkdir(mode=0o700)
+        staging = state / "recovery"
         staging.mkdir(mode=0o700)
         identity = staging / "age.key"
         archive.command(["age-keygen", "-o", str(identity)])
@@ -110,7 +115,50 @@ def exercise(source: str, target: str) -> None:
             == "t"
         )
         assert archive._query(restored, archive._RECONCILE) == str(pending)
-    print("تطبیق سفارش‌ها و حساب‌ها در قرنطینه و حفظ مبدا موفق بود.")
+        revision = int(
+            archive._query(restored, "SELECT revision FROM shop.sales_control")
+        )
+        host = Host(root, state, "fresh", True, False, False)
+        with (
+            patch.object(Host, "compose", restored),
+            patch.object(
+                Host, "processes", return_value={"postgres": ("running", "healthy")}
+            ) as running,
+            patch("deploy.operations.backup.hidden", return_value="تطبیق شد"),
+            patch("deploy.operations.secure.confirm", return_value=True),
+            patch("builtins.input", return_value="2"),
+        ):
+            with pytest.raises(PermissionError):
+                backup.finish_restore(host, revision + 1)
+            running.return_value["bot"] = ("running", "")
+            with pytest.raises(PermissionError):
+                backup.finish_restore(host, revision)
+            del running.return_value["bot"]
+            with (
+                patch.object(archive, "_financial_digest", return_value="tampered"),
+                pytest.raises(ValueError),
+            ):
+                backup.finish_restore(host, revision)
+            assert (
+                archive._query(restored, "SELECT quarantine FROM shop.sales_control")
+                == "t"
+            )
+            backup.finish_restore(host, revision)
+            assert (
+                archive._query(
+                    restored,
+                    "SELECT NOT quarantine AND mode='stopped' AND manager_id IS NULL AND audience='{}' FROM shop.sales_control",
+                )
+                == "t"
+            )
+            with pytest.raises(ValueError):
+                backup.finish_restore(host, revision)
+        assert (
+            archive._query(restored, counts)
+            == archive._query(original, counts)
+            == before
+        )
+    print("تطبیق دفتر، قرنطینه و رفع یک‌باره با توقف فروش موفق بود.")
 
 
 if __name__ == "__main__":
