@@ -1,18 +1,25 @@
 """Run only on the selected private host, as root from a trusted release."""
 
 import argparse
+import fcntl
+import hashlib
 import json
 import os
 import pwd
 import re
+import stat
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from typing import NoReturn
 
 STATE = Path("/var/lib/starino-ops")
 CONFIG = Path("/etc/starino-ops")
 LOCAL = Path("/usr/local/sbin")
+PUBLIC = Path("/usr/local/bin/starino")
+SUDO = Path("/usr/bin/sudo")
+ID = Path("/usr/bin/id")
 UNITS = Path("/etc/systemd/system")
 PROGRAM = "starino-ops"
 TIMER = "starino-backup"
@@ -89,7 +96,67 @@ def put(path: Path, data: bytes, mode: int) -> None:
         Path(name).unlink(missing_ok=True)
 
 
-def wrapper(root: Path, timer: bool) -> bytes:
+# sudo's default env_reset preserves TERM. Use that single safe field for
+# NO_COLOR across the boundary, even when the user's value is empty.
+_TERMINAL = """
+case "${NO_COLOR+x}:${TERM:-dumb}" in
+    :xterm|:xterm-256color|:screen|:screen-256color|:tmux|:tmux-256color|:linux|:vt100|:ansi|:rxvt-unicode-256color|:xterm-kitty) ;;
+    *) TERM=dumb ;;
+esac
+"""
+
+
+def launcher() -> bytes:
+    return f"""#!/bin/sh
+set -eu
+umask 077
+if [ "$#" != 0 ]; then
+    echo 'Type starino with no arguments.' >&2
+    exit 2
+fi
+if ! [ -t 0 ] || ! [ -t 1 ] || ! [ -t 2 ]; then
+    echo 'Open a private terminal and type starino.' >&2
+    exit 1
+fi
+cd /
+{_TERMINAL}
+if [ "$({ID} -u)" = 0 ]; then
+    exec /usr/bin/env -i TERM="$TERM" SUDO_UID="${{SUDO_UID:-0}}" {LOCAL / PROGRAM}
+fi
+if ! [ -x {SUDO} ]; then
+    echo 'sudo is missing. Ask the server owner to check access.' >&2
+    exit 1
+fi
+exec /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 TERM="$TERM" {SUDO} -- {LOCAL / PROGRAM}
+""".encode()
+
+
+def wrapper(root: Path, timer: bool, *, legacy: bool = False) -> bytes:
+    if not timer and not legacy:
+        return f"""#!/bin/sh
+set -eu
+test "$#" -eq 0
+umask 077
+ulimit -c 0
+{_TERMINAL}
+set -- "TERM=$TERM"
+if [ "$TERM" = dumb ]; then set -- "$@" NO_COLOR=1; fi
+if ! cd '{root}' 2>/dev/null || ! [ -x .venv/bin/python ]; then
+    echo 'Menu files are missing. Check the installation.' >&2
+    exit 1
+fi
+exec /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root LANG=C.UTF-8 SUDO_UID="${{SUDO_UID:-0}}" "$@" \
+    .venv/bin/python -I -B -c '
+import sys
+sys.path.insert(0, "{root}")
+try:
+    from deploy.operations.menu import main
+    sys.exit(main(timer=False))
+except (Exception, KeyboardInterrupt):
+    sys.exit("Menu stopped. Check the installation and try again.")'
+""".encode()
+    # The original private timer is separate. The old menu is used only
+    # to recognise a pre-manifest installation before the first upgrade.
     return f"""#!/bin/sh
 set -eu
 test "$#" -eq 0
@@ -101,21 +168,101 @@ exec /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root LANG=C.UTF-8 
 """.encode()
 
 
+Files = dict[Path, tuple[bytes, int]]
+
+
+def digest(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def previous_files(root: Path, project: str, target: Path, files: Files) -> Files:
+    """Refuse unknown files, links and changes before replacing anything."""
+    old: Files = {}
+    for path in (*files, target):
+        if not os.path.lexists(path):
+            continue
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise PermissionError
+        protect(path, private=path == target)
+        old[path] = (path.read_bytes(), stat.S_IMODE(info.st_mode))
+    if target not in old:
+        if old:
+            raise PermissionError
+        return old
+    previous = json.loads(old[target][0])
+    if previous["project"] != project or previous["root"] != str(root):
+        raise PermissionError
+    if "files" in previous:
+        known = previous["files"]
+    else:
+        # fa9f516 had no manifest. Only its exact private scripts and
+        # service variants qualify. It never owned /usr/local/bin/starino.
+        known = {
+            PROGRAM: digest(wrapper(root, False, legacy=True)),
+            TIMER: digest(wrapper(root, True)),
+            TIMER
+            + ".timer": "3a7b4237e65d791a79c59011234af26f704ab7c6f5de905ffa79a8e3a3f3c405",
+            TIMER + ".service": (
+                "675b3f4db1a0e4adb17ee4b6ceb29d3c1a9d220b8595630d3f7c6d789534ec25"
+                if previous["device"]
+                else "3f054745283e05e5514f49759b2d72dccbab743e0e6912bafdf2a05a26d5c133"
+            ),
+        }
+    if not isinstance(known, dict):
+        raise PermissionError
+    for path in files:
+        if path in old and digest(old[path][0]) != known.get(path.name):
+            raise PermissionError
+    return old
+
+
+def publish(root: Path, opts: argparse.Namespace, config: dict[str, object]) -> None:
+    files: Files = {
+        LOCAL / PROGRAM: (wrapper(root, False), 0o700),
+        LOCAL / TIMER: (wrapper(root, True), 0o700),
+        PUBLIC: (launcher(), 0o755),
+    }
+    for ext in ("service", "timer"):
+        name = TIMER + "." + ext
+        unit = (root / "deploy/operations" / name).read_bytes()
+        if opts.device and ext == "service":
+            unit = unit.replace(
+                b"CapabilityBoundingSet=\n",
+                b"CapabilityBoundingSet=CAP_DAC_READ_SEARCH\n",
+            )
+        files[UNITS / name] = (unit, 0o644)
+    config["files"] = {p.name: digest(data) for p, (data, _) in files.items()}
+    target = CONFIG / "install.json"
+    old = previous_files(root, opts.project, target, files)
+    files[target] = (json.dumps(config).encode(), 0o600)
+    changed: list[Path] = []
+    try:
+        for path, version in files.items():
+            if old.get(path) != version:
+                put(path, *version)
+                changed.append(path)
+    except BaseException:
+        for path in reversed(changed):
+            if path in old:
+                put(path, *old[path])
+            else:
+                path.unlink()
+        raise
+
+
 def install(root: Path, opts: argparse.Namespace) -> None:
     config = validate(root, opts)
     for path in (STATE, CONFIG):
         path.mkdir(mode=0o700, exist_ok=True)
         protect(path, private=True)
-    LOCAL.mkdir(mode=0o755, exist_ok=True)
-    target = CONFIG / "install.json"
-    if target.exists():
-        previous = json.loads(target.read_bytes())
-        if previous["project"] != opts.project or previous["root"] != str(root):
-            raise PermissionError
-    elif any((LOCAL / name).exists() for name in (PROGRAM, TIMER)) or any(
-        (UNITS / f"{TIMER}.{ext}").exists() for ext in ("service", "timer")
-    ):
-        raise PermissionError
+    for directory in (LOCAL, PUBLIC.parent):
+        protect(directory.parent)
+        if not directory.exists():
+            directory.mkdir(mode=0o755)
+            directory.chmod(0o755)
+        protect(directory)
+    protect(UNITS)
     subprocess.run(
         [
             str(root / ".venv/bin/python"),
@@ -130,22 +277,21 @@ def install(root: Path, opts: argparse.Namespace) -> None:
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
-    for name, timer in ((PROGRAM, False), (TIMER, True)):
-        put(LOCAL / name, wrapper(root, timer), 0o700)
-    for ext in ("service", "timer"):
-        name = TIMER + "." + ext
-        unit = (root / "deploy/operations" / name).read_bytes()
-        if opts.device and ext == "service":
-            unit = unit.replace(
-                b"CapabilityBoundingSet=\n",
-                b"CapabilityBoundingSet=CAP_DAC_READ_SEARCH\n",
-            )
-        put(UNITS / name, unit, 0o644)
-    put(target, json.dumps(config).encode(), 0o600)
+    lock = os.open(STATE / "lock", os.O_NOFOLLOW | os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        publish(root, opts, config)
+    finally:
+        os.close(lock)
+
+
+class Arguments(argparse.ArgumentParser):
+    def error(self, message: str) -> NoReturn:
+        self.exit(2, "Invalid options. Run install-operations.py --help.\n")
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser()
+    parser = Arguments(prog="install-operations.py", allow_abbrev=False)
     parser.add_argument("--project", required=True)
     parser.add_argument("--owner", required=True)
     parser.add_argument("--observer")
@@ -155,13 +301,14 @@ def main() -> int:
     os.umask(0o077)
     try:
         install(Path(__file__).resolve().parents[1], opts)
-    except (OSError, KeyError, ValueError, subprocess.CalledProcessError):
-        print(
-            "نصب تایید نشد. مالکیت، حساب‌ها، مسیر، محیط پایتون و فایل‌های استقرار را بررسی کنید."
-        )
+    except BlockingIOError:
+        print("Another task is running. Try again later.")
         return 1
-    print("فرمان ورود sudo /usr/local/sbin/starino-ops")
-    print("پس از بررسی مجوزها زمان‌بند را طبق راهنمای نصب فعال کنید.")
+    except (OSError, KeyError, TypeError, ValueError, subprocess.CalledProcessError):
+        print("Install failed. Check permissions, accounts, Python and existing files.")
+        return 1
+    print("Installed. Open a private terminal and type starino.")
+    print("Check access and follow the backup guide before enabling the timer.")
     return 0
 
 
