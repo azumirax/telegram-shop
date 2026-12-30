@@ -94,6 +94,9 @@ def test_real_market_requires_configured_peer_and_separates_follow() -> None:
             with pytest.raises(Unavailable):
                 await market.quote(product, myself=321)
             assert await market.quote(product, myself=None) == quote
+            no_source = replace(quote, observed_until=None)
+            assert no_source.current(time.time(), sandbox=True)
+            assert not no_source.current(time.time(), sandbox=False)
             for invalid in [
                 None,
                 False,

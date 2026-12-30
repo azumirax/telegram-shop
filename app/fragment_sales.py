@@ -132,15 +132,17 @@ class Proposal:
     valid_until: int
     observed_until: int | None = None
 
-    def current(self, timestamp: float) -> bool:
+    def current(self, timestamp: float, *, sandbox: bool) -> bool:
         return (
             type(self.valid_until) is int
             and timestamp < self.valid_until
             and (
-                self.observed_until is None
+                (sandbox and self.observed_until is None)
                 or (
                     type(self.observed_until) is int
-                    and timestamp < self.observed_until <= self.valid_until
+                    and timestamp
+                    < self.observed_until
+                    <= min(self.valid_until, timestamp + 5)
                 )
             )
         )
@@ -312,7 +314,7 @@ class Sales:
         total, _ = await _risk(db, rules, stock, product, estimate, wallet=self.wallet)
         if proposal and (
             estimate.nano + estimate.reserve > rules.auto_nano
-            or not proposal.current((await _now(db)).timestamp())
+            or not proposal.current((await _now(db)).timestamp(), sandbox=self.sandbox)
         ):
             raise ConflictError
         return version, estimate, total
@@ -555,7 +557,7 @@ class Sales:
             or proposal.product != sale.product
             or proposal.recipient != sale.recipient
             or (self.sandbox and proposal.price != sale.offer)
-            or not proposal.current(now.timestamp())
+            or not proposal.current(now.timestamp(), sandbox=self.sandbox)
         ):
             raise ConflictError
         if sale.invoice and int(now.timestamp()) >= sale.invoice.valid_until:
@@ -563,7 +565,9 @@ class Sales:
         _, warn = await self.recheck(
             db, version, sale, updated=proposal.price if proposal else None
         )
-        if proposal and not proposal.current((await _now(db)).timestamp()):
+        if proposal and not proposal.current(
+            (await _now(db)).timestamp(), sandbox=self.sandbox
+        ):
             raise ConflictError
         state = await orders.reserve(action, sale.order)
         if state == Stage.RESERVED:

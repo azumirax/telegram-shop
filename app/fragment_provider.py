@@ -145,8 +145,6 @@ class RemoteMarket:
                 or not isinstance(recipient, dict)
                 or type(expires) is not int
                 or type(observed) is not int
-                or not time.time() < observed <= expires
-                or observed > time.time() + 5
             ):
                 raise ValueError
             user = Recipient(**recipient)
@@ -156,7 +154,10 @@ class RemoteMarket:
                 and user.telegram_id != myself
             ):
                 raise ValueError
-            return Proposal(product, user, Offer(**price), expires, observed)
+            proposal = Proposal(product, user, Offer(**price), expires, observed)
+            if not proposal.current(time.time(), sandbox=False):
+                raise ValueError
+            return proposal
         except (TypeError, KeyError, ValueError):
             raise Unavailable("changed") from None
 
