@@ -6,8 +6,33 @@ x-market: &market
   read_only: true
   bind:
     create_host_path: false
+# محدودیت‌های پشته مشتری در سرور ۲ گیگ. مهاجرت را پیش از شروع سرویس‌ها جدا اجرا کنید.
+x-bounded: &bounded
+  pids_limit: 64
+  cpus: 0.80
 services:
+  postgres:
+    <<: *bounded
+    mem_limit: 192m
+    memswap_limit: 192m
+    command: ["postgres", "-c", "shared_buffers=32MB", "-c", "work_mem=2MB", "-c", "maintenance_work_mem=32MB", "-c", "max_connections=32"]
+  redis:
+    <<: *bounded
+    mem_limit: 80m
+    memswap_limit: 80m
+    environment:
+      CACHE_MEMORY_LIMIT: 32mb
+  migrate:
+    <<: *bounded
+    mem_limit: 256m
+    memswap_limit: 256m
   api:
+    <<: *bounded
+    mem_limit: 320m
+    memswap_limit: 320m
     volumes: [*market]
   bot:
+    <<: *bounded
+    mem_limit: 288m
+    memswap_limit: 288m
     volumes: [*market]

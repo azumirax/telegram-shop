@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 import pty
+import shutil
 import stat
 import subprocess
 import sys
@@ -225,3 +226,76 @@ def test_upgrade_legacy_and_rollback(installer: ModuleType, tmp_path: Path) -> N
         fcntl.flock(lock, fcntl.LOCK_EX)
         with pytest.raises(BlockingIOError):
             _install(installer)
+
+
+def test_market_resources_and_private_sockets(tmp_path: Path) -> None:
+    """Validate real merged Compose inputs. No daemon, host env or secrets."""
+    docker = shutil.which("docker")
+    if docker is None:
+        pytest.skip("Requires Docker Compose v2")
+    env = {
+        "PATH": os.defpath,
+        "HOME": str(tmp_path),
+        "SHOP_ENVIRONMENT": "test",
+        "SHOP_DB_PASSWORD": "a" * 64,
+        "SHOP_REDIS_PASSWORD": "b" * 64,
+        "POSTGRES_PASSWORD": "c" * 64,
+        "SHOP_DATA_KEY": "d" * 64,
+        "SHOP_OWNER_ID": "101",
+        "SHOP_PANEL_ORIGIN": "https://panel.invalid",
+        "MARKET_EVIDENCE_UID": "10202",
+        "MARKET_EVIDENCE_PUBLIC_KEY": "e" * 64,
+        "MARKET_FEE_CAP_NANO": "10000000",
+        "CONNECT_UID": "10201",
+        "REVISION": "temporary",
+    }
+    args = [docker, "compose", "--env-file", os.devnull, "-p", "temporary"]
+    for file in (
+        "compose.yaml",
+        "deploy/https.yaml",
+        "deploy/device.yaml",
+        "compose.market.yaml",
+        "deploy/fragment_live/market.yaml",
+    ):
+        args.extend(["-f", file])
+    args.extend(
+        ["--profile", "market", "--profile", "telegram", "config", "--format", "json"]
+    )
+    data = subprocess.check_output(args, cwd=ROOT, env=env, timeout=10)
+    services = json.loads(data)["services"]
+    assert services["redis"]["environment"]["CACHE_MEMORY_LIMIT"] == "32mb"
+    assert "noeviction" in services["redis"]["command"][-1]
+    total = 0
+    for name, service in services.items():
+        assert int(service["mem_limit"]) > 0
+        assert service["memswap_limit"] == service["mem_limit"]
+        assert 0 < float(service["cpus"]) <= 1 and int(service["pids_limit"]) <= 64
+        if name != "migrate":
+            total += int(service["mem_limit"])
+    for file in (
+        "operations/starino-backup.service",
+        "fragment_signer/starino-customer-device.service",
+    ):
+        unit = (ROOT / "deploy" / file).read_text().splitlines()
+        assert "MemorySwapMax=0" in unit and "LimitCORE=0" in unit
+        limit = next(
+            line.removeprefix("MemoryMax=")
+            for line in unit
+            if line.startswith("MemoryMax=")
+        )
+        total += int(limit.removesuffix("M")) * 1024**2
+    assert total <= 1680 * 1024**2
+    socket = (
+        (ROOT / "deploy/fragment_signer/starino-customer-device.socket")
+        .read_text()
+        .splitlines()
+    )
+    authority = services["market-authority"]
+    uid = authority["user"].split(":")[0]
+    assert f"SocketUser={uid}" in socket and "SocketMode=0600" in socket
+    for name, service in services.items():
+        mounts = {m["target"]: m for m in service.get("volumes", [])}
+        assert ("/run/starino-device" in mounts) == (name == "market-authority")
+        if name in ("api", "bot"):
+            assert mounts["/run/starino-market"]["read_only"]
+            assert "/run/session" not in mounts
