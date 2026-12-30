@@ -91,6 +91,9 @@ class Rates:
         # هدف یک TON است. ورودی واقعی برای خرید این واحد را می‌خوانیم.
         # افزایش جزئی خروجی به علت گام میکروتتر اعتباری برای خریدار نیست.
         async with self.quotes.quote(output_nano=NANO) as live:
+            # به‌روزرسانی‌های در راه را پیش از انتخاب نمونه پردازش کن.
+            # بین خواندن آخرین پیشنهاد، محاسبه و کنترل آن وقفه نینداز.
+            await asyncio.sleep(0)
             quote = live.current()
             if (
                 type(quote.input_micro) is not int
@@ -105,7 +108,6 @@ class Rates:
                 value = observed.price * quote.input_micro / 10**6
             if not 0 < value < 10**18:
                 raise ValueError("Invalid market observation")
-            await asyncio.sleep(0)
             live.check(quote)
         observed_at = int(min(observed.received_at, quote.received_at).timestamp())
         rate = Rate(

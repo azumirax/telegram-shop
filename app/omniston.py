@@ -381,7 +381,15 @@ class Omniston:
                     rfq = _id(ack.get("rfq_id"))
                     if not re.fullmatch(r"[a-fA-F0-9]{64}", rfq):
                         raise QuoteUnavailable("rfq_id")
-                    first = request.parse(await _event(ws, sub), rfq)
+                    # Heartbeats can precede the first quote too. Keep the
+                    # original request deadline and validate every subscription.
+                    for _ in range(64):
+                        event = await _event(ws, sub)
+                        if event != {"keep_alive": {}}:
+                            break
+                    else:
+                        raise QuoteUnavailable("no_quote")
+                    first = request.parse(event, rfq)
                     live = LiveQuote(ws, first, self.max_age_ms)
                     live.current()
             except (WebSocketException, OSError):
