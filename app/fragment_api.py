@@ -1,4 +1,4 @@
-"""کنترل خرید آزمایشی. هیچ مسیری برای تنظیم کیف، نشست فرگمنت یا ارسال واقعی ندارد."""
+"""کنترل دامنهٔ فروش جاری. هیچ مسیری برای تنظیم کیف، نشست فرگمنت یا ارسال واقعی ندارد."""
 
 from dataclasses import asdict
 from hashlib import sha256
@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from app.finance_api import Confirmed
 from app.fragment_dispatch import Dispatcher, lookup_allowed, release
 from app.fragment_policy import (
+    LIVE_WALLET,
     PURCHASE_WALLET,
     Part,
     Section,
@@ -27,7 +28,8 @@ from app.fragment_sales import Sales
 from app.owner_proof import Proof
 from app.panel import Body, Current, _auth, _proof, _shop
 from app.private_data import PrivateData
-from app.service_settings import trial_owner
+from app.rules import owner_only
+from app.sales_mode import control
 from app.shop import ConflictError, Shop, _clean
 from app.ton_api import _unpack, _wire
 from app.ton_operations import Supply
@@ -40,13 +42,15 @@ router = APIRouter(prefix="/api/sales")
 class Change(Confirmed):
     action: Literal["configure", "resume", "approve", "reject", "supply"]
     revision: int = Field(ge=0, lt=2**63, strict=True)
+    trial: bool = Field(default=True, strict=True)
+    sales_revision: int | None = Field(default=None, gt=0, strict=True)
     value: Part | None = None
     section: Section | None = None
     change_id: UUID4 | None = None
     supply: dict[str, str] | None = None
     order_id: UUID | None = None
 
-    @field_validator("revision", "value", mode="before")
+    @field_validator("revision", "value", "sales_revision", mode="before")
     @classmethod
     def exact(cls, value: object) -> object:
         return _unpack(value)
@@ -110,20 +114,50 @@ def _history(raw: dict[str, object], action: str) -> dict[str, object]:
     }
 
 
+async def _scope(
+    shop: Shop, db: AsyncConnection, body: Change | None = None
+) -> tuple[bool, int]:
+    state = await control(db)
+    trial = not shop.production_allowed or state.mode == "test"
+    if body and (
+        state.quarantine
+        or body.trial != trial
+        or (
+            body.sales_revision != state.revision
+            and not (
+                trial and body.sales_revision is None and not shop.production_allowed
+            )
+        )
+        or (
+            not trial
+            and (
+                body.order_id or body.section in ("giveaway_stars", "giveaway_premium")
+            )
+        )
+    ):
+        raise ConflictError
+    return trial, state.revision
+
+
 async def report(
     shop: Shop, actor: int, order_id: UUID | None = None
 ) -> dict[str, object]:
     async with shop.engine.begin() as db:
-        await trial_owner(shop, db, actor)
-        version = await current(db, lock=True)
-        stock = await inventory(db, PURCHASE_WALLET)
+        await owner_only(shop, db, actor)
+        trial, revision = await _scope(shop, db)
+        wallet = PURCHASE_WALLET if trial else LIVE_WALLET
+        version = await current(db, lock=True, sandbox=trial)
+        stock = await inventory(db, wallet)
         history = await db.execute(
-            text("SELECT * FROM shop.fragment_policy ORDER BY revision DESC LIMIT 50")
+            text(
+                "SELECT * FROM shop.fragment_policy WHERE sandbox=:trial ORDER BY revision DESC LIMIT 50"
+            ),
+            {"trial": trial},
         )
         supplies = await db.execute(
             text("""SELECT d.terms,s.reason,s.at FROM shop.ton_stock s JOIN shop.ton_supply d USING(source)
-           WHERE s.sandbox AND s.wallet=:w ORDER BY s.at DESC LIMIT 100"""),
-            {"w": PURCHASE_WALLET},
+           WHERE s.wallet=:w ORDER BY s.at DESC LIMIT 100"""),
+            {"w": wallet},
         )
         rows = await db.execute(
             text("""
@@ -140,10 +174,10 @@ async def report(
             JOIN shop.fragment_policy p USING(revision)
             LEFT JOIN shop.order_results r ON r.order_id=o.id
             LEFT JOIN shop.order_events ev ON ev.order_id=o.id AND ev.state=o.state
-            WHERE (o.user_id=:actor OR s.recipient='customer') AND o.sandbox AND s.wallet=:w AND (CAST(:id AS uuid) IS NULL OR o.id=:id)
+            WHERE (o.user_id=:actor OR s.recipient='customer') AND s.wallet=:w AND (CAST(:id AS uuid) IS NULL OR o.id=:id)
             ORDER BY (o.state IN ('reserved','unknown')) DESC,o.created_at DESC LIMIT 100
         """),
-            {"actor": actor, "w": PURCHASE_WALLET, "id": order_id},
+            {"actor": actor, "w": wallet, "id": order_id},
         )
         items = []
         for r in rows:
@@ -178,7 +212,8 @@ async def report(
             raise PermissionError
         draft = version.draft()
         return {
-            "trial": True,
+            "trial": trial,
+            "sales_revision": str(revision),
             "connected": False,
             "revision": str(version.revision),
             "paused": version.paused,
@@ -188,7 +223,7 @@ async def report(
             "completed": draft.completed(),
             "ready": bool(version.value and version.value.ready()),
             "stock": _wire(asdict(stock)),
-            "used": _wire(dict(await used(db))),
+            "used": _wire(dict(await used(db, wallet=wallet))),
             "orders": items,
             "history": [
                 {
@@ -208,15 +243,24 @@ async def report(
 async def summary(
     request: Request, user: Current, order_id: UUID | None = None
 ) -> dict[str, object]:
-    return await report(_shop(request), user.actor_id, order_id)
+    shop = _shop(request)
+    result = await report(shop, user.actor_id, order_id)
+    if result["trial"] is False:
+        from app.fragment_provider import readiness
+
+        result["connected"] = not await readiness(
+            shop, request.app.state.data_key, sandbox=False
+        )
+    return result
 
 
 @router.post("/stop")
 async def stop(request: Request, user: Current) -> dict[str, object]:
     shop = _shop(request)
     async with shop.engine.begin() as db:
-        await trial_owner(shop, db, user.actor_id)
-        v = await current(db, lock=True)
+        await owner_only(shop, db, user.actor_id)
+        trial, _ = await _scope(shop, db)
+        v = await current(db, lock=True, sandbox=trial)
         if v.cause not in ("manual", "security", "failures"):
             await save(
                 db, user.actor_id, v, "manual", "توقف فوری پرداخت به درخواست مالک"
@@ -228,15 +272,18 @@ async def stop(request: Request, user: Current) -> dict[str, object]:
 async def status(request: Request, user: Current, body: Lookup) -> dict[str, object]:
     shop = _shop(request)
     async with shop.engine.begin() as db:
-        await trial_owner(shop, db, user.actor_id)
+        await owner_only(shop, db, user.actor_id)
+        trial, _ = await _scope(shop, db)
         customer = await db.scalar(
             text(
                 """SELECT s.recipient='customer' FROM shop.fragment_sales s
                 JOIN shop.orders o ON o.id=s.order_id
-                WHERE o.id=:key AND o.sandbox AND s.wallet=:wallet FOR UPDATE OF o"""
+                WHERE o.id=:key AND s.wallet=:wallet FOR UPDATE OF o"""
             ),
-            {"key": body.order_id, "wallet": PURCHASE_WALLET},
+            {"key": body.order_id, "wallet": PURCHASE_WALLET if trial else LIVE_WALLET},
         )
+        if customer is None:
+            raise PermissionError
         if (
             customer is True
             and not await lookup_allowed(db, body.order_id)
@@ -269,9 +316,12 @@ async def _decision(request: Request, db: AsyncConnection, body: Change) -> str 
 async def challenge(request: Request, user: Current, body: Change) -> dict[str, object]:
     shop = _shop(request)
     async with shop.engine.begin() as db:
-        await trial_owner(shop, db, user.actor_id)
+        await owner_only(shop, db, user.actor_id)
+        if body.sales_revision is None:
+            raise ConflictError
+        await _scope(shop, db, body)
         decision = await _decision(request, db, body)
-        version = await current(db, lock=True)
+        version = await current(db, lock=True, sandbox=body.trial)
         if version.revision != body.revision:
             raise ConflictError
         if body.action == "resume":
@@ -289,7 +339,8 @@ async def commit(
     decision: str | None = None,
 ) -> None:
     async with shop.engine.begin() as db:
-        await trial_owner(shop, db, actor)
+        await owner_only(shop, db, actor)
+        await _scope(shop, db, body)
         if body.order_id:
             if sales is None:
                 raise PermissionError
@@ -317,7 +368,7 @@ async def commit(
             else:
                 await release(account, sale, "declined", body.reason)
             return
-        v = await current(db, lock=True)
+        v = await current(db, lock=True, sandbox=body.trial)
         if v.revision != body.revision:
             raise ConflictError
         if body.action == "supply":
@@ -326,9 +377,10 @@ async def commit(
                 db,
                 shop,
                 actor,
-                PURCHASE_WALLET,
+                PURCHASE_WALLET if body.trial else LIVE_WALLET,
                 source=sha256(
-                    b"trial-supply:" + doc.source.upper().encode("ascii")
+                    (b"trial-supply:" if body.trial else b"fragment-supply:")
+                    + doc.source.upper().encode("ascii")
                 ).digest(),
                 nano=int(doc.nano),
                 cost=doc.cost,
@@ -353,7 +405,10 @@ async def commit(
 async def change(request: Request, user: Current, body: Verified) -> dict[str, object]:
     shop = _shop(request)
     async with shop.engine.begin() as db:
-        await trial_owner(shop, db, user.actor_id)
+        await owner_only(shop, db, user.actor_id)
+        if body.sales_revision is None:
+            raise ConflictError
+        await _scope(shop, db, body)
         decision = await _decision(request, db, body)
     await _proof(request).verify(user, body.intent(decision), body.proof)
     if await _auth(request).session(request) != user:

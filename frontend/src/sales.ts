@@ -67,12 +67,13 @@ export const actions = {
 }
 export type Patch = Partial<Record<keyof typeof policyFields, string>> | Product
 export interface SalesMemory {
+  scope?: string
   draft?: { changes: Partial<Record<SalesSection, Patch>>; fixed: Record<Kind, boolean>; current?: SalesSection }
   uncertain?: { change_id: string; revision: string; section: SalesSection; snapshot: string }
 }
 export interface SalesReport {
   ready: boolean; completed: SalesSection[]
-  trial: true; connected: false; revision: string; paused: boolean; cause: string; at: string | null
+  trial: boolean; sales_revision?: string; connected: boolean; revision: string; paused: boolean; cause: string; at: string | null
   stock: { nano: string; held: string; cost: string }
   used: Record<typeof periods[number], string>; value: Policy; orders: Order[]
   history: { at: string; revision: string; action: string; reason: string; value: Policy; paused: boolean
@@ -80,6 +81,8 @@ export interface SalesReport {
   supplies: (Supply & { reason: string; at: string })[]
 }
 export interface Change {
+  trial?: boolean
+  sales_revision?: string
   action: keyof typeof actions
   revision: string
   reason: string

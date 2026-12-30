@@ -82,7 +82,7 @@ def _state(request: Request, user: Session, snapshot: Snapshot) -> dict[str, obj
     trial = owner and _shop(request).trial_owner_id == user.actor_id
     scope = None
     if (
-        trial
+        owner
         and (key := getattr(request.app.state, "data_key", None))
         and key.get_secret_value()
     ):
@@ -96,6 +96,7 @@ def _state(request: Request, user: Session, snapshot: Snapshot) -> dict[str, obj
         "csrf": user.csrf,
         "role": role.value,
         "services_trial": trial,
+        "sales_admin": owner,
         "sales_scope": scope,
         "name": snapshot.owner_name if owner else snapshot.manager_name,
         "permissions": permissions,

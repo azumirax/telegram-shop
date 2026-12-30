@@ -23,6 +23,7 @@ export interface Appearance {
 export interface Session {
   sales_scope?: string | null
   services_trial?: boolean
+  sales_admin?: boolean
   csrf: string
   role: Role
   name: string
@@ -62,7 +63,7 @@ export function availableSections(session: Session) {
     if (allowed.includes('receipt.review')) sections.push('finance')
     else if (allowed.includes('wallet.credit')) sections.push('credit')
   }
-  if (session.role === 'owner' && session.services_trial) sections.push('sales')
+  if (session.role === 'owner' && (session.sales_admin ?? session.services_trial)) sections.push('sales')
   return sections
 }
 

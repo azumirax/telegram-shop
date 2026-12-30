@@ -35,8 +35,8 @@ export function usePanel() {
   function enter(next: Session, destination?: Section) {
     const ton = !state.value && location.hash === '#ton' && next.role === 'owner'
     const service = !state.value && next.role === 'owner' && next.services_trial ? serviceLink(location.hash) : undefined
-    const sales = !state.value && next.role === 'owner' && next.services_trial && (location.hash === '#passkey' || salesLink(location.hash))
-    const owner = next.role === 'owner' && next.services_trial
+    const sales = !state.value && next.role === 'owner' && (next.sales_admin ?? next.services_trial) && (location.hash === '#passkey' || salesLink(location.hash))
+    const owner = next.role === 'owner' && (next.sales_admin ?? next.services_trial)
     const nextScope = owner && next.sales_scope || null
     if (!owner || nextScope !== scope || (!nextScope && state.value?.csrf !== next.csrf)) salesMemory.value = {}
     if (!state.value && restoreSales && nextScope && salesMemory.value.draft) destination = 'sales'

@@ -126,7 +126,7 @@ async function navigate(target: Section) {
           <FinanceAction :key="creditVersion" mode="credit" :csrf="state.csrf" :standalone="true"
             v-model:pending="pending" @close="startCredit" @unauthorized="refresh(section)" />
         </template>
-        <template v-else-if="section === 'sales' && state.services_trial && state.role === 'owner'">
+        <template v-else-if="section === 'sales' && (state.sales_admin ?? state.services_trial) && state.role === 'owner'">
           <OwnerDevice v-if="device" :csrf="state.csrf" @close="showDevice(false)" @unauthorized="refresh(section)" />
           <Sales v-else :csrf="state.csrf" :memory="salesMemory" v-model:pending="pending" @unauthorized="refresh(section)" @device="showDevice(true)" />
         </template>

@@ -24,6 +24,7 @@ from app.ton_notices import Notice, render
 def panel(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     shop = MagicMock(spec=Shop)
     shop.trial_owner_id = OWNER
+    monkeypatch.setattr(fragment_api, "_scope", AsyncMock(return_value=(True, 1)))
     shop.engine = MagicMock()
     shop.lock_policy.return_value = AccessPolicy(OWNER, MANAGER)
     service = AsyncMock()
@@ -46,6 +47,7 @@ def panel(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
 
 def test_bound(panel: AsyncMock, monkeypatch: pytest.MonkeyPatch) -> None:
     payload = {
+        "sales_revision": 1,
         "action": "configure",
         "section": "drift",
         "value": {"drift_bps": "0"},

@@ -48,7 +48,7 @@ const warning = ref('')
 const uncertain = shallowRef(props.memory.uncertain)
 const blocked = computed(() => !!uncertain.value || stale.value)
 const reason = computed(() => data.value?.cause === 'unconfigured' && configured.value
-  ? 'تنظیمات آماده‌ست و منتظر تایید شروع آزمایشی هستیم.'
+  ? 'تنظیمات آماده‌ست و منتظر تایید شروع هستیم.'
   : reasons[data.value?.cause ?? ''] ?? 'پرداخت نیاز به بررسی داره.')
 const policyKeys = computed(() => tab.value === 'limits' ? keys(ceilings) : tab.value === 'drift' ? keys(tolerance) :
   tab.value === 'circuit' ? keys(circuit) : [])
@@ -120,16 +120,25 @@ function unconfirmed() {
   window.scrollTo(0, 0)
 }
 function accept(next: SalesReport, msg = '', saved?: SalesSection, reconcile = false) {
-  if (next.trial !== true || next.connected !== false || !Array.isArray(next.completed) || typeof next.ready !== 'boolean') {
+  if (typeof next.trial !== 'boolean' || (!next.trial && !next.sales_revision) || typeof next.connected !== 'boolean' || !Array.isArray(next.completed) || typeof next.ready !== 'boolean') {
     data.value = undefined
-    error.value = 'وضعیت آزمایشی تایید نشد.'
+    error.value = 'دامنه فروش تایید نشد.'
     return
   }
-  const local = edits()
+  const scope = String(next.trial) + '/' + (next.sales_revision ?? '')
+  const switched = !!props.memory.scope && props.memory.scope !== scope
+  props.memory.scope = scope
+  if (switched) {
+    uncertain.value = undefined
+    review.value = undefined
+    selected.value = 'stars'
+    warning.value = 'دامنه فروش تغییر کرده. تنظیمات رو دوباره بررسی کنین.'
+  }
+  const local = switched ? undefined : edits()
   const check = uncertain.value
   if (check && reconcile) {
     const applied = next.history.some(h => h.action === 'configure' && h.change_id === check.change_id &&
-      h.section === check.section && BigInt(h.revision) === BigInt(check.revision) + 1n)
+      h.section === check.section && BigInt(h.revision) > BigInt(check.revision))
     if (applied) {
       msg = savedMessage(check.section) + ' نتیجه از سابقه تایید شد.'
       if (JSON.stringify(local?.changes[check.section]) === check.snapshot) saved = check.section
@@ -163,7 +172,7 @@ function complete(next: SalesReport) {
   clear()
   tab.value = 'overview'
   detail.value = query.value = ''
-  accept(next, section ? savedMessage(section) : 'تغییر آزمایشی ثبت شد.', section)
+  accept(next, section ? savedMessage(section) : 'تغییر ثبت شد.', section)
   window.scrollTo(0, 0)
 }
 async function sync(method: 'refresh' | 'stop' | 'status' = 'refresh') {
@@ -218,7 +227,8 @@ function confirm(action: Change['action'], rows: ReviewRow[], extra: Partial<Cha
   if (pending.value || blocked.value || review.value || !data.value) return
   clear()
   if (!rows.length) { error.value = 'چیزی تغییر نکرده.'; return }
-  review.value = { change: { action, confirmed: true, reason: '', revision: data.value.revision, ...extra }, rows }
+  if (!data.value.trial) rows = [{ label: 'دامنه', before: 'واقعی', after: 'واقعی' }, ...rows.map(row => ({...row,label:row.label.replace('آزمایشی','واقعی')}))]
+  review.value = { change: { action, confirmed: true, reason: '', revision: data.value.revision, ...(data.value.sales_revision ? { trial: data.value.trial, sales_revision: data.value.sales_revision } : {}), ...extra }, rows }
   window.scrollTo(0, 0)
 }
 function configure(section: SalesSection, previous?: Policy) {
@@ -260,7 +270,7 @@ function addSupply() {
 }
 function resume() {
   confirm('resume', [{ label: 'پرداخت تازه', before: 'متوقف · ' + reason.value, after: configured.value
-    ? 'رفع توقف پرداخت‌های آزمایشی فرگمنت و ارسال تون در محدوده تنظیمات هر خدمت'
+    ? 'رفع توقف خرید فرگمنت در محدوده تنظیمات و مجوز سرور'
     : 'رفع توقف ارسال تون طبق تنظیمات قبلی · خرید فرگمنت تا تکمیل تنظیمات و تایید جدا بسته می‌مونه' }])
 }
 function decide(item: Order, action: 'approve' | 'reject') {
@@ -277,7 +287,7 @@ function decide(item: Order, action: 'approve' | 'reject') {
 <template>
   <div class="sales">
     <header class="split flex-wrap mb-4">
-      <div><h1>مدیریت فروش</h1><p>خرید مستقیم از فرگمنت با تون · فقط آزمایش مالک</p></div>
+      <div><h1>مدیریت فروش</h1><p>خرید مستقیم از فرگمنت با تون · {{ data?.trial === false ? 'دامنه واقعی · مجوز فروش در سرور' : 'آزمایش مجاز' }}</p></div>
       <div class="flex flex-wrap gap-2">
         <button class="btn white" v-if="!review" :disabled="pending" @click="emit('device')"><ShieldCheck />امنیت حساب</button>
         <button class="btn urgent" :disabled="stopping" @click="sync('stop')"><CircleStop />توقف فوری پرداخت‌ها</button>
@@ -299,7 +309,7 @@ function decide(item: Order, action: 'approve' | 'reject') {
     <template v-else-if="data && form">
       <div v-if="data.paused" class="warning mb-4 split flex-wrap">
         <span>پرداخت تازه فرگمنت متوقفه · {{ reason }} پیگیری‌های قبلی ادامه دارن.
-          <template v-if="data.cause !== 'unconfigured'">ارسال تازه تون هم متوقفه.</template>
+          <template v-if="data.trial && data.cause !== 'unconfigured'">ارسال تازه تون هم متوقفه.</template>
           <template v-if="!configured && data.cause === 'manual'">ازسرگیری فعلا فقط روی ارسال تون اثر داره.</template>
           <template v-else-if="!configured">برای شروع، سه بخش مشترک و حداقل یک خدمت رو تکمیل کنین.</template>
         </span>
@@ -315,7 +325,7 @@ function decide(item: Order, action: 'approve' | 'reject') {
       </select>
       <fieldset :disabled="pending" class="min-w-0">
         <div class="split mb-4 flex-wrap"><h2>{{ tabs[tab] }}</h2>
-          <span class="pill neutral">نسخه {{ number(data.revision) }} · آزمایشی</span></div>
+          <span class="pill neutral">نسخه {{ number(data.revision) }} · {{ data.trial ? 'آزمایشی' : 'واقعی' }}</span></div>
         <section v-if="tab === 'overview'" class="panel mb-4">
           <h3>آماده‌سازی فروش</h3>
           <div class="detail" v-for="(label,k) in shared" :key="k">
@@ -328,7 +338,7 @@ function decide(item: Order, action: 'approve' | 'reject') {
           </div>
           <p v-if="!configured" class="hint mt-3">برای شروع، سه بخش مشترک و حداقل یک خدمت رو تکمیل کنین.
             ثبت هر بخش جداست. شروع پرداخت به تایید جداگانه نیاز داره.</p>
-          <p v-else-if="data.paused" class="hint mt-3">تنظیمات کامل شده. برای شروع آزمایشی، وضعیت توقف رو بررسی و ازسرگیری رو جدا تایید کنین.</p>
+          <p v-else-if="data.paused" class="hint mt-3">تنظیمات کامل شده. برای شروع، وضعیت توقف رو بررسی و ازسرگیری رو جدا تایید کنین.</p>
           <div class="actions"><button class="btn white" @click="overview('products')">رفتن به خدمات و قیمت فروش</button></div>
         </section>
         <div v-if="tab === 'overview' || tab === 'wallet'" class="stats">
@@ -349,10 +359,10 @@ function decide(item: Order, action: 'approve' | 'reject') {
           </section>
           <section class="panel">
             <h2>خرید از فرگمنت</h2>
-            <div class="detail"><span>اتصال بیرونی</span>قطع · شبیه‌سازی</div>
+            <div class="detail"><span>اتصال بیرونی</span>{{ data.trial ? 'قطع · شبیه‌سازی' : data.connected ? 'کارگزار آماده' : 'آمادگی تأیید نشده' }}</div>
             <div v-for="(name,k) in kinds" :key="k" class="detail">
               <span>{{ name }}</span>{{ !data.value.products[k].enabled ? 'خاموش' :
-                data.paused || !configured ? 'آماده · پرداخت متوقفه' : 'روشن در آزمایش' }}</div>
+                data.paused || !configured ? 'آماده · پرداخت متوقفه' : 'فعال در سیاست این دامنه' }}</div>
             <div class="actions">
               <button class="btn white" @click="overview('limits')">تنظیم سقف‌ها</button>
             </div>
@@ -360,16 +370,17 @@ function decide(item: Order, action: 'approve' | 'reject') {
         </div>
         <section v-else-if="tab === 'connection'" class="panel">
           <h3>مسیر مستقیم فرگمنت</h3>
-          <div class="detail"><span>وضعیت اتصال بیرونی</span>غیرفعال</div>
+          <div class="detail"><span>وضعیت اتصال بیرونی</span>{{ data.trial ? 'غیرفعال' : data.connected ? 'کارگزار آماده' : 'آمادگی تأیید نشده' }}</div>
           <div class="detail"><span>آخرین بررسی پنل به وقت تهران</span>{{ checked }}</div>
-          <div class="detail"><span>آخرین پاسخ واقعی فرگمنت</span>ثبت نشده</div>
-          <p class="warning mt-4">فقط وضعیت محلی رو می‌خونیم. دسترسی خرید واقعی تایید نشده. اطلاعات ورود یا کیف پول وارد نکنین.</p>
+          <div v-if="data.trial" class="detail"><span>آخرین پاسخ واقعی فرگمنت</span>ثبت نشده</div>
+          <p v-if="!data.trial" class="warning mt-4">آمادگی اتصال مجوز فروش نیست. دامنه مجاز و دلیل توقف را در منوی خصوصی سرور بررسی کنید.</p>
+          <p v-else class="warning mt-4">فقط وضعیت محلی رو می‌خونیم. دسترسی خرید واقعی تایید نشده. اطلاعات ورود یا کیف پول وارد نکنین.</p>
           <button class="btn mt-5" @click="sync()"><RefreshCw />بررسی وضعیت</button>
         </section>
         <template v-else-if="tab === 'wallet'">
           <section class="panel">
-            <h3>ثبت تامین عمده آزمایشی</h3>
-            <p>فقط سابقه تهیه موجودی رو ثبت می‌کنین. هیچ انتقال، تبدیل یا خرید واقعی انجام نمی‌شه. اینجا فقط موجودی آزمایشی خرید فرگمنت رو می‌بینین.</p>
+            <h3>ثبت تامین عمده {{ data.trial ? "آزمایشی" : "واقعی" }}</h3>
+            <p>فقط سابقه تهیه موجودی رو ثبت می‌کنین. هیچ انتقال، تبدیل یا خرید واقعی انجام نمی‌شه. موجودی این بخش مخصوص خرید فرگمنت در همین دامنه است.</p>
             <div class="detail"><span>ارزش دفتری موجودی</span>{{ toman(data.stock.cost) }}</div>
             <div class="fields">
               <label>روش تهیه<select class="field" v-model="supply.method">
@@ -386,7 +397,7 @@ function decide(item: Order, action: 'approve' | 'reject') {
           </section>
           <section class="panel mt-4">
             <h3>سابقه تهیه موجودی</h3>
-            <p v-if="!data.supplies.length">هنوز تامین آزمایشی ثبت نشده.</p>
+            <p v-if="!data.supplies.length">هنوز تامین ثبت نشده.</p>
             <details v-for="item in data.supplies" :key="item.source" class="py-3">
               <summary>{{ supplyMethod(item.method) }} · {{ stamp(item.at) }} · <bdi>{{ ton(item.nano) }}</bdi></summary>
               <div v-for="[name, value] in supplyRows(item)" :key="name" class="detail"><span>{{ name }}</span><bdi>{{ value }}</bdi></div>
@@ -400,8 +411,8 @@ function decide(item: Order, action: 'approve' | 'reject') {
           <template v-if="tab === 'products'">
             <div class="fields">
               <label>خدمت<select class="field" v-model="selected" @change="clear">
-                <option v-for="(name,k) in kinds" :key="k" :value="k">{{ name }}</option></select></label>
-              <label>فروش آزمایشی<select class="field" v-model="product.enabled" @change="clear">
+                <option v-for="(name,k) in kinds" :key="k" :disabled="!data.trial && k.startsWith('giveaway')" :value="k">{{ name }}</option></select></label>
+              <label>فروش {{ data.trial ? "آزمایشی" : "واقعی" }}<select class="field" v-model="product.enabled" @change="clear">
                 <option :value="false">خاموش</option><option :value="true">روشن</option></select>
                 <small>روشن بودن این خدمت فقط با تکمیل تنظیمات و رفع توقف اثر داره. پیگیری سفارش‌های باز ادامه پیدا می‌کنه.</small></label>
             </div>
@@ -411,7 +422,7 @@ function decide(item: Order, action: 'approve' | 'reject') {
               <template v-else>در آزمایش برای دوره‌های ۳، ۶ و ۱۲ ماهه تا ۲۴٬۰۰۰ برنده قابل انتخابه.</template>
             </p>
             <p v-else-if="selected === 'premium'">فقط اشتراک ۳، ۶ و ۱۲ ماهه در بازه انتخابی بررسی می‌شه.</p>
-            <p v-else>بازه آزمایشی از ۵۰ تا ۱۰٬۰۰۰٬۰۰۰ استارزه.</p>
+            <p v-else>بازه از ۵۰ تا ۱۰٬۰۰۰٬۰۰۰ استارزه.</p>
             <div class="fields">
               <label>روش تعیین سود<select class="field" v-model="fixed[selected]" @change="product.markup_bps = product.markup_toman = '0'; clear()">
                 <option :value="false">درصدی</option><option :value="true">مبلغ ثابت هر سفارش</option></select></label>
@@ -453,7 +464,7 @@ function decide(item: Order, action: 'approve' | 'reject') {
           <details v-for="entry in previous" :key="entry.revision" class="py-3">
             <summary>نسخه {{ number(entry.revision) }} · {{ entry.title }} · {{ stamp(entry.at) }}</summary>
             <div class="detail"><span>دلیل</span>{{ entry.reason }}</div>
-            <div class="detail"><span>پرداخت</span>{{ entry.paused ? 'متوقف' : 'آزمایشی' }}</div>
+            <div class="detail"><span>پرداخت</span>{{ entry.paused ? 'متوقف' : data.trial ? 'آزمایشی' : 'واقعی' }}</div>
             <div v-for="row in entry.rows" :key="row.label" class="detail"><span>{{ row.label }}</span>
               <b><bdi>{{ row.before }}</bdi> ← <bdi>{{ row.after }}</bdi></b></div>
             <div v-if="entry.revision !== data.revision" class="actions">
@@ -501,7 +512,7 @@ function decide(item: Order, action: 'approve' | 'reject') {
               <div class="detail"><span>کارمزد داخلی و امضای محلی</span>صفر</div>
               <div class="detail"><span>شبکه بعد از برگشت‌ها</span><bdi>{{ ton(order.fee_units) }} · {{ toman(order.fee) }}</bdi></div>
               <div class="detail"><span>سود نهایی</span><b>{{ toman(order.profit) }}</b></div>
-              <p class="hint">تخمین و ذخیره احتیاطی شبکه رو به هزینه نهایی اضافه نمی‌کنیم. همه مبلغ‌ها آزمایشی‌ان.</p>
+              <p class="hint">تخمین و ذخیره احتیاطی شبکه رو به هزینه نهایی اضافه نمی‌کنیم. {{ data.trial ? "همه مبلغ‌ها آزمایشی‌ان." : "مبالغ دفتر واقعی" }}</p>
             </template>
           </template>
           <p v-else class="mt-4">سفارش پیدا نشد.</p>

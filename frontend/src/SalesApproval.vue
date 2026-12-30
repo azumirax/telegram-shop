@@ -28,7 +28,7 @@ async function submit(body: object, signal: AbortSignal) {
 <template>
   <section class="panel">
     <div class="split flex-wrap">
-      <h2>{{ change.section ? 'مرور ' + sections[change.section] : actions[change.action] }}</h2><span class="pill neutral">نسخه {{ number(change.revision) }}</span>
+      <h2>{{ change.section ? 'مرور ' + sections[change.section] : change.trial === false ? actions[change.action].replace('آزمایشی','واقعی') : actions[change.action] }}</h2><span class="pill neutral">نسخه {{ number(change.revision) }}</span>
     </div>
     <p class="mt-1">مقدار قبلی و جدید رو بررسی کنین.</p>
     <div class="mt-4 px-3 rounded-xl bg-pale">

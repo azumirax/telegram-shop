@@ -75,6 +75,7 @@ def test_approval_passkey(
     )
     shop = MagicMock(spec=Shop)
     shop.trial_owner_id = OWNER
+    monkeypatch.setattr(fragment_api, "_scope", AsyncMock(return_value=(True, 1)))
     shop.lock_policy.return_value = AccessPolicy(OWNER)
     shop.engine = MagicMock()
     worker = MagicMock()
@@ -90,6 +91,7 @@ def test_approval_passkey(
     monkeypatch.setattr(fragment_api, "report", AsyncMock(return_value={"trial": True}))
     client = browser()
     payload = {
+        "sales_revision": 1,
         "action": "approve",
         "revision": "7",
         "order_id": str(item.order.id),
