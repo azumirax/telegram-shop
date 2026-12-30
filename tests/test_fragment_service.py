@@ -84,6 +84,8 @@ def test_live_price_guard_before_claim_and_after_init(
     latest: str, error: str | None
 ) -> None:
     class Pricing(Provider):
+        periods: tuple[int, ...] = (3, 6, 12)
+
         def handle(self, request: httpx.Request) -> httpx.Response:
             response = super().handle(request)
             if request.method == "GET" and request.url.path == "/stars/buy":
@@ -314,13 +316,15 @@ def test_estimator_unavailable_or_invoice_changed() -> None:
 
 def test_customer_probe_uses_each_product_without_search_or_purchase() -> None:
     class Pricing(Provider):
+        periods: tuple[int, ...] = (3, 6, 12)
+
         def handle(self, request: httpx.Request) -> httpx.Response:
             response = super().handle(request)
             if request.method == "GET" and request.url.path == "/premium/gift":
                 rows = "".join(
                     f'<label class="tm-form-radio-item"><input name="months" type="radio" value="{term}">'
                     f'<div class="icon-ton">{term}.1</div></label>'
-                    for term in (3, 6, 12)
+                    for term in self.periods
                 )
                 return httpx.Response(200, text=response.text + rows)
             if request.method == "POST" and self.posts[-1] == "updateStarsPrices":
@@ -346,6 +350,14 @@ def test_customer_probe_uses_each_product_without_search_or_purchase() -> None:
                     await service.probe_price("premium", months)
                     == months * 10**9 + 10**8
                 )
+            p.periods = (3, 6)
+            with pytest.raises(Unavailable, match="price_changed"):
+                async with p.connection.operation():
+                    await service.customer_price_locked(
+                        Product("premium", "ordinary", 12)
+                    )
+            assert p.connection.state == Readiness.READY
+            assert await service.probe_price("premium", 3) == 3_100_000_000
             with pytest.raises(Unavailable, match="price_changed"):
                 await service.probe_price("stars", 500)
             assert await service.probe_price("stars", 250) == 5_125_000_000

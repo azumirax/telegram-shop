@@ -76,8 +76,8 @@ class Local:
         self.wrong = False
         self.seqno = 7
 
-    async def _price_locked(self, product: Product) -> int:
-        assert product.kind == "premium"
+    async def _price_locked(self, product: Product, *, customer: bool = False) -> int:
+        assert customer and product.kind == "premium"
         return PRICES[product.amount]
 
     async def call(

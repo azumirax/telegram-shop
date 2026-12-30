@@ -379,13 +379,13 @@ class ServerSession:
         async with self.connection.operation():
             return await self._price_locked(product)
 
-    async def _price_locked(self, product: Product) -> int:
+    async def _price_locked(self, product: Product, *, customer: bool = False) -> int:
         """خواندن قیمت در عملیات جاری، بدون گرفتن دوباره قفل اتصال."""
-        return await self._option_locked(product.kind, product.amount)
+        return await self._option_locked(
+            product.kind, product.amount, customer=customer
+        )
 
-    async def _option_locked(
-        self, kind: str, amount: int, *, probe: bool = False
-    ) -> int:
+    async def _option_locked(self, kind: str, amount: int, *, customer: bool) -> int:
         if kind not in {"premium", "stars"}:
             raise Unavailable("changed")
         wire = self._wire
@@ -401,7 +401,7 @@ class ServerSession:
                 return display_price(html, kind, amount)
             except Unavailable:
                 # نبود قیمت این گزینه پس از احراز هویت دلیل ابطال کل نشست نیست.
-                if probe:
+                if customer:
                     raise Unavailable("price_changed") from None
                 raise
         except Unavailable as exc:

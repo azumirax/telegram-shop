@@ -221,7 +221,7 @@ class _TrialBoundary:
         )
         self.connection.authorize(expires_at=2**62)
 
-    async def _price_locked(self, product: Product) -> int:
+    async def _price_locked(self, product: Product, *, customer: bool = False) -> int:
         return simulation(product, Stock(1, 1, 0)).nano
 
     async def call(

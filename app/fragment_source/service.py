@@ -95,7 +95,7 @@ class Service:
             if kind == "stars" and 50 <= amount <= 10_000_000:
                 return await self._stars_price_locked(amount)
             if kind == "premium" and amount in (3, 6, 12):
-                return await self._session._option_locked(kind, amount, probe=True)
+                return await self._session._option_locked(kind, amount, customer=True)
             raise Unavailable("price_changed")
 
     async def customer_price_locked(self, product: Product) -> int:
@@ -103,7 +103,7 @@ class Service:
             return await self._stars_price_locked(product.amount)
         if product.kind != "premium":
             raise Unavailable("changed")
-        return await self._session._price_locked(product)
+        return await self._session._price_locked(product, customer=True)
 
     async def customer_quote(self, product: Product) -> tuple[str, int | None, int]:
         token, target = await self._client.resolve_customer(product)

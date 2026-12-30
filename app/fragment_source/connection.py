@@ -26,7 +26,7 @@ type Reason = Literal[
     "server",
     "recipient",
     "changed",
-    "price_changed",  # فقط اختلاف دو قیمت معتبر، بدون توقف اتصال مشترک
+    "price_changed",  # اختلاف قیمت یا نبود قیمت یک گزینه پس از احراز نشست، بدون توقف اتصال مشترک
     "claimed",
     "limited",
     "expired",
