@@ -299,3 +299,58 @@ def test_market_resources_and_private_sockets(tmp_path: Path) -> None:
         if name in ("api", "bot"):
             assert mounts["/run/starino-market"]["read_only"]
             assert "/run/session" not in mounts
+
+
+def test_system_units_in_an_offline_root(tmp_path: Path) -> None:
+    """Parse the deployed unit files, including system-only DynamicUser and socket settings."""
+    analyze = shutil.which("systemd-analyze")
+    if not analyze or not Path("/run/systemd").is_dir():
+        pytest.skip("Requires a systemd runtime directory for the offline verifier")
+    units = tmp_path / "usr/lib/systemd/system"
+    units.mkdir(parents=True)
+    files = [
+        "operations/starino-backup.timer",
+        "operations/starino-backup.service",
+        "fragment_signer/starino-customer-device.socket",
+        "fragment_signer/starino-customer-device.service",
+        "fragment_live/starino-market-runtime.service",
+    ]
+    for unit in files:
+        shutil.copyfile(ROOT / "deploy" / unit, units / Path(unit).name)
+    for name in (
+        "sysinit",
+        "basic",
+        "local-fs",
+        "sockets",
+        "timers",
+        "shutdown",
+        "network-online",
+        "multi-user",
+        "time-set",
+        "time-sync",
+    ):
+        (units / (name + ".target")).write_text(
+            "[Unit]\nDescription=Offline target\nDefaultDependencies=no\n"
+        )
+    # Only the presence and execute bit are needed. Never install or invoke a service.
+    for executable in (
+        "opt/starino-customer-device/env/bin/python",
+        "usr/local/sbin/starino-backup",
+        "usr/bin/install",
+    ):
+        path = tmp_path / executable
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _executable(path, "exit 1")
+    subprocess.run(
+        [
+            analyze,
+            "--root=" + str(tmp_path),
+            "--man=no",
+            "--generators=no",
+            "verify",
+            *(Path(name).name for name in files),
+        ],
+        env={"PATH": os.defpath, "LC_ALL": "C"},
+        timeout=15,
+        check=True,
+    )
