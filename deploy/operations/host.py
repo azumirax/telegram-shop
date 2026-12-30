@@ -121,7 +121,8 @@ class Host:
         config = json.loads(INPUT.read_bytes())
         root = Path(config["root"])
         protect(root)
-        protect(root / ".env", private=True)
+        if (root / ".env").exists() or (root / ".env").is_symlink():
+            protect(root / ".env", private=True)
         if Path.cwd() != root or not re.fullmatch(
             "[a-z0-9][a-z0-9_-]{0,62}", config["project"]
         ):
