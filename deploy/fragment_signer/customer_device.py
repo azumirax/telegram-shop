@@ -124,6 +124,11 @@ def execute(query: dict[str, object]) -> dict[str, object]:
     return {"packet": base64.b64encode(packet).decode("ascii")}
 
 
+def _state_directories(value: str) -> bool:
+    # systemd may sort the two paths. Never accept missing or extra roots.
+    return value in (f"{key_vault._STATE}:{_MARKS}", f"{_MARKS}:{key_vault._STATE}")
+
+
 async def main() -> None:
     logging.disable(logging.CRITICAL)
     os.umask(0o077)
@@ -133,7 +138,7 @@ async def main() -> None:
         and len(sys.argv) == 1
         and os.geteuid() != 0
         and resource.getrlimit(resource.RLIMIT_CORE)[0] == 0
-        and os.environ["STATE_DIRECTORY"] == f"{key_vault._STATE}:{_MARKS}"
+        and _state_directories(os.environ["STATE_DIRECTORY"])
         and Path(os.environ["CREDENTIALS_DIRECTORY"]) == _CREDS
         and os.environ["LISTEN_FDS"] == "1"
         and int(os.environ["LISTEN_PID"]) == os.getpid(),

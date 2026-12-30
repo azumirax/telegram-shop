@@ -315,7 +315,12 @@ class Host:
         ):
             self.require_owner()
         # Pick ONE execution method before writing. Never retry a write after a timeout.
-        active = self.processes().get("api", ("", ""))[0] == "running"
+        # A second interpreter in the live API's 320 MiB cgroup can kill it.
+        # Use the existing short-lived command path on bounded deployments.
+        active = (
+            not (self.market or self.retained_env)
+            and self.processes().get("api", ("", ""))[0] == "running"
+        )
         args = (
             ("exec", "-T")
             if active

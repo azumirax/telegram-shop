@@ -119,6 +119,13 @@ class Contract(unittest.IsolatedAsyncioTestCase):
             await market_rpc.wait_database(shop)
         self.assertEqual(check.await_count, 2)
 
+    def test_exact_systemd_state_directories(self) -> None:
+        a, b = str(customer_device.key_vault._STATE), str(customer_device._MARKS)
+        for value in (f"{a}:{b}", f"{b}:{a}"):
+            self.assertTrue(customer_device._state_directories(value))
+        for value in (a, b, f"{a}:{a}", f"{a}:{b}:/tmp", f"{a}:{b}/.."):
+            self.assertFalse(customer_device._state_directories(value))
+
     async def test_device_check_is_not_signing_permission(self) -> None:
         with (
             patch.object(customer_device.key_vault, "_run"),

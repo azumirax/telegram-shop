@@ -6,6 +6,7 @@ import os
 import re
 import runpy
 import subprocess
+import sys
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -792,3 +793,22 @@ def test_supply_report_filters_private_text(
         )
     )
     assert "private-user" not in out
+
+
+def test_bounded_host_keeps_admin_outside_live_api(host: Host) -> None:
+    with (
+        patch.object(Host, "processes", return_value={"api": ("running", "healthy")}),
+        patch.object(Host, "command", return_value=b'{"ok":true}') as cmd,
+    ):
+        replace(host, market=True).rpc("sales_admin", {"action": "control"})
+        assert cmd.call_args.args[:4] == ("run", "--rm", "--no-deps", "--pull")
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys, app.ops_private, app.sales_admin; assert 'aiogram' not in sys.modules",
+        ],
+        cwd=Path(__file__).resolve().parents[1],
+        check=True,
+        timeout=25,
+    )
