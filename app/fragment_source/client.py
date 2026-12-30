@@ -396,7 +396,12 @@ class UnsignedClient:
     async def _resolve(
         self, product: Product, telegram_id: int | None = None, *, myself: bool = False
     ) -> str:
-        token, _ = await self._recipient(product, telegram_id, myself=myself)
+        token, found = await self._recipient(product, telegram_id, myself=myself)
+        # در مسیر مشتری نشان عددی اولیه در بررسی دوباره نیز باید حضور داشته باشد.
+        if getattr(self._intents, "customer_orders", False) is True and (
+            telegram_id is None or not {"telegram_id", "recipient_id"} & found.keys()
+        ):
+            raise Unavailable("recipient")
         return token
 
     async def resolve_customer(self, product: Product) -> tuple[str, int]:
