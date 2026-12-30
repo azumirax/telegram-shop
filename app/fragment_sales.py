@@ -242,11 +242,7 @@ class Sales:
         if action.scope:
             action.scope.require(self.sandbox)
         if self.customer_owner:
-            if (
-                not action.scope
-                or profile.trial != self.sandbox
-                or not profile.eligible
-            ):
+            if not action.scope or profile.trial != self.sandbox:
                 raise PermissionError
         elif not profile.trial or not self.sandbox:
             raise PermissionError
@@ -485,6 +481,9 @@ class Sales:
         self, action: CustomerAction, key: UUID, *, proposal: Proposal | None = None
     ) -> Stage:
         self.authorize(action)
+        # نمایش قیمت اجازهٔ خرج نیست. هویت در تراکنش برداشت دوباره خوانده شده است.
+        if not action.profile.eligible:
+            raise PermissionError
         sale = await self.read(action, key)
         if sale.order.state != Stage.QUOTED:
             return sale.order.state

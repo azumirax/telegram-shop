@@ -1101,19 +1101,13 @@ class CustomerFlow:
             if d.page == "ton" and not show_ton:
                 return service_customer.unavailable(app, "sv_blocked")
             extra = []
-            if (
-                market
-                and d.page in {"services", "orders"}
-                and (enabled or d.page == "orders")
+            if market and (
+                d.page == "services"
+                and enabled
+                or d.page == "orders"
+                and a.profile.eligible
             ):
-                if not a.profile.eligible and d.page == "services":
-                    v = heading(app, "pay_confirm_phone")
-                    screen.add(v, "verify_phone")
-                    return screen.back(v)
-                if a.profile.eligible:
-                    extra = await fragment_customer.menu_rows(
-                        a, app, d.page, customer=True
-                    )
+                extra = await fragment_customer.menu_rows(a, app, d.page, customer=True)
             if trial_services and d.page in {"services", "orders"}:
                 legacy = await fragment_customer.menu_rows(a, app, d.page)
                 if market:

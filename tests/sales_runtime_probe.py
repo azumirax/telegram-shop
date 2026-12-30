@@ -5,14 +5,18 @@ import os
 import secrets
 from contextlib import nullcontext
 from dataclasses import asdict
+from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock, patch
 from uuid import UUID, uuid4
 
 from aiogram import Bot, Dispatcher
+from aiogram.types import Contact, Message, PhotoSize, Update
 from fragment_customer_probe import FAST, NEW, Cache, Customer, configure
 from fragment_market_probe import DEST, TARGET, Local
 from pydantic import SecretStr
+from receipt_flow_probe import _WHITE
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -31,7 +35,7 @@ from app.private_data import PrivateData
 from app.providers import Providers
 from app.rules import Method, load_policy, write_rules
 from app.sales_admin import command
-from app.sms_ir import SmsPolicy
+from app.sms_ir import SmsClient, SmsPolicy
 
 STAFF = FAST + 100
 
@@ -90,11 +94,6 @@ async def exercise(engine: AsyncEngine) -> None:
             text(
                 "UPDATE shop.providers SET enabled=true,last_test_result='ok' WHERE name='sms'"
             )
-        )
-        await db.execute(
-            text("""UPDATE shop.customers SET phone_suffix='0000',phone_digest=:phone,verified_at=clock_timestamp()
-            WHERE user_id=:buyer"""),
-            {"phone": secrets.token_bytes(32), "buyer": FAST},
         )
     local = Local(engine)
     local.lost = False
@@ -162,6 +161,23 @@ async def exercise(engine: AsyncEngine) -> None:
     buyer = Customer(engine, FAST, secret, False, shop=shop)
     buyer.index = 200
 
+    sms = AsyncMock(return_value="sent")
+
+    async def submit(**kwargs: Any) -> None:
+        buyer.index += 1
+        await buyer.feed(
+            Update(
+                update_id=buyer.index,
+                message=Message(
+                    message_id=buyer.index,
+                    date=datetime.now(UTC),
+                    chat=buyer.chat,
+                    from_user=buyer.user,
+                    **kwargs,
+                ),
+            )
+        )
+
     async def polling(dp: Dispatcher, bot: Bot, **kwargs: object) -> None:
         for c in (staff, buyer):
             c.cache = cache
@@ -215,21 +231,96 @@ async def exercise(engine: AsyncEngine) -> None:
                 {"wallet": LIVE_WALLET, "fresh": secrets.token_bytes(32)},
             )
         await mode("limited")
+        buyer.bot.joined = False
+        await buyer.say(BUTTONS["services"].label)
+        assert buyer.dialog.page == "join"
+        buyer.bot.joined = True
+        await buyer.click("check_join")
+        before_credit = await quote(buyer)
+        assert "fg_pay" not in buyer.dialog.issued
         async with Customers(shop, buyer.bot).action(FAST) as a:
-            assert (
-                not a.profile.trial
-                and a.profile.verified_at
-                and not (await wallet.statement(a)).balance
+            assert not a.profile.eligible and not (await wallet.statement(a)).balance
+            try:
+                await boundary.worker().sales.confirm(a, before_credit)
+            except PermissionError:
+                pass
+            else:
+                raise AssertionError
+        await buyer.click("sv_credit")
+        await buyer.click("verify_phone")
+        await submit(
+            contact=Contact(
+                user_id=FAST, phone_number="09000000000", first_name="نمونه"
             )
-        await wallet.manual_credit(
-            shop, NEW, FAST, uuid4(), 150000, uuid4().hex, "واریز ساختگی"
         )
-        live = await quote(buyer)
+        assert buyer.dialog.page == "otp" and sms.await_count == 1
+        assert sms.await_args
+        await buyer.say(sms.await_args.args[1])
+        await buyer.click("card")
+        await buyer.say("150000")
+        await buyer.click("get_card")
+        deposit = buyer.dialog.deposit
+        assert deposit
+        file_id = "test_image"
+        photo = PhotoSize(file_id=file_id, file_unique_id=file_id, width=1, height=1)
+        info = SimpleNamespace(
+            file_unique_id=file_id, file_size=len(_WHITE), file_path="photos/sample.jpg"
+        )
+        with (
+            patch.object(buyer.bot, "get_file", AsyncMock(return_value=info)),
+            patch.object(
+                buyer.bot,
+                "download_file",
+                AsyncMock(
+                    side_effect=lambda path, destination, timeout: destination.write(
+                        _WHITE
+                    )
+                ),
+            ),
+        ):
+            await submit(photo=[photo])
+        async with Customers(shop, buyer.bot).action(FAST) as a:
+            assert not a.profile.trial and a.profile.verified_at
+            assert not (await wallet.statement(a)).balance and not local.sent
+            assert (await wallet.get_deposit(a, deposit)).state == wallet.State.REVIEW
+            rev = await a.db.scalar(
+                text("SELECT revision FROM shop.receipts WHERE deposit_id=:id"),
+                {"id": deposit},
+            )
+        assert (
+            await wallet.review(
+                shop,
+                NEW,
+                FAST,
+                deposit,
+                amount=150000,
+                revision=rev,
+                transfer=uuid4().hex,
+                reason="تطبیق ساختگی",
+                bank_amount=150000,
+                matched=True,
+                resolved=False,
+            )
+            == wallet.State.SETTLED
+        )
+        await buyer.click("track")
+        await buyer.click("sv_resume")
+        await buyer.click("sv_quote")
+        live = buyer.key
+        assert live != before_credit
         assert "آزمایشی" not in buyer.bot.body and not local.sent
         await buyer.click("fg_pay")
         await delivered(live)
         report = await fragment_api.report(shop, NEW)
-        assert not report["trial"] and len(cast(list[Any], report["orders"])) == 1
+        assert not report["trial"]
+        assert {i["id"]: i["state"] for i in cast(list[Any], report["orders"])} == {
+            str(live): "delivered",
+            str(before_credit): "cancelled",
+        }
+        await buyer.say(BUTTONS["orders"].label)
+        await buyer.click("fg_history")
+        await buyer.say(str(live))
+        assert buyer.dialog.service_step == "receipt" and str(live) in buyer.bot.body
         await mode("public")
         await mode("test")
         async with engine.begin() as db:
@@ -257,6 +348,7 @@ async def exercise(engine: AsyncEngine) -> None:
         print("ورودی اصلی، دو دامنه، مدیر، لغو، شارژ، تأمین و تسویه موفق")
 
     with (
+        patch.object(SmsClient, "send_status", sms),
         patch.object(startup, "Settings", return_value=settings),
         patch.object(Settings, "engine", return_value=engine),
         patch.object(startup, "Redis", return_value=nullcontext(cache)),

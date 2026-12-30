@@ -492,6 +492,11 @@ class Flow:
             )
             line(v, app, "sv_shortfall", amount=money(order.total - funds, app))
             return _buttons(v, app, "sv_credit", "sv_edit", "sv_cancel")
+        if not self.a.profile.eligible:
+            self.d.service_step = "short"
+            v = heading(app, "pay_confirm_phone")
+            table(v, app, ("sv_amount", money(order.total, app)))
+            return _buttons(v, app, "sv_credit", "sv_edit", "sv_cancel")
         self.d.service_step = "quote"
         v = heading(app, "sv_invoice", title=phrase(app, "fn_" + item.kind).plain)
         _details(v, app, item)
