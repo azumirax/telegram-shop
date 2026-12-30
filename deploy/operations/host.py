@@ -349,7 +349,7 @@ class Host:
                         raw, buf = buf.split(b"\n", 1)
                         line = raw.rstrip(b"\r")
                         if prompt and line == prompt.encode():
-                            say(prompt, "warn")
+                            say(prompt, "warn", raw_tty=True)
                             prompt = None
                         for key in allowed:
                             if line == RESULTS[key].encode():
@@ -360,12 +360,12 @@ class Host:
                     or prompt
                 ):
                     raise Unavailable
-                say(RESULTS[seen], "ok")
             finally:
                 if child.poll() is None:
                     child.kill()
                 # Restore echo and input handling even if the Docker client timed out.
                 termios.tcsetattr(0, termios.TCSAFLUSH, previous_tty)
+        say(RESULTS[seen], "ok")
 
     def operate(self, service: str, action: str, *, recreate: bool = False) -> None:
         self.require_owner()

@@ -187,12 +187,19 @@ def screen() -> Screen:
     return Screen(min(80, max(34, width)) - 1, color)
 
 
-def say(message: str, tone: str = "") -> None:
+def say(message: str, tone: str = "", *, raw_tty: bool = False) -> None:
     view = screen()
     wrapped = "\n".join(
         textwrap.fill(line, view.width) for line in message.splitlines()
     )
-    print(view.paint(wrapped, tone) if tone else wrapped)
+    # Docker can put its controlling TTY in raw mode during hidden input.
+    if raw_tty:
+        wrapped = wrapped.replace("\n", "\r\n")
+    print(
+        view.paint(wrapped, tone) if tone else wrapped,
+        end="\r\n" if raw_tty else "\n",
+        flush=True,
+    )
 
 
 def select(options: Collection[str], *, refresh: bool = False) -> str:

@@ -501,10 +501,19 @@ def test_only_ready_product_and_policy_version_confirmed(
     assert "Ready now - Premium" in visible and "No reliable delivery check" in visible
 
 
+@pytest.mark.parametrize(
+    ("action", "result"),
+    [("status", "active"), ("activate", "activate"), ("revoke", "revoke")],
+)
 def test_history_and_device_only_show_known_labels(
-    host: Host, capsys: pytest.CaptureFixture[str]
+    host: Host, capsys: pytest.CaptureFixture[str], action: str, result: str
 ) -> None:
-    from app.owner_console import RESULTS
+    from app.owner_console import PROMPTS, RESULTS
+
+    prompt = PROMPTS.get(action, "").encode()
+    packet = (
+        b"private\x1b[31m\r\n" + prompt + b"\r\n" + RESULTS[result].encode() + b"\r\n"
+    )
 
     secure.audit(host.state, "private", "private")
     secure.audit(host.state, "backup_timer", "unconfirmed")
@@ -521,18 +530,17 @@ def test_history_and_device_only_show_known_labels(
         patch("deploy.operations.host.select.select", return_value=([1], [], [])),
         patch(
             "deploy.operations.host.os.read",
-            side_effect=[
-                b"private\x1b[31m\r\n" + RESULTS["active"].encode() + b"\r\n",
-                b"",
-            ],
+            side_effect=[packet[:22], packet[22:], b""],
         ),
     ):
         launch.return_value.__enter__.return_value.wait.return_value = 0
-        replace(host, device=True).device_action("status")
+        replace(host, device=True).device_action(action)
     visible = capsys.readouterr().out
     assert visible.isascii() and "\x1b" not in visible and "private" not in visible
     restore_tty.assert_called_once()
-    assert "Backup timer" in visible and RESULTS["active"] in visible
+    assert "Backup timer" in visible and RESULTS[result] in visible
+    if prompt:
+        assert PROMPTS[action] in visible
 
 
 def test_every_submenu_uses_simple_safe_english_at_40_columns(
@@ -579,3 +587,21 @@ def test_preview_uses_current_console_without_live_reads() -> None:
 
     with patch.object(Host, "snapshot", side_effect=AssertionError):
         assert render() == OUTPUT.read_text(encoding="utf-8")
+
+
+def test_hidden_device_prompt_flushes_and_returns_to_column_one() -> None:
+    output = io.StringIO()
+    with (
+        patch("sys.stdout", output),
+        patch.object(output, "flush") as flush,
+        patch(
+            "deploy.operations.display.screen", return_value=display.Screen(39, False)
+        ),
+    ):
+        display.say(
+            "Type REVOKE to cancel the owner key, sessions and open request.",
+            "warn",
+            raw_tty=True,
+        )
+    flush.assert_called_once()
+    assert output.getvalue().count("\r\n") == 2
