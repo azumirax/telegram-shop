@@ -2,6 +2,7 @@
 
 import io
 import json
+import runpy
 import subprocess
 from dataclasses import replace
 from pathlib import Path
@@ -361,3 +362,16 @@ def test_market_roles_need_dedicated_setup_and_revocation(host: Host) -> None:
         "compose.market.yaml" in market.compose
         and "compose.market.yaml" not in host.compose
     )
+
+
+def test_private_timer_must_be_able_to_access_python() -> None:
+    installer = Path(__file__).resolve().parents[1] / "scripts/install-operations.py"
+    check = runpy.run_path(str(installer))["check_interpreter"]
+    path = Path("/opt/fixture/.venv/bin/python")
+    with (
+        patch.object(Path, "resolve", return_value=Path("/root/.local/python")),
+        pytest.raises(PermissionError),
+    ):
+        check(path)
+    with patch.object(Path, "resolve", return_value=Path("/usr/bin/python3.12")):
+        check(path)

@@ -29,6 +29,15 @@ def protect(path: Path, *, private: bool = False) -> None:
             raise PermissionError
 
 
+def check_interpreter(path: Path) -> None:
+    # The timer has ProtectHome and PrivateTmp. A working interactive venv
+    # can still point to an inaccessible uv-managed interpreter.
+    target = path.resolve(strict=True)
+    for hidden in ("/root", "/home", "/run/user", "/tmp", "/var/tmp"):
+        if target.is_relative_to(hidden):
+            raise PermissionError
+
+
 def validate(root: Path, opts: argparse.Namespace) -> dict[str, object]:
     if os.geteuid() != 0 or not re.fullmatch(r"/opt/[a-zA-Z0-9_./-]+", str(root)):
         raise PermissionError
@@ -36,6 +45,7 @@ def validate(root: Path, opts: argparse.Namespace) -> dict[str, object]:
         raise ValueError
     protect(root)
     protect(root / ".env", private=True)
+    check_interpreter(root / ".venv/bin/python")
     # Never execute user-writable code (including dependencies) with elevated privileges.
     for name in ("app", "deploy", ".venv", "scripts", "compose.yaml", ".git"):
         path = root / name
