@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from . import retained
 from .display import MODES, PHASES, Snapshot, say
 from .secure import actor, private_terminal
 
@@ -89,21 +90,32 @@ def protect(path: Path, *, private: bool = False) -> None:
 def verify_project(root: Path, project: str, *, timeout: float = 25) -> None:
     if not re.fullmatch("[a-z0-9][a-z0-9_-]{0,62}", project):
         raise ValueError
-    dirs = run(
-        root,
-        [
-            DOCKER,
-            "ps",
-            "-a",
-            "--filter",
-            f"label=com.docker.compose.project={project}",
-            "--format",
-            '{{.Label "com.docker.compose.project.working_dir"}}',
-        ],
-        timeout=timeout,
-    )
-    if not dirs or any(path != bytes(root) for path in dirs.splitlines()):
+    rows = run(root, retained.processes(project), timeout=timeout)
+    if not rows:
         raise Unavailable
+    others = []
+    for line in rows.splitlines():
+        parts = line.split(b"\t")
+        if len(parts) != 3:
+            raise Unavailable
+        if parts[2] != bytes(root):
+            others.append(line)
+    if others:
+        if project != retained.PROJECT:
+            raise Unavailable
+        try:
+            protect(INPUT, private=True)
+            config = json.loads(INPUT.read_bytes())
+            kept = config["retained"]
+            if (
+                config["project"] != project
+                or config["root"] != str(root)
+                or retained.fingerprints(b"\n".join(others), Path(kept["base"]))
+                != kept["services"]
+            ):
+                raise Unavailable
+        except (KeyError, ValueError, OSError, TypeError):
+            raise Unavailable from None
 
 
 @dataclass(frozen=True)
@@ -115,6 +127,8 @@ class Host:
     https: bool
     device: bool
     market: bool = False
+    retained_env: str = ""
+    retained_device: Path | None = None
 
     @classmethod
     def installed(cls, *, timer: bool) -> "Host":
@@ -135,6 +149,19 @@ class Host:
         owner = uid in (0, config["owner"])
         if not owner and (timer or uid != config["observer"]):
             raise PermissionError
+        env, directory = "", None
+        if kept := config.get("retained"):
+            if (
+                config["project"] != retained.PROJECT
+                or config["market"]
+                or os.path.lexists(root / ".env")
+            ):
+                raise PermissionError
+            base = Path(kept["base"])
+            env = retained.environment(
+                base, config["owner"], kept["env"], kept["commit"]
+            )
+            directory = retained.device(base)
         return cls(
             root,
             STATE,
@@ -143,6 +170,8 @@ class Host:
             config["https"],
             config["device"],
             config["market"],
+            env,
+            directory,
         )
 
     @property
@@ -161,6 +190,8 @@ class Host:
             prefix += ["-f", "deploy/https.yaml"]
         if self.device:
             prefix += ["-f", "deploy/device.yaml"]
+        if self.retained_env:
+            prefix += ["--env-file", self.retained_env, "-f", "deploy/retained.yaml"]
         if self.market:
             prefix += [
                 "-f",
@@ -293,7 +324,7 @@ class Host:
         ):
             raise PermissionError
         self.verify_project()
-        directory = self.root.parent / "shop-phase5-device"
+        directory = self.retained_device or self.root.parent / "shop-phase5-device"
         if (
             directory.resolve(strict=True) != directory
             or directory.stat().st_mode & 0o077
@@ -412,6 +443,8 @@ class Host:
         ):
             raise Unavailable("stop_sales")
         if recreate:
+            if self.retained_env and service == "panel-proxy":
+                raise PermissionError
             if action != "start" or service not in ("api", "bot", "panel-proxy"):
                 raise ValueError
             args = [

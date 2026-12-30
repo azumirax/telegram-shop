@@ -52,7 +52,7 @@ def test_offline_menu_stops_without_restarting_api(
         assert root == host.root
         calls.append(args)
         if args[1] == "ps":
-            return bytes(root) + b"\n"
+            return b"1" * 64 + b"\tapi\t" + bytes(root) + b"\n"
         if "ps" in args:
             return b'{"Project":"isolated","Service":"api","State":"exited"}\n'
         assert args[-1] == "app.sales_admin"
@@ -400,7 +400,7 @@ def test_local_snapshot_bounded_and_read_only(host: Host) -> None:
     ]:
         with patch(
             "deploy.operations.host.run",
-            side_effect=[bytes(host.root), processes, data],
+            side_effect=[b"1" * 64 + b"\tapi\t" + bytes(host.root), processes, data],
         ) as read:
             assert host.snapshot() == expected
             assert sum(call.kwargs["timeout"] for call in read.call_args_list) <= 2
@@ -605,3 +605,69 @@ def test_hidden_device_prompt_flushes_and_returns_to_column_one() -> None:
         )
     flush.assert_called_once()
     assert output.getvalue().count("\r\n") == 2
+
+
+def test_retained_projects_reject_container_substitution(
+    host: Host, tmp_path: Path
+) -> None:
+    from deploy.operations import retained
+
+    base = Path("/home/demo/shop-phase5-ui-abcdef1")
+    rows = b"\n".join(
+        str(i).encode() * 64 + b"\t" + name.encode() + b"\t/home/demo/old-shop"
+        for i, name in enumerate(sorted(retained.SERVICES), 1)
+    )
+    project = retained.PROJECT
+    record = tmp_path / "pin"
+    record.write_text(
+        json.dumps(
+            {
+                "root": str(host.root),
+                "project": project,
+                "retained": {
+                    "base": str(base),
+                    "services": retained.fingerprints(rows, base),
+                },
+            }
+        )
+    )
+    with (
+        patch("deploy.operations.host.INPUT", record),
+        patch("deploy.operations.host.protect"),
+    ):
+        with patch("deploy.operations.host.run", return_value=rows):
+            verify_project(host.root, project)
+        for invalid in (
+            rows.replace(b"1" * 64, b"a" * 64),
+            rows.replace(b"old-shop", b"other-shop"),
+            rows + b"\n" + rows,
+        ):
+            with (
+                patch("deploy.operations.host.run", return_value=invalid),
+                pytest.raises(Unavailable),
+            ):
+                verify_project(host.root, project)
+
+
+def test_retained_env_is_frozen_and_read_only() -> None:
+    from hashlib import sha256
+
+    from deploy.operations import retained
+
+    base = Path("/home/demo/shop-phase5-ui-abcdef1")
+    raw = b"SHOP_ENVIRONMENT=staging\n"
+    with (
+        patch.object(retained, "read", return_value=raw),
+        patch.object(
+            retained, "device", return_value=base.parent / "shop-phase5-device"
+        ),
+    ):
+        with pytest.raises(PermissionError):
+            retained.environment(base, 11, "0" * 64, "1" * 40)
+        path = retained.environment(base, 11, sha256(raw).hexdigest(), "1" * 40)
+        try:
+            assert Path(path).read_bytes().startswith(raw)
+            with pytest.raises(OSError):
+                os.write(int(Path(path).name), b"changed")
+        finally:
+            os.close(int(Path(path).name))

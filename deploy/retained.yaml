@@ -1,0 +1,26 @@
+# Upgrade of an existing staging project. Only the two apps and migration change.
+x-app: &app
+  image: ${STARINO_STAGING_IMAGE:?}
+  cpus: 0.80
+  pids_limit: 64
+
+services:
+  api:
+    <<: *app
+    mem_limit: 320m
+    memswap_limit: 320m
+    volumes:
+      - type: bind
+        source: ${STARINO_STAGING_DEVICE:?}
+        target: /run/shop-device
+        read_only: true
+        bind:
+          create_host_path: false
+  bot:
+    <<: *app
+    mem_limit: 288m
+    memswap_limit: 288m
+  migrate:
+    <<: *app
+    mem_limit: 256m
+    memswap_limit: 256m

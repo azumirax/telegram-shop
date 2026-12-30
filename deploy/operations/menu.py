@@ -263,6 +263,12 @@ def environment(host: Host) -> None:
             credentials.resume(host)
         say("Settings match. Check service status.", "ok")
         return
+    if host.retained_env:
+        say(
+            "The previous installation owns these settings. Arrange a private migration first.",
+            "warn",
+        )
+        return
     raw, values = credentials.read(host.root / ".env")
     names = {
         k: v

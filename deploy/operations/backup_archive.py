@@ -182,9 +182,9 @@ def _stream(args: list[str], output: IO[bytes]) -> str:
                 process.kill()
 
 
-def _settings(root: Path) -> bytes:
+def _settings(root: Path, env: Path | None = None) -> bytes:
     # خواندن بدون بسط متغیرها و بدون کپی فایل یا مجوزهای انتشار
-    values = dotenv_values(root / ".env", interpolate=False)
+    values = dotenv_values(env or root / ".env", interpolate=False)
     selected = {
         k: v
         for k, pattern in _CONFIG.items()
@@ -195,10 +195,11 @@ def _settings(root: Path) -> bytes:
     return json.dumps(selected, sort_keys=True).encode()
 
 
-def _device(root: Path) -> bytes:
+def _device(root: Path, location: Path | None = None) -> bytes:
     # همان قفل app.owner_console. نه symlink و نه فایل دیگری در پوشه خوانده نمی‌شود.
     directory = os.open(
-        root.parent / "shop-phase5-device", os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW
+        location or root.parent / "shop-phase5-device",
+        os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW,
     )
     try:
         fcntl.flock(directory, fcntl.LOCK_SH | fcntl.LOCK_NB)
@@ -244,12 +245,20 @@ def _pack(stream: IO[bytes], root: Path, project: str, compose: list[str]) -> No
         for name in files
     ):
         raise ValueError
-    settings = _settings(root)
+    location = env = None
+    if "deploy/retained.yaml" in compose:
+        env = Path(compose[compose.index("--env-file") + 1])
+        location = Path(
+            dotenv_values(env, interpolate=False)["STARINO_STAGING_DEVICE"] or ""
+        )
+        if not location.is_absolute() or location.resolve(strict=True) != location:
+            raise PermissionError
+    settings = _settings(root, env)
     parts = {"settings.json": hashlib.sha256(settings).hexdigest()}
     with ZipFile(stream, "w") as archive:
         archive.writestr("settings.json", settings)
         if any(Path(x).name == "device.yaml" for x in compose):
-            blob = _device(root)
+            blob = _device(root, location)
             archive.writestr("owner.bin", blob)
             parts["owner.bin"] = hashlib.sha256(blob).hexdigest()
         for name, args in (

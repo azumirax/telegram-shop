@@ -243,8 +243,6 @@ def test_market_resources_and_private_sockets(tmp_path: Path) -> None:
         "SHOP_DATA_KEY": "d" * 64,
         "SHOP_OWNER_ID": "101",
         "SHOP_PANEL_ORIGIN": "https://panel.invalid",
-        "MARKET_EVIDENCE_UID": "10202",
-        "MARKET_EVIDENCE_PUBLIC_KEY": "e" * 64,
         "MARKET_FEE_CAP_NANO": "10000000",
         "CONNECT_UID": "10201",
         "REVISION": "temporary",

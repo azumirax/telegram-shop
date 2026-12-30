@@ -51,7 +51,14 @@ def validate(root: Path, opts: argparse.Namespace) -> dict[str, object]:
     if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,62}", opts.project):
         raise ValueError
     protect(root)
-    protect(root / ".env", private=True)
+    if not opts.retain_staging:
+        protect(root / ".env", private=True)
+    elif (
+        os.path.lexists(root / ".env")
+        or opts.market
+        or not (opts.device and opts.https)
+    ):
+        raise PermissionError
     check_interpreter(root / ".venv/bin/python")
     # Never execute user-writable code (including dependencies) with elevated privileges.
     for name in ("app", "deploy", ".venv", "scripts", "compose.yaml", ".git"):
@@ -71,7 +78,7 @@ def validate(root: Path, opts: argparse.Namespace) -> dict[str, object]:
     observer = pwd.getpwnam(opts.observer).pw_uid if opts.observer else None
     if observer in (0, owner):
         raise ValueError
-    return {
+    config: dict[str, object] = {
         "root": str(root),
         "project": opts.project,
         "owner": owner,
@@ -80,6 +87,14 @@ def validate(root: Path, opts: argparse.Namespace) -> dict[str, object]:
         "device": opts.device,
         "market": opts.market,
     }
+    if opts.retain_staging:
+        sys.path.insert(0, str(root))
+        from deploy.operations import retained
+
+        if opts.project != retained.PROJECT or not owner:
+            raise PermissionError
+        config["retained"] = retained.pin(Path(opts.retain_staging), root, owner)
+    return config
 
 
 def put(path: Path, data: bytes, mode: int) -> None:
@@ -231,6 +246,14 @@ def publish(root: Path, opts: argparse.Namespace, config: dict[str, object]) -> 
                 b"CapabilityBoundingSet=\n",
                 b"CapabilityBoundingSet=CAP_DAC_READ_SEARCH\n",
             )
+        if ext == "service" and isinstance(kept := config.get("retained"), dict):
+            # Keep the rest of /home hidden. Only the two original inputs are read-only.
+            unit = unit.replace(
+                b"ProtectHome=yes",
+                (
+                    f"ProtectHome=tmpfs\nBindReadOnlyPaths={kept['base']}/.env {kept['device']}"
+                ).encode(),
+            )
         files[UNITS / name] = (unit, 0o644)
     config["files"] = {p.name: digest(data) for p, (data, _) in files.items()}
     target = CONFIG / "install.json"
@@ -295,6 +318,7 @@ def main() -> int:
     parser.add_argument("--project", required=True)
     parser.add_argument("--owner", required=True)
     parser.add_argument("--observer")
+    parser.add_argument("--retain-staging", metavar="PREVIOUS_ROOT")
     for option in ("https", "device", "market"):
         parser.add_argument("--" + option, action="store_true")
     opts = parser.parse_args()
@@ -304,7 +328,7 @@ def main() -> int:
     except BlockingIOError:
         print("Another task is running. Try again later.")
         return 1
-    except (OSError, KeyError, TypeError, ValueError, subprocess.CalledProcessError):
+    except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError):
         print("Install failed. Check permissions, accounts, Python and existing files.")
         return 1
     print("Installed. Open a private terminal and type starino.")
