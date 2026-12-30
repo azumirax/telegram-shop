@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import time
+from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from pathlib import Path
 
@@ -26,6 +27,7 @@ from app.fragment_source.session import Answer, Challenge, Identity, ServerSessi
 from app.fragment_source.transport import Wire
 from app.fragment_source.vault import Vault, _credential
 from app.private_data import PrivateData
+from app.sales_mode import require_running
 from app.shop import Shop
 from deploy.fragment_live import PREMIUM_REVIEW, bridge
 from deploy.fragment_live.console import SOCKET, Console
@@ -38,6 +40,28 @@ _MAX_NANO = 2**63 - 1
 
 def _ton(nano: int) -> str:
     return f"{nano // 10**9}.{nano % 10**9:09d}".rstrip("0").rstrip(".")
+
+
+def _customer_error(stage: str, reason: str) -> str:
+    if reason in ("limited", "blocked"):
+        return "Access restricted. Check Fragment before trying again."
+    if reason in ("offline", "server"):
+        return "Connection failed. Check the network."
+    if stage in ("signer", "v5r1"):
+        return "Wallet check failed. Check the signer and TON service."
+    if stage == "account":
+        return "Check the account number and wallet app."
+    if stage == "username":
+        return "Check the public Telegram username."
+    if reason == "changed" and stage == "setup":
+        return "Session already active. Use Check."
+    if stage in ("wallet_approval", "wallet_verification"):
+        return "Wallet login failed. Check the wallet and use a new QR code."
+    if stage in ("telegram_approval", "fragment_login"):
+        return "Login failed. Check the Telegram account."
+    if reason in ("expired", "session"):
+        return "Session unavailable. Sign in again."
+    return "Check failed. Review service status."
 
 
 async def _amount(
@@ -101,7 +125,10 @@ class Runtime:
                 shop.trial_owner_id,
             )
         )
-        self.notices = ConnectionNotices(shop)
+        self.notices = ConnectionNotices(shop, customer=customer is not None)
+        self.inspection: Callable[[str | None], Awaitable[dict[str, object]]] | None = (
+            None
+        )
         self.lock = asyncio.Lock()
         self.profile: Profile | None = None
         self.monitor: Monitor | None = None
@@ -141,7 +168,13 @@ class Runtime:
             await console.ask("Numeric Telegram ID of the dedicated Fragment account")
         )
         _validate_user_id(user)
-        address = await console.ask("Public address of the V5R1 purchase wallet")
+        if self.intents.customer_orders:
+            from deploy.fragment_live.market_rpc import purchase_wallet
+
+            self.stage = "signer"
+            address, _ = await purchase_wallet()
+        else:
+            address = await console.ask("Public address of the V5R1 purchase wallet")
         app = await console.ask("Choose a wallet app from " + ", ".join(bridge.BRIDGES))
         if app not in bridge.BRIDGES:
             raise Unavailable("session")
@@ -168,7 +201,12 @@ class Runtime:
             answer = await bridge.connect(
                 subject.wire, challenge, session.payer, profile.wallet, console.qr
             )
-            await console.send("پاسخ کیف دریافت شد", "clear")
+            await console.send(
+                "Wallet replied. Checking proof."
+                if self.intents.customer_orders
+                else "پاسخ کیف دریافت شد",
+                "clear",
+            )
             self.stage = "wallet_verification"
             device = answer.device
             return answer
@@ -178,7 +216,12 @@ class Runtime:
             result = await telegram(
                 subject.wire, profile.identity.telegram_id, console.qr
             )
-            await console.send("پاسخ امضاشده تلگرام تایید شد", "clear")
+            await console.send(
+                "Telegram login verified."
+                if self.intents.customer_orders
+                else "پاسخ امضاشده تلگرام تایید شد",
+                "clear",
+            )
             self.stage = "fragment_login"
             subject.oauth_verified = True
             return result
@@ -329,8 +372,42 @@ class Runtime:
                 if self.intents.customer_orders
                 else "owner_setup_required"
             )
-        mode = "customer-gated" if self.intents.customer_orders else "off"
+        mode = (
+            "customer-gated"
+            if self.intents.customer_orders and self.shop.production_allowed
+            else "off"
+        )
         return f"{self.monitor.session.connection.state.value} checked={self.last} payments={mode}"
+
+    async def inspect(self, console: Console, *, recipient: bool) -> None:
+        if not self.intents.customer_orders or not self.inspection:
+            raise PermissionError
+        username = None
+        if recipient:
+            if (
+                not self.monitor
+                or self.monitor.session.connection.state != Readiness.READY
+            ):
+                raise Unavailable("session")
+            self.stage = "username"
+            username = (
+                await console.ask("Approved Telegram username (no payment)")
+            ).removeprefix("@")
+            Product("stars", username, 50)
+        self.stage = "inspection"
+        result = await self.inspection(username)
+        if not recipient:
+            await console.send(json.dumps(result, allow_nan=False), "ok")
+            return
+        for option in ("stars", "premium_3", "premium_6", "premium_12"):
+            row = result[option]
+            name = "Stars" if option == "stars" else "Premium"
+            matched = "match" if row["recipient"] is True else "not verified"
+            price = "found" if row["price_nano"] else "unavailable"
+            await console.send(
+                f"{name} {row['units']} - Recipient {matched}. Price {price}."
+            )
+        await console.send("Check complete. No order was placed.", "ok")
 
     async def execute(self, console: Console, action: str) -> None:
         if self.intents.customer_orders and action not in {
@@ -339,6 +416,8 @@ class Runtime:
             "refresh",
             "login",
             "revoke",
+            "inspect",
+            "inspect-user",
         }:
             raise Unavailable("changed")
         if action == "status":
@@ -349,6 +428,11 @@ class Runtime:
             return
         async with self.lock:
             self.stage = "setup"
+            if self.intents.customer_orders:
+                await require_running(self.shop)
+                if action in ("inspect", "inspect-user"):
+                    await self.inspect(console, recipient=action == "inspect-user")
+                    return
             if action == "login" and self.monitor is None:
                 await self.enroll(console)
             if not self.monitor:
@@ -420,7 +504,12 @@ class Runtime:
                 )
             else:
                 raise Unavailable("changed")
-            await console.send(self.status(), "ok")
+            if self.intents.customer_orders:
+                await console.send(
+                    "Session removed." if action == "revoke" else "Session ready.", "ok"
+                )
+            else:
+                await console.send(self.status(), "ok")
 
     async def handle(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
@@ -435,7 +524,10 @@ class Runtime:
             if isinstance(exc, (WalletError, OAuthError, ReviewError)):
                 reason = exc.code
             with suppress(ConnectionError):
-                await console.send(f"stopped {self.stage} {reason}", "failed")
+                if self.intents.customer_orders:
+                    await console.send(_customer_error(self.stage, reason), "failed")
+                else:
+                    await console.send(f"stopped {self.stage} {reason}", "failed")
         finally:
             writer.close()
             with suppress(ConnectionError):
@@ -454,8 +546,11 @@ class Runtime:
             server = await asyncio.start_unix_server(self.handle, SOCKET, limit=65536)
             async with server:
                 while True:
-                    async with self.shop.engine.connect() as db:
-                        await db.execute(text("SELECT 1"))
+                    if self.intents.customer_orders:
+                        await require_running(self.shop)
+                    else:
+                        async with self.shop.engine.connect() as db:
+                            await db.execute(text("SELECT 1"))
                     await asyncio.to_thread(Path("/tmp/monitor").touch)
                     if (
                         self.monitor

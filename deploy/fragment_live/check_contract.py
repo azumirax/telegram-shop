@@ -1,9 +1,12 @@
 """کنترل نرخ مرجع و نشان مصرف، بدون امضا یا تماس با منبع زنده."""
 
 import asyncio
+import io
+import json
+import os
 import tempfile
 import unittest
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, redirect_stdout
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
 from fractions import Fraction
@@ -14,21 +17,226 @@ from unittest.mock import AsyncMock, MagicMock, Mock, patch
 from uuid import uuid4
 
 import httpx
+from pydantic import SecretStr
 from websockets.protocol import State
 
 from app import omniston
 from app.access import AccessPolicy
+from app.fragment_policy import KINDS, OFF, Policy, Version
+from app.fragment_source.connection import Readiness, Unavailable
 from app.omniston import LiveQuote, Offer, Omniston
+from app.private_data import PrivateData
+from app.shop import Shop
 from app.swapwallet import SwapObserver
-from deploy.fragment_signer import customer_device
+from app.ton_sales import Stock
+from deploy.fragment_review import check as samples
+from deploy.fragment_signer import Stop, customer_device
 
-from . import rates
+from . import authority, broker, console, market_rpc, rates, runtime
 
 
 class Contract(unittest.IsolatedAsyncioTestCase):
-    async def test_customer_console_has_no_owner_route(self) -> None:
-        from app.fragment_source.connection import Unavailable
+    async def test_customer_tty_login_prompts_and_private_qr(self) -> None:
+        reader = asyncio.StreamReader()
+        writer = AsyncMock()
+        writer.write = Mock()
+        writer.close = Mock()
+        for entry in [
+            ("ask", "Numeric Telegram ID of the dedicated Fragment account"),
+            ("ask", "Choose a wallet app from " + ", ".join(runtime.bridge.BRIDGES)),
+            ("qr", "tc://?v=2&id=sample&r=sample"),
+            ("clear", "Wallet replied. Checking proof."),
+            ("qr", "https://t.me/oauth?startapp=sample"),
+            ("clear", "Telegram login verified."),
+            ("ok", "Session ready."),
+        ]:
+            reader.feed_data(json.dumps(entry).encode() + b"\n")
+        reader.feed_eof()
+        with (
+            patch.dict(os.environ, SHOP_MARKET_DB_PASSWORD="sample"),
+            patch.object(os, "isatty", return_value=True),
+            patch.object(os, "tcgetpgrp", return_value=os.getpgrp()),
+            patch.object(
+                asyncio, "open_unix_connection", return_value=(reader, writer)
+            ),
+            patch.object(console.getpass, "getpass", side_effect=["123", "tonkeeper"]),
+            patch.object(console.shutil, "get_terminal_size", return_value=(120, 65)),
+            redirect_stdout(io.StringIO()) as output,
+        ):
+            self.assertEqual(await console.client("login"), 0)
+        self.assertEqual(
+            [c.args[0] for c in writer.write.call_args_list],
+            [b"login\n", b"123\n", b"tonkeeper\n", b"displayed\n", b"displayed\n"],
+        )
+        self.assertNotIn("sample", output.getvalue())
+        self.assertIn("Session ready.", output.getvalue())
 
+    async def test_boot_does_not_authorize_payment(self) -> None:
+        env = {
+            "SHOP_ENVIRONMENT": "staging",
+            "SHOP_PRODUCTION_ALLOWED": "false",
+            "SHOP_MARKET_DB_PASSWORD": "x" * 32,
+            "SHOP_DATA_KEY": "ab" * 32,
+            "SHOP_OWNER_ID": "123",
+        }
+        with (
+            patch.dict(os.environ, env, clear=True),
+            patch.object(os, "geteuid", return_value=market_rpc.AUTH_UID),
+            patch.object(os, "umask"),
+            patch.object(market_rpc.logging, "disable"),
+            patch.object(market_rpc, "create_async_engine"),
+            patch.object(authority, "require_running"),
+            patch.object(authority, "request") as device,
+        ):
+            shop, data = market_rpc.production("market_authority")
+            self.assertFalse(shop.production_allowed)
+            service = authority.Authority(shop, data)
+            for action in ("authorize", "check"):
+                with self.assertRaises(Stop):
+                    await service.handle({"action": action})
+            device.assert_not_awaited()
+            await service.handle({"action": "wallet"})
+            device.assert_awaited_once_with(
+                market_rpc.DEVICE, 0, {"action": "wallet"}, seconds=10
+            )
+            os.environ["SHOP_PRODUCTION_ALLOWED"] = "true"
+            with self.assertRaises(PermissionError):
+                market_rpc.production("market_authority")
+            os.environ["SHOP_ENVIRONMENT"] = "production"
+            self.assertTrue(
+                market_rpc.production("market_authority")[0].production_allowed
+            )
+
+        with (
+            patch.object(
+                market_rpc,
+                "require_running",
+                side_effect=[OSError(), PermissionError()],
+            ) as check,
+            patch.object(market_rpc.asyncio, "sleep"),
+            self.assertRaises(PermissionError),
+        ):
+            await market_rpc.wait_database(shop)
+        self.assertEqual(check.await_count, 2)
+
+    async def test_device_check_is_not_signing_permission(self) -> None:
+        with (
+            patch.object(customer_device.key_vault, "_run"),
+            patch.object(customer_device.key_vault, "_systemd_state"),
+            patch.object(
+                customer_device.key_vault,
+                "_credentials",
+                return_value=(None, None, bytes(range(32))),
+            ),
+            patch.object(customer_device, "verify") as verify,
+            patch.dict(os.environ, STARINO_DEVICE_SIGNING="off"),
+        ):
+            self.assertFalse(customer_device.execute({"action": "wallet"})["signing"])
+            for action in ("sign", "check"):
+                with self.assertRaises(Stop):
+                    customer_device.execute({"action": action})
+            verify.assert_not_called()
+            os.environ["STARINO_DEVICE_SIGNING"] = "on"
+            self.assertIn("sender", customer_device.execute({"action": "check"}))
+            verify.assert_not_called()
+
+    async def test_independent_customer_inspection(self) -> None:
+        case = samples.EstimateTest()
+        case.setUp()
+        shop = Shop(MagicMock(), 123, None, "owner", "manager")
+        with patch.dict(os.environ, CHECK_INTERVAL="300"):
+            app = runtime.Runtime(
+                shop, Mock(), customer=PrivateData(SecretStr("ab" * 32))
+            )
+        service = broker.Broker(app)
+        now = case.now
+        rate = rates.Rate("200000", now, now + 300, 2000000, 10**9, now, "100000", now)
+        price = AsyncMock(
+            side_effect=[10**9, 2 * 10**9, Unavailable("price_changed"), 4 * 10**9]
+        )
+        resolve = AsyncMock(
+            side_effect=[
+                ("private", None),
+                Unavailable("recipient"),
+                ("private", None),
+                ("private", None),
+            ]
+        )
+        with (
+            patch.dict(os.environ, MARKET_FEE_CAP_NANO=""),
+            patch.object(
+                broker, "control", return_value=SimpleNamespace(quarantine=False)
+            ),
+            patch.object(
+                broker, "current", return_value=Version(sandbox=False)
+            ) as policy,
+            patch.object(broker, "inventory", return_value=Stock(0, 0, 0)) as stock,
+            patch.object(broker, "purchase_wallet", return_value=(case.address, False)),
+            patch.object(
+                broker, "_post", return_value=case.info | {"balance": 50 * 10**9}
+            ),
+            patch.object(service.rates, "get", return_value=rate) as get,
+            patch.object(broker.Service, "probe_price", price),
+            patch.object(broker.Service, "resolve_customer", resolve),
+            patch.object(broker, "require_running"),
+        ):
+            for action in ("quote", "verify", "process", "inspect", "follow"):
+                with self.assertRaises(Stop):
+                    await service.handle({"action": action})
+            result = await service.inspect(None)
+            self.assertFalse(result["session"])
+            self.assertFalse(result["signing"])
+            self.assertTrue(result["signer"] and result["wallet"] and result["rate"])
+            self.assertIn("inventory", result["stars"]["issues"])
+            self.assertIn("fee_cap", result["premium_12"]["issues"])
+            get.assert_awaited_once_with(5, inspect=True)
+            price.assert_not_awaited()
+            os.environ["MARKET_FEE_CAP_NANO"] = "1000000"
+            stock.return_value = Stock(50 * 10**9, 10**7, 10**9)
+            product = OFF.model_copy(
+                update={
+                    "enabled": True,
+                    "min_units": 3,
+                    "max_units": 12,
+                    "max_fee_toman": 5000,
+                }
+            )
+            rules = Policy(
+                order_nano=10**10,
+                auto_nano=10**10,
+                minute_nano=10**10,
+                hour_nano=10**10,
+                day_nano=10**10,
+                failures=2,
+                window_seconds=60,
+                warn_bps=10,
+                products={k: OFF for k in KINDS}
+                | {
+                    "premium": product,
+                    "stars": product.model_copy(
+                        update={"min_units": 50, "max_units": 500}
+                    ),
+                },
+            )
+            policy.return_value = Version(value=rules, paused=False, sandbox=False)
+            app.monitor = SimpleNamespace(
+                session=SimpleNamespace(
+                    payer=case.payer, connection=SimpleNamespace(state=Readiness.READY)
+                )
+            )
+            result = await service.inspect("private")
+            self.assertNotIn("private", json.dumps(result))
+            self.assertNotIn(case.address, json.dumps(result))
+            self.assertEqual([a.args[1] for a in price.await_args_list], [50, 3, 6, 12])
+            self.assertEqual(
+                [a.args[0].amount for a in resolve.await_args_list], [50, 3, 6, 12]
+            )
+            self.assertEqual(result["stars"]["sale_toman"], 211201)
+            self.assertEqual(result["premium_3"]["issues"], ["recipient"])
+            self.assertEqual(result["premium_6"]["issues"], ["price"])
+            self.assertGreater(result["premium_12"]["sale_toman"], 0)
+
+    async def test_customer_console_has_no_owner_route(self) -> None:
         from .runtime import Runtime
 
         instance = Mock(spec=Runtime)
@@ -93,9 +301,15 @@ class Contract(unittest.IsolatedAsyncioTestCase):
             patch.object(omniston, "_now", lambda: now),
             patch.object(rates, "time", clock),
         ):
-            first, same = await asyncio.gather(source.get(5), source.get(5))
-            self.assertEqual(first, same)
+            shop.production_allowed = False
+            observed = await source.get(5, inspect=True)
+            db.execute.assert_not_awaited()
             self.assertEqual(calls, ["cash", 10**9])
+            shop.production_allowed = True
+            first, same = await asyncio.gather(source.get(5), source.get(5))
+            self.assertEqual(first, observed)
+            self.assertEqual(first, same)
+            self.assertEqual(calls, ["cash", 10**9, 10**9])
             self.assertEqual(first.valid_until, int(now.timestamp()) + 300)
             value = Fraction("95600.25") * Fraction(2450001, 10**6)
             self.assertEqual(Fraction(first.rate_toman), value)
@@ -108,11 +322,11 @@ class Contract(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(
                 (await source.get(1)).valid_until, int(now.timestamp()) + 1
             )
-            self.assertEqual(calls, ["cash", 10**9])
+            self.assertEqual(calls, ["cash", 10**9, 10**9])
             now += timedelta(seconds=1)
             newer = await source.get(1)
             self.assertGreater(newer.rate_at, first.rate_at)
-            self.assertEqual(calls, ["cash", 10**9] * 2)
+            self.assertEqual(calls, ["cash", 10**9, 10**9, "cash", 10**9])
             self.assertEqual((await source.get(5)).valid_until, newer.valid_until)
             for endpoint in ("stale", "volume", "offline"):
                 now += timedelta(seconds=60)

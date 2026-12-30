@@ -87,6 +87,17 @@ def test_owner_only_on_enqueue_and_claim() -> None:
     db.execute.assert_not_awaited()
 
 
+def test_staging_customer_session_expiry_uses_owner_without_trial_access() -> None:
+    shop, db = _shop()
+    shop.trial_owner_id = 0
+    shop.production_allowed = False
+    notices = ConnectionNotices(shop, customer=True)
+    notices(Readiness.EXPIRED)
+    asyncio.run(notices.flush())
+    assert db.execute.await_args.args[1]["actor"] == OWNER
+    assert db.execute.await_args.args[1]["ref"] == "expired"
+
+
 def test_monitor_detects_idle_expiry_even_on_error() -> None:
     async def scenario() -> None:
         shop, db = _shop()

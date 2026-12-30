@@ -25,8 +25,9 @@ CONNECTION_MESSAGES = {
 class ConnectionNotices:
     """برای on_stop یک اتصال. هر نوبت پایش را در monitor همان نمونه اجرا کنید."""
 
-    def __init__(self, shop: Shop) -> None:
+    def __init__(self, shop: Shop, *, customer: bool = False) -> None:
         self._shop = shop
+        self._customer = customer
         self._pending: dict[Readiness, str] = {}
         self._lock = asyncio.Lock()
 
@@ -51,7 +52,8 @@ class ConnectionNotices:
                 state, event = next(iter(self._pending.items()))
                 actor = (
                     self._shop.owner_id
-                    if getattr(self._shop, "production_allowed", False)
+                    if self._customer
+                    or getattr(self._shop, "production_allowed", False)
                     else self._shop.trial_owner_id
                 )
                 try:

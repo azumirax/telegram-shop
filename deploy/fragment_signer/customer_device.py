@@ -89,10 +89,15 @@ def _consume(path: Path, payment: UUID) -> None:
 
 
 def execute(query: dict[str, object]) -> dict[str, object]:
-    if query == {"action": "check"}:
+    enabled = os.getenv("STARINO_DEVICE_SIGNING") == "on"
+    if query in ({"action": "check"}, {"action": "wallet"}):
         key_vault._run("check", key_vault._systemd_state(key_vault._STATE), _CREDS)
         _, _, address = key_vault._credentials(_CREDS)
+        if query["action"] == "wallet":
+            return {"address": "0:" + address.hex(), "signing": enabled}
+        check(enabled, "scope")
         return {"sender": sha256(("0:" + address.hex()).encode()).hexdigest()}
+    check(enabled, "scope")
     plan = verify(query)
     proof, fee = plan.evidence, plan.estimate
     payer, body = _restore(plan.invoice, plan.expected, fee, proof)

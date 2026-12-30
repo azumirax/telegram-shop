@@ -22,7 +22,15 @@ from app.shop import Shop
 from deploy.fragment_review import destinations
 from deploy.fragment_signer.purchase import check
 
-from .market_rpc import APP_UID, AUTH_UID, AUTHORITY, DEVICE, production, serve
+from .market_rpc import (
+    APP_UID,
+    AUTH_UID,
+    AUTHORITY,
+    DEVICE,
+    production,
+    serve,
+    wait_database,
+)
 
 
 async def committed(
@@ -97,6 +105,9 @@ class Authority:
 
     async def handle(self, query: dict[str, object]) -> dict[str, object]:
         await require_running(self.shop)
+        if query == {"action": "wallet"}:
+            return await request(DEVICE, 0, query, seconds=10)
+        check(self.shop.production_allowed, "scope")
         if query == {"action": "check"}:
             return await request(DEVICE, 0, query, seconds=4)
         check(
@@ -147,7 +158,7 @@ class Authority:
 async def main() -> None:
     shop, data = production("market_authority")
     try:
-        await require_running(shop)
+        await wait_database(shop)
         uid = int(os.environ["CONNECT_UID"])
         check(
             uid > 0 and uid not in {APP_UID, AUTH_UID} and os.geteuid() == AUTH_UID,

@@ -63,6 +63,7 @@ class Rates:
         self._rate: Rate | None = None
         self._started = 0.0
         self._retry = 0.0
+        self.issue: str | None = None
 
     async def _alert(self, cause: str) -> None:
         async with self.shop.engine.begin() as db:
@@ -122,6 +123,9 @@ class Rates:
             or not rate.rate_at <= time.time() < rate.valid_until
         ):
             raise ValueError("Stale market observation")
+        return rate
+
+    async def _record(self, rate: Rate) -> None:
         async with self.shop.engine.begin() as db:
             await db.execute(
                 text("""INSERT INTO shop.fragment_audit(actor,reason,detail)
@@ -133,11 +137,11 @@ class Rates:
                     ),
                 },
             )
-        return rate
 
-    async def get(self, minutes: int) -> Rate:
+    async def get(self, minutes: int, *, inspect: bool = False) -> Rate:
+        """بازبینی خصوصی، فقط خواندنی. نرخ آن وارد حافظهٔ فروش نمی‌شود."""
         if (
-            not self.shop.production_allowed
+            (not self.shop.production_allowed and inspect is not True)
             or type(minutes) is not int
             or not 1 <= minutes <= 1440
         ):
@@ -145,8 +149,10 @@ class Rates:
         async with self._lock:
             now = time.monotonic()
             if now < self._retry:
+                self.issue = "retry"
                 raise ValueError("Market unavailable")
             try:
+                self.issue = "swapwallet"
                 cash = await self.cash.refresh_if_due(minutes)
                 rate = self._rate
                 if (
@@ -157,13 +163,21 @@ class Rates:
                     <= time.time()
                     < min(rate.valid_until, rate.rate_at + minutes * 60)
                 ):
+                    self.issue = None
                     return replace(
                         rate,
                         valid_until=min(rate.valid_until, rate.rate_at + minutes * 60),
                     )
                 self._rate = None
                 self._started = now
+                self.issue = "omniston"
                 rate = await self._observe(cash, minutes)
+                if not rate.rate_at <= time.time() < rate.valid_until:
+                    raise ValueError("Stale market observation")
+                self.issue = None
+                if inspect:
+                    return rate
+                await self._record(rate)
                 if not rate.rate_at <= time.time() < rate.valid_until:
                     raise ValueError("Stale market observation")
                 self._rate = rate
@@ -171,7 +185,8 @@ class Rates:
             except Exception:  # noqa: BLE001 - خطای منبع یا پایگاه به درخواست‌کننده نمی‌رسد.
                 self._rate = None
                 self._retry = time.monotonic() + 60
-                await self._alert("market_rate")
+                if not inspect:
+                    await self._alert("market_rate")
                 raise ValueError("Market unavailable") from None
 
     async def tick(self) -> None:

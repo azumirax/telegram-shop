@@ -11,11 +11,13 @@ from pathlib import Path
 
 from pydantic import SecretStr
 from sqlalchemy import URL
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from app.fragment_provider import APP_UID, peer
-from app.fragment_source import decode_response, telegram_user_id
+from app.fragment_provider import APP_UID, peer, request
+from app.fragment_source import account_id, decode_response, telegram_user_id
 from app.private_data import PrivateData
+from app.sales_mode import require_running
 from app.shop import Shop
 
 AUTHORITY = "/run/starino-authority/check.sock"
@@ -25,14 +27,18 @@ type Handler = Callable[[dict[str, object]], Awaitable[dict[str, object]]]
 
 
 def production(role: str) -> tuple[Shop, PrivateData]:
-    """فقط پایگاه تجارت مشتری. نقش مستقل، بدون دسترسی به پایگاه خصوصی مالک."""
+    """اتصال به پایگاه مشتری حتی با فروش بسته، بدون اعطای مجوز مالی."""
     logging.disable(logging.CRITICAL)
     os.umask(0o077)
+    environment = os.getenv("SHOP_ENVIRONMENT")
+    allowed = os.getenv("SHOP_PRODUCTION_ALLOWED", "false")
     if (
-        os.getenv("SHOP_ENVIRONMENT") != "production"
-        or os.getenv("SHOP_PRODUCTION_ALLOWED") != "true"
+        environment not in ("staging", "production")
+        or allowed not in ("false", "true")
+        or (allowed == "true" and environment != "production")
         or role not in ("market_broker", "market_authority")
         or os.geteuid() in (0, APP_UID)
+        or (os.geteuid() == AUTH_UID) != (role == "market_authority")
     ):
         raise PermissionError
     owner = telegram_user_id(os.environ["SHOP_OWNER_ID"])
@@ -55,7 +61,37 @@ def production(role: str) -> tuple[Shop, PrivateData]:
         hide_parameters=True,
         connect_args={"timeout": 3, "command_timeout": 10},
     )
-    return Shop(engine, owner, manager, "مالک", "مدیر", production_allowed=True), data
+    return Shop(
+        engine, owner, manager, "مالک", "مدیر", production_allowed=allowed == "true"
+    ), data
+
+
+async def purchase_wallet() -> tuple[str, bool]:
+    """فقط نشانی عمومی کیف تطبیق‌یافته، از همتای خصوصی کارگزار."""
+    result = await request(AUTHORITY, AUTH_UID, {"action": "wallet"}, seconds=12)
+    address, enabled = result["address"], result["signing"]
+    if (
+        result.keys() != {"address", "signing"}
+        or type(enabled) is not bool
+        or not isinstance(address, str)
+        or "0:" + account_id(address)[1:].hex() != address
+    ):
+        raise PermissionError
+    return address, enabled
+
+
+async def wait_database(shop: Shop) -> None:
+    """پس از بوت فقط قطع اتصال پایگاه را دوباره بررسی کن، نه رد قرنطینه را."""
+    for remaining in reversed(range(15)):
+        try:
+            await require_running(shop)
+            return
+        except PermissionError:
+            raise
+        except (OSError, DBAPIError):
+            if not remaining:
+                raise
+            await asyncio.sleep(2)
 
 
 async def reply(

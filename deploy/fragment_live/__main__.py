@@ -27,15 +27,27 @@ async def run(action: str) -> int:
         return int(
             not 0 <= time.time() - (await asyncio.to_thread(stamp.stat)).st_mtime < 90
         )
-    if action == "status":
+    if action in ("status", "inspect"):
         reader, writer = await asyncio.open_unix_connection("/state/control.sock")
-        writer.write(b"status\n")
+        writer.write(action.encode() + b"\n")
         await writer.drain()
-        print((await asyncio.wait_for(reader.readline(), 4)).decode().strip())
+        line = await asyncio.wait_for(
+            reader.readline(), 95 if action == "inspect" else 4
+        )
         writer.close()
         await writer.wait_closed()
+        if action == "inspect":
+            import json
+
+            kind, value = json.loads(line)
+            if kind != "ok":
+                return 1
+            print(json.dumps(json.loads(value), allow_nan=False, separators=(",", ":")))
+        else:
+            print(line.decode().strip())
         return 0
     if action in (
+        "inspect-user",
         "login",
         "refresh",
         "review",

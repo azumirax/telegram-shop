@@ -4,7 +4,9 @@ import asyncio
 import getpass
 import json
 import os
+import re
 import shutil
+import warnings
 from pathlib import Path
 
 import qrcode
@@ -14,6 +16,12 @@ from deploy.fragment_live import PREMIUM_REVIEW
 
 SOCKET = Path("/state/control.sock")
 _MAX_ANSWER = 179
+
+
+def _hidden(label: str) -> bytes:
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        return getpass.getpass(label + " > ").encode()
 
 
 class Console:
@@ -39,7 +47,7 @@ class Console:
             raise Unavailable("session")
 
 
-def _display(link: str) -> None:
+def _display(link: str, *, customer: bool = False) -> None:
     code = qrcode.QRCode(border=4, error_correction=qrcode.constants.ERROR_CORRECT_L)
     code.add_data(link)
     code.make(fit=True)
@@ -48,11 +56,18 @@ def _display(link: str) -> None:
     if columns <= size or lines < size // 2 + 6:
         raise ValueError("terminal")
     print("\033[2J\033[H", end="")
-    print(
-        "فقط تایید ورود Fragment در تلگرام"
-        if link.startswith("https://t.me/")
-        else "فقط اتصال کیف و اثبات ورود برای fragment.com"
-    )
+    if customer:
+        print(
+            "Approve Fragment login in Telegram."
+            if link.startswith("https://t.me/")
+            else "Connect to fragment.com only. Never approve a transfer."
+        )
+    else:
+        print(
+            "فقط تایید ورود Fragment در تلگرام"
+            if link.startswith("https://t.me/")
+            else "فقط اتصال کیف و اثبات ورود برای fragment.com"
+        )
     print("\033[30;107m", end="")
     code.print_ascii(invert=False)
     print("\033[0m", flush=True)
@@ -61,19 +76,32 @@ def _display(link: str) -> None:
 async def client(action: str) -> int:
     if not all(os.isatty(fd) for fd in (0, 1, 2)) or os.tcgetpgrp(0) != os.getpgrp():
         raise PermissionError
+    customer = "SHOP_MARKET_DB_PASSWORD" in os.environ
     reader, writer = await asyncio.open_unix_connection(SOCKET)
     try:
         writer.write(action.encode() + b"\n")
         await writer.drain()
         while line := await reader.readline():
             kind, value = json.loads(line)
+            if customer:
+                if kind == "qr":
+                    if action not in {"login", "refresh"} or not value.startswith(
+                        ("https://t.me/oauth?startapp=", "tc://?v=2&id=")
+                    ):
+                        return 1
+                elif kind not in {
+                    "ask",
+                    "ok",
+                    "clear",
+                    "status",
+                    "failed",
+                } or not re.fullmatch(r"[a-zA-Z0-9 .,()-]{1,160}", value):
+                    return 1
             if action == PREMIUM_REVIEW and kind in ("ask", "qr"):
                 return 1
             if kind == "ask":
                 while True:
-                    answer = (
-                        await asyncio.to_thread(getpass.getpass, value + " > ")
-                    ).encode()
+                    answer = await asyncio.to_thread(_hidden, value)
                     if (
                         action not in ("review", "review2", "lookup", "lookup2")
                         or len(answer) <= _MAX_ANSWER
@@ -84,9 +112,13 @@ async def client(action: str) -> int:
                 await writer.drain()
             elif kind == "qr":
                 try:
-                    _display(value)
+                    _display(value, customer=customer)
                 except ValueError:
-                    print("پنجره ترمینال را به حداقل ۱۲۰ ستون و ۶۵ سطر برسانید.")
+                    print(
+                        "Use a terminal at least 120 columns by 65 rows."
+                        if customer
+                        else "پنجره ترمینال را به حداقل ۱۲۰ ستون و ۶۵ سطر برسانید."
+                    )
                     return 1
                 writer.write(b"displayed\n")
                 await writer.drain()
