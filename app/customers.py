@@ -5,19 +5,19 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime
+from typing import TYPE_CHECKING
 
-from aiogram import Bot
-from aiogram.exceptions import TelegramAPIError
-from aiogram.types import ChatMemberRestricted
 from pydantic import ValidationError
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.access import _validate_user_id
-from app.channels import is_admin
 from app.rules import Channel, Policy, load_policy
 from app.sales_mode import Scope, control
 from app.shop import ConflictError, Shop
+
+if TYPE_CHECKING:
+    from aiogram import Bot
 
 TRIAL_LIMIT = 650_000
 
@@ -30,8 +30,14 @@ class MembershipRequired(PermissionError):
 
 
 async def verify_channels(
-    bot: Bot, user_id: int, channels: tuple[Channel, ...]
+    bot: "Bot", user_id: int, channels: tuple[Channel, ...]
 ) -> None:
+    # The isolated market and signer use CustomerAction without a bot.
+    from aiogram.exceptions import TelegramAPIError
+    from aiogram.types import ChatMemberRestricted
+
+    from app.channels import is_admin
+
     _validate_user_id(user_id)
     active = tuple(c for c in channels if c.active)
 
@@ -107,7 +113,7 @@ class CustomerAction:
 
 
 class Customers:
-    def __init__(self, shop: Shop, bot: Bot) -> None:
+    def __init__(self, shop: Shop, bot: "Bot") -> None:
         self.shop = shop
         self.bot = bot
 
