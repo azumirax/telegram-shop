@@ -122,3 +122,40 @@ def test_private_socket_rejects_wrong_uid_before_writing(tmp_path: Path) -> None
             assert len(messages) == 1
 
     asyncio.run(scenario())
+
+
+def test_numeric_recipient_must_survive_the_second_search() -> None:
+    """توکن ثابت در جست‌وجوی دوم، نبود شاهد عددی خرید مشتری را جبران نمی‌کند."""
+
+    async def scenario() -> None:
+        key = SecretStr(secrets.token_hex(32))
+        shop = Shop(Mock(spec=AsyncEngine), 100, None, "مالک", "مدیر")
+        market = provider.build_market(shop, key, sandbox=True)
+        assert isinstance(market, Market)
+        product = Product("stars", "ordinary", 250)
+        client = market.service._client
+        found = {"recipient": "ref", "username": product.target}
+        with (
+            patch.object(
+                client,
+                "_recipient",
+                AsyncMock(
+                    side_effect=[("ref", found | {"recipient_id": 123}), ("ref", found)]
+                ),
+            ),
+            patch.object(
+                market.service.intents.__class__, "claim", AsyncMock()
+            ) as claim,
+        ):
+            assert await client.resolve_customer(product) == ("ref", 123)
+            with pytest.raises(Unavailable, match="recipient"):
+                await client.prepare_once(
+                    uuid4(),
+                    product,
+                    recipient="ref",
+                    telegram_id=123,
+                    expected_price=5000000000,
+                )
+            claim.assert_not_awaited()
+
+    asyncio.run(scenario())
