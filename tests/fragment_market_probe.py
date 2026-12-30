@@ -179,7 +179,11 @@ class Local:
         ), observed + 300
 
     async def preflight(
-        self, invoice: Invoice, expected: InvoiceExpectation
+        self,
+        invoice: Invoice,
+        expected: InvoiceExpectation,
+        *,
+        previous: FeeEstimate | None = None,
     ) -> tuple[FeeEstimate, PaymentEvidence]:
         if self.reject:
             raise ValueError
@@ -592,20 +596,52 @@ async def exercise(engine: AsyncEngine) -> None:
         charged = await balance()
         assert charged < before
         local.wrong = False
+        local.connection.authorize(expires_at=int(time.time()) + 600)
         async with engine.begin() as db:
             await db.execute(
                 text("""
                 INSERT INTO shop.fragment_audit(order_id,actor,reason,detail)
-                SELECT :key,:owner,'customer_lookup','{}' FROM generate_series(1,10)
+                SELECT :key,:owner,'poll','{"mode":"new"}' FROM generate_series(1,9)
             """),
                 {"key": mismatch, "owner": NEW},
             )
         assert await first.process(mismatch) == Stage.UNKNOWN
+        polls = sum(map(len, local.modes.values()))
         with patch.object(fragment_api, "_shop", return_value=shop):
-            await fragment_api.status(
-                Mock(), Mock(actor_id=NEW), fragment_api.Lookup(order_id=mismatch)
+
+            async def check_status(actor: int) -> dict[str, object]:
+                return await fragment_api.status(
+                    Mock(), Mock(actor_id=actor), fragment_api.Lookup(order_id=mismatch)
+                )
+
+            try:
+                await check_status(FAST)
+            except PermissionError:
+                pass
+            else:
+                raise AssertionError
+            await asyncio.gather(check_status(NEW), check_status(NEW))
+            async with engine.connect() as db:
+                assert (
+                    await db.scalar(
+                        text("""
+                    SELECT count(*) FROM shop.fragment_audit WHERE order_id=:key AND reason='customer_recheck'
+                """),
+                        {"key": mismatch},
+                    )
+                    == 1
+                )
+            assert (
+                await first.process(mismatch)
+                == await other.process(mismatch)
+                == Stage.UNKNOWN
             )
-        assert await first.process(mismatch) == Stage.UNKNOWN
+            assert sum(map(len, local.modes.values())) == polls + 1
+            latest = await fragment_api.report(shop, NEW, mismatch)
+            assert (
+                cast(list[dict[str, object]], latest["orders"])[0]["reason"]
+                == "customer_report"
+            )
         assert await balance() == charged and len(local.sent) == len(local.reports) == 5
         print("۳ تسویه، دو گزارش نامطمئن، مهلت ۶۰ ثانیه، رقابت لغو و برگشت قطعی")
     finally:

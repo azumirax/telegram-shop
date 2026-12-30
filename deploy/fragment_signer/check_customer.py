@@ -132,12 +132,39 @@ class CustomerTest(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(Stop, "packet"):
                 verify_packet(invoice, expected, fee, proof, packet + b"trailing")
 
+    async def test_refresh_only_accepts_verified_storage_within_budget(self) -> None:
+        invoice, expected = self.order(
+            Product("stars", "another_user", 250), "250 Telegram Stars"
+        )
+        raw = Mock(spec=Provider)
+        raw.estimate.return_value = self.wallet, 500_000, 0, self.case.now
+        supplier = CustomerSupplier(self.case.payer, raw)
+        fee, proof = await supplier.preflight(invoice, expected)
+        raw.estimate.return_value = self.wallet, 500_001, 1, self.case.now
+        fresh, _ = await supplier.preflight(invoice, expected, previous=fee)
+        self.assertEqual((fresh.fee_nanoton, fresh.storage_fee), (500_001, 1))
+        with self.assertRaises(ValueError):
+            Plan(invoice, expected, replace(fee, storage_fee=1), proof).check(
+                self.case.now
+            )
+        for amount, storage in (
+            (500_001, 0),
+            (500_001, None),
+            (500_001, True),
+            (500_001, -1),
+            (500_001, 500_001),
+            (1_000_001, 500_001),
+        ):
+            raw.estimate.return_value = self.wallet, amount, storage, self.case.now
+            with self.assertRaises(Unavailable):
+                await supplier.preflight(invoice, expected, previous=fee)
+
     async def test_two_finalized_transactions_and_original_payment(self) -> None:
         invoice, expected = self.order(
             Product("premium", "another_user", 6), "Telegram Premium for 6 months"
         )
         raw = Mock(spec=Provider)
-        raw.estimate.return_value = self.wallet, 500_000, self.case.now
+        raw.estimate.return_value = self.wallet, 500_000, 0, self.case.now
         supplier = CustomerSupplier(self.case.payer, raw)
         fee, proof = await supplier.preflight(invoice, expected)
         plan = Plan(invoice, expected, fee, proof)

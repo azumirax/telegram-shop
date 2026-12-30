@@ -48,6 +48,7 @@ class FeeEstimate:
     checked_at: int
     valid_until: int
     mainnet: MainnetEvidence | None = None
+    storage_fee: int | None = None
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -234,6 +235,7 @@ class PaymentEvidence:
         fee: int,
         checked: int,
         expires: int,
+        storage_fee: int | None = None,
     ) -> bytes:
         if (
             self.network != "-239"
@@ -266,6 +268,11 @@ class PaymentEvidence:
             "fee_cap": expected.fee_limit_nanoton,
             "cap": expected.total_limit_nanoton,
         }
+        # اثر مجوزهای پیشین، فاقد تفکیک کارمزد، بدون تغییر می‌ماند.
+        if storage_fee is not None:
+            if type(storage_fee) is not int or not 0 <= storage_fee < fee:
+                raise ReviewError("estimate", "fee", "changed")
+            terms["storage_fee"] = storage_fee
         body = json.dumps(
             [asdict(self), terms, fee, checked, expires],
             sort_keys=True,
@@ -300,6 +307,7 @@ def inspect_payment(
         fee=estimate.fee_nanoton,
         checked=estimate.checked_at,
         expires=estimate.valid_until,
+        storage_fee=estimate.storage_fee,
     )
     result = _report(
         invoice,

@@ -44,6 +44,9 @@ const outcomes: Record<string, string> = {
   wait: 'منتظر تایید شماست', limit: 'به سقف مجاز نزدیک شدیم', approved: 'مالک تایید کرده', declined: 'مالک رد کرده',
   unknown: 'نتیجه قطعی نرسیده', transfer: 'پرداخت ثبت شده و منتظر تایید تحویلیم', failures: 'پرداخت یا تحویل با خطا روبرو شده',
   security: 'اطلاعات پرداخت با سفارش یکی نیست', delivered: 'تحویل تایید شده', rejected: 'تحویل رد شده',
+  customer_recheck: 'پیگیری دوباره همین سفارش در صفه', customer_report: 'انتقال تون نهایی شده و پذیرش گزارش فرگمنت در حال بررسیه',
+  customer_broadcast: 'نتیجه انتقال تون هنوز قطعی نیست', customer_settling: 'مدارک پرداخت و تسویه در حال بررسیه',
+  customer_void: 'مهلت فاکتور بدون ارسال تموم شد و مبلغ به کیف مشتری برگشت',
   expired: 'مهلت سفارش تموم شده', price: 'هزینه سفارش تغییر کرده', paused: 'پرداخت تازه متوقفه', unavailable: 'خدمت در دسترس نیست',
 }
 function orderState(item: Order) {
@@ -56,7 +59,7 @@ function lastOutcome(item: Order) {
     if (item.completion === 'chain_and_accepted') return 'انتقال نهایی تون و پذیرش گزارش پرداخت توسط فرگمنت'
     if (item.completion === 'independent_receipt') return 'رسید مستقل تحویل ثبت شده'
     if (item.state === 'delivered') return 'تسویه ثبت شده'
-    if (item.state === 'unknown') return 'پرداخت یا پذیرش گزارش در حال بررسیه'
+    if (item.state === 'unknown') return outcomes[item.reason] ?? 'پرداخت یا پذیرش گزارش در حال بررسیه'
     if (item.state === 'reserved') return 'مبلغ مشتری کسر شده و سفارش در صفه'
   }
   return outcomes[item.reason] ?? 'هنوز نتیجه‌ای ثبت نشده'
@@ -220,7 +223,7 @@ async function sync(method: 'refresh' | 'stop' | 'status' = 'refresh') {
       if (!next.paused) throw new Error()
     }
     accept(next, method === 'stop' ? 'پرداخت تازه متوقف شد. پیگیری سفارش‌های قبلی ادامه داره.' :
-      method === 'status' ? 'وضعیت همین سفارش بررسی شد. پرداختی انجام نشد.' : '', undefined, method === 'refresh')
+      method === 'status' ? 'وضعیت همین سفارش بررسی شد. این بررسی پرداخت تازه‌ای انجام نمی‌ده.' : '', undefined, method === 'refresh')
   } catch (e) {
     if (control.signal.aborted) return
     stale.value = true

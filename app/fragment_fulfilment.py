@@ -78,7 +78,11 @@ class Supplier(Protocol):
 
     async def price(self, product: Product, nano: int) -> tuple[Offer, int]: ...
     async def preflight(
-        self, invoice: Invoice, expected: InvoiceExpectation
+        self,
+        invoice: Invoice,
+        expected: InvoiceExpectation,
+        *,
+        previous: FeeEstimate | None = None,
     ) -> tuple[FeeEstimate, PaymentEvidence]: ...
     async def sign_once(self, plan: Plan) -> bytes: ...
     def verify_packet(self, plan: Plan, packet: bytes) -> bytes: ...
@@ -318,8 +322,10 @@ class Market:
             # شناسه و شماره همین کیف باید با آخرین مصرف قطعی سازگار باشند.
             previous = await db.scalar(
                 text("""
-                SELECT max((detail->>'seqno')::bigint) FROM shop.fragment_audit
-                WHERE reason='customer_submit' AND detail->>'wallet'=:wallet
+                SELECT max((a.detail->>'seqno')::bigint) FROM shop.fragment_audit a
+                JOIN shop.orders o ON o.id=a.order_id
+                WHERE a.reason='customer_submit' AND a.detail->>'wallet'=:wallet
+                  AND o.state<>'failed'
             """),
                 {"wallet": str(self.wallet)},
             )
@@ -337,6 +343,7 @@ class Market:
                 {
                     "customer_plan": sealed.hex(),
                     "customer_seqno": evidence.seqno,
+                    "customer_valid_until": invoice.valid_until,
                     "fragment_wallet": str(self.wallet),
                 },
             )
@@ -348,11 +355,16 @@ class Market:
         if not _proof(signed):
             raise ConflictError
         async with asyncio.timeout(self.service.session.connection.timeout):
-            fee, wallet = await self.supplier.preflight(invoice, expected)
+            fee, wallet = await self.supplier.preflight(
+                invoice, expected, previous=estimate
+            )
         refreshed = Plan(invoice, expected, fee, wallet)
         if (
             replace(wallet, synced=evidence.synced) != evidence
-            or fee.fee_nanoton > estimate.fee_nanoton
+            or (
+                fee.fee_nanoton > estimate.fee_nanoton
+                and (fee.storage_fee is None or estimate.storage_fee is None)
+            )
             or wallet.synced < evidence.synced
         ):
             raise ConflictError
@@ -452,6 +464,17 @@ class Market:
             ):
                 raise ConflictError
             attempt = await _record(db, key, "customer_submit")
+            if not self.sandbox and attempt:
+                broadcast = await _record(db, key, "customer_broadcast")
+                if broadcast is None:
+                    if (
+                        event.detail.get("customer_valid_until")
+                        != plan.invoice.valid_until
+                    ):
+                        raise ConflictError
+                    return await worker.expire_unsent(action, sale)
+                if broadcast.get("digest") != attempt.get("digest"):
+                    raise ConflictError
             if not attempt:
                 # ثبت قصد پیش از پخش الزامی است. زیر همان قفل پس از انقضا پخش دیگر ممکن نیست.
                 if (await _now(db)).timestamp() >= plan.estimate.valid_until:
@@ -464,6 +487,8 @@ class Market:
                 if not await lookup_allowed(db, key):
                     await review_once(db, worker.actor, key)
                     return Stage.UNKNOWN
+                if chain:
+                    self.service.session.connection.check()
                 await audit(db, worker.actor, key, "customer_lookup")
         invoice, expected = plan.invoice, plan.expected
         if (
@@ -578,6 +603,7 @@ class Market:
                 return
             if await _record(db, key, "accepted") is not None:
                 return
+            self.service.session.connection.check()
             digest = sha256(packet).hexdigest()
             intent = await _record(db, key, "report_intent")
             send = intent is None
@@ -589,13 +615,17 @@ class Market:
                 await db.execute(
                     text("""
               SELECT count(*) FILTER (WHERE reason='poll') AS attempts, (array_agg(detail->>'mode' ORDER BY (detail->>'attempt')::int DESC) FILTER (WHERE reason='mode'))[1] AS mode,
-                bool_or(reason='page_done') AS complete FROM shop.fragment_audit
-              WHERE order_id=:key AND reason IN ('poll','page_done','mode')
+                bool_or(reason='page_done') AS complete,
+                max(id) FILTER (WHERE reason='customer_recheck') >
+                    max(id) FILTER (WHERE reason IN ('poll','page_done')) AS manual
+              FROM shop.fragment_audit WHERE order_id=:key AND id>(
+                   SELECT max(id) FROM shop.fragment_audit WHERE order_id=:key AND reason='customer_chain'
+              )
             """),
                     {"key": key},
                 )
             ).one()
-            if row.complete or row.attempts >= 10:
+            if (row.complete or row.attempts >= 10) and not row.manual:
                 return
             mode = row.mode or "new"
             await audit(db, worker.actor, key, "poll", {"mode": mode})
@@ -646,7 +676,7 @@ class Market:
                 mode=mode,
                 save_mode=save_mode,
             )
-            if status == "page_done":
+            if status == "page_done" and not row.complete:
                 async with self.shop.engine.begin() as db:
                     await audit(db, worker.actor, key, "page_done")
         except (ValueError, OSError):

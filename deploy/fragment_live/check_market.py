@@ -50,10 +50,11 @@ class Fixture(Local):
     by_token = True
     premium = False
     prices = 0
+    expires = 0
 
     async def _option_locked(self, kind, amount, *, customer):
-        assert customer and kind == "premium" and amount == 3
-        if not self.premium:
+        assert customer and kind == "premium" and amount in (3, 6, 12)
+        if not self.premium or amount != 3:
             raise Unavailable("price_changed")
         return 16_400_000_000
 
@@ -68,6 +69,8 @@ class Fixture(Local):
             raw = json.dumps(data).encode()
         if method.startswith("get"):
             data = json.loads(raw)
+            if self.expires:
+                data["transaction"]["validUntil"] = self.expires
             message = data["transaction"]["messages"][0]
             message["address"] = destinations()[0]
             message["payload"] = _encode(
@@ -155,6 +158,7 @@ async def exercise(engine, broker_engine, authority_engine):
     attempts = []
     pending = True
     txs = []
+    packets = []
     insufficient = False
     offline = False
     volumes = []
@@ -188,6 +192,9 @@ async def exercise(engine, broker_engine, authority_engine):
         )
         source["in_msg"]["message_content"]["hash"] = fake.hash.hex()
         txs.extend([source, target])
+        packets.append(packet)
+        # نوسان فقط در نگهداری، بین دریافت برآورد اولیه و بازبینی پیش از پخش.
+        case.fees["storage_fee"] = "1"
         return {"packet": base64.b64encode(packet).decode()}
 
     async def authorize(_, uid, message, *, seconds):
@@ -305,6 +312,69 @@ async def exercise(engine, broker_engine, authority_engine):
             "issues": ["rate"],
         }
         prior = upstream.prices
+        interrupted = uuid4()
+        async with engine.begin() as db:
+            lost = await worker.sales.issue(
+                await action(db), interrupted, product, proposal=proposal
+            )
+        await market.verify(lost)
+        async with engine.begin() as db:
+            assert (
+                await worker.sales.confirm(await action(db), interrupted, verified=lost)
+                == orders.Stage.RESERVED
+            )
+        # قطع درست پس از commit بسته، پیش از قفل پخش کارگزار. فاکتور چند ثانیه اعتبار دارد.
+        upstream.expires = int(time.time()) + 4
+        with patch.object(broker, "committed", side_effect=asyncio.CancelledError):
+            try:
+                await worker.process(interrupted)
+            except asyncio.CancelledError:
+                pass
+            else:
+                raise AssertionError
+        assert not submit.await_count and len(attempts) == len(packets) == 1
+        assert await worker.status(interrupted) == orders.Stage.UNKNOWN
+        try:
+            async with engine.begin() as db:
+                await db.execute(
+                    text("""
+                    INSERT INTO shop.fragment_audit(actor,order_id,reason,detail)
+                    SELECT actor,order_id,'customer_void',jsonb_build_object('digest',detail->>'digest')
+                    FROM shop.fragment_audit WHERE order_id=:key AND reason='customer_submit'
+                """),
+                    {"key": interrupted},
+                )
+        except IntegrityError as exc:
+            assert exc.orig.sqlstate == "23514"
+        else:
+            raise AssertionError
+        await asyncio.sleep(max(0, upstream.expires - time.time()) + 0.02)
+        upstream.expires = 0
+        # حتی در نبود نشست، دو پردازشگر فقط یک سند برگشت ایجاد می‌کنند.
+        with patch.object(runtime, "monitor", None):
+            await asyncio.gather(worker.pending(None), worker.pending(None))
+        assert await worker.status(interrupted) == orders.Stage.FAILED
+        async with engine.connect() as db:
+            assert (
+                await db.scalar(
+                    text("""
+                SELECT count(*) FROM shop.journal j JOIN shop.fragment_audit a
+                  ON a.order_id=j.refund_order_id AND a.reason='customer_void'
+                WHERE j.refund_order_id=:key
+            """),
+                    {"key": interrupted},
+                )
+                == 1
+            )
+        try:
+            await service.provider.submit_once(packets[0])
+        except Stop:
+            pass
+        else:
+            raise AssertionError
+        assert not submit.await_count
+        txs.clear()
+        case.fees["storage_fee"] = "0"
         async with engine.begin() as db:
             first = await worker.sales.read(await action(db), request)
         upstream.by_token = False
@@ -323,7 +393,7 @@ async def exercise(engine, broker_engine, authority_engine):
             )
         assert (
             await market.follow(worker, request) == orders.Stage.RESERVED
-            and not attempts
+            and len(attempts) == 1
         )
 
         # وقفه بعد از برداشت و پیش از ثبت قصد ایجاد فاکتور، با همان سفارش از سر گرفته می‌شود.
@@ -343,9 +413,9 @@ async def exercise(engine, broker_engine, authority_engine):
             orders.Stage.RESERVED,
             orders.Stage.UNKNOWN,
         }
-        assert len(attempts) == submit.await_count == 1
+        assert len(attempts) == 2 and submit.await_count == 1
         try:
-            await guard.handle(attempts[0])
+            await guard.handle(attempts[1])
         except Stop:
             pass
         else:
@@ -445,7 +515,11 @@ async def exercise(engine, broker_engine, authority_engine):
         assert await market.follow(worker, request) == orders.Stage.DELIVERED
         assert volumes == [10**9] and upstream.prices == prior and not upstream.modes
         assert await worker.process(request) == orders.Stage.DELIVERED
-        assert len(attempts) == submit.await_count == 1 and len(upstream.reports) == 1
+        assert (
+            len(attempts) == 2
+            and submit.await_count == 1
+            and len(upstream.reports) == 1
+        )
         async with engine.connect() as db:
             assert (
                 await db.scalar(
@@ -467,7 +541,16 @@ async def exercise(engine, broker_engine, authority_engine):
                     text("""SELECT count(*) FROM shop.fragment_audit WHERE reason IN
                ('customer_sign','customer_submit','customer_broadcast','customer_chain','customer_completion')""")
                 )
-                == 5
+                == 7
+            )
+            assert (
+                await db.scalar(
+                    text("""
+                SELECT count(*) FROM shop.fragment_audit
+                WHERE reason='customer_submit' AND detail->>'seqno'='37'
+            """)
+                )
+                == 2
             )
             assert (
                 await db.scalar(

@@ -175,8 +175,16 @@ async def report(
             r.cost,r.fee,r.fee_units,r.profit,ev.detail->'breakdown' AS breakdown,
             (s.recipient<>'customer' AND o.state='reserved' AND s.nano+s.fee_reserve>(p.value->>'auto_nano')::bigint AND NOT EXISTS(
                 SELECT FROM shop.fragment_audit a WHERE a.order_id=o.id AND a.reason='approved')) needs_approval,
-            coalesce((SELECT a.reason FROM shop.fragment_audit a WHERE a.order_id=o.id
-            AND a.reason<>'evidence' ORDER BY a.id DESC LIMIT 1),'') reason,
+            CASE WHEN s.recipient='customer' AND o.state='unknown' THEN (
+                SELECT CASE
+                  WHEN (array_agg(a.reason ORDER BY a.id DESC))[1]='customer_recheck' THEN 'customer_recheck'
+                  WHEN bool_or(a.reason='accepted') THEN 'customer_settling'
+                  WHEN bool_or(a.reason='customer_chain') THEN 'customer_report'
+                  WHEN bool_or(a.reason='customer_broadcast' OR (o.sandbox AND a.reason='customer_submit'))
+                     THEN 'customer_broadcast'
+                  ELSE 'unknown' END FROM shop.fragment_audit a WHERE a.order_id=o.id
+            ) ELSE coalesce((SELECT a.reason FROM shop.fragment_audit a WHERE a.order_id=o.id
+            AND a.reason<>'evidence' ORDER BY a.id DESC LIMIT 1),'') END reason,
             s.recipient
             FROM shop.orders o JOIN shop.fragment_sales s ON o.id=s.order_id
             JOIN shop.fragment_policy p USING(revision)
@@ -315,13 +323,17 @@ async def status(request: Request, user: Current, body: Lookup) -> dict[str, obj
             ),
             {"key": body.order_id, "wallet": PURCHASE_WALLET if trial else LIVE_WALLET},
         )
-        if customer is None:
+        if customer is None or (await control(db)).quarantine:
             raise PermissionError
         if (
             customer is True
             and not await lookup_allowed(db, body.order_id)
             and await db.scalar(
-                text("SELECT state='unknown' FROM shop.orders WHERE id=:key"),
+                text("""
+                SELECT state='unknown' AND NOT EXISTS (
+                    SELECT FROM shop.fragment_audit WHERE order_id=:key AND reason='accepted'
+                ) FROM shop.orders WHERE id=:key
+                """),
                 {"key": body.order_id},
             )
         ):

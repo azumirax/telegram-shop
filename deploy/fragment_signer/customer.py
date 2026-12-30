@@ -22,6 +22,7 @@ from app.fragment_source.inspection import (
 from deploy.fragment_review import _amount, _payer, _wallet, payment_evidence
 
 from . import Stop, chain
+from .fee_policy import within_authorization
 from .purchase import check, strict_body, strict_message, verified_body_hash
 
 
@@ -49,6 +50,7 @@ def preflight(
     wallet: dict[str, object],
     fee: int,
     now: int,
+    storage_fee: int | None = None,
 ) -> tuple[FeeEstimate, PaymentEvidence]:
     """ورودی کارگزار از استعلام مستقل حساب و تخمین همین پیام در همان نوبت."""
     current = _wallet(payer.address, wallet)
@@ -62,8 +64,15 @@ def preflight(
         balance=_amount(wallet.get("balance")),
     )
     expires = min(invoice.valid_until, current.synced + 60, now + 60)
-    digest = proof.digest(invoice, expected, fee=fee, checked=now, expires=expires)
-    estimate = FeeEstimate(digest, fee, now, expires)
+    digest = proof.digest(
+        invoice,
+        expected,
+        fee=fee,
+        checked=now,
+        expires=expires,
+        storage_fee=storage_fee,
+    )
+    estimate = FeeEstimate(digest, fee, now, expires, storage_fee=storage_fee)
     inspect_payment(invoice, expected, estimate, proof, now=now)
     return estimate, proof
 
@@ -144,8 +153,8 @@ class Provider(Protocol):
     async def price(self, product: Product, nano: int) -> tuple[Offer, int]: ...
     async def estimate(
         self, invoice: Invoice, expected: InvoiceExpectation
-    ) -> tuple[dict[str, object], int, int]:
-        """وضعیت خام حساب، هزینهٔ همین پیام و زمان شروع برآورد به ثانیه."""
+    ) -> tuple[dict[str, object], int, int, int]:
+        """وضعیت خام حساب، هزینهٔ همین پیام، سهم نگهداری و زمان شروع برآورد به ثانیه."""
         ...
 
     async def sign_once(self, plan: Plan) -> bytes: ...
@@ -177,13 +186,32 @@ class CustomerSupplier(Supplier):
             return await self.provider.price(product, nano)
 
     async def preflight(
-        self, invoice: Invoice, expected: InvoiceExpectation
+        self,
+        invoice: Invoice,
+        expected: InvoiceExpectation,
+        *,
+        previous: FeeEstimate | None = None,
     ) -> tuple[FeeEstimate, PaymentEvidence]:
         with _boundary():
             check(expected.sender_address == self.payer.address, "wallet_changed")
             strict_message(invoice, expected)
-            wallet, fee, checked = await self.provider.estimate(invoice, expected)
-            return preflight(invoice, expected, self.payer, wallet, fee, checked)
+            wallet, fee, storage, checked = await self.provider.estimate(
+                invoice, expected
+            )
+            if previous is not None:
+                check(
+                    within_authorization(
+                        previous.fee_nanoton,
+                        previous.storage_fee,
+                        fee,
+                        storage,
+                        expected.fee_limit_nanoton,
+                    ),
+                    "fee_changed",
+                )
+            return preflight(
+                invoice, expected, self.payer, wallet, fee, checked, storage
+            )
 
     async def sign_once(self, plan: Plan) -> bytes:
         with _boundary():

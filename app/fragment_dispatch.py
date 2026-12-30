@@ -126,8 +126,11 @@ async def lookup_allowed(db: AsyncConnection, key: UUID) -> bool:
     return bool(
         await db.scalar(
             text("""
-        SELECT count(*) FILTER (WHERE reason='customer_lookup')
-             < 10 + count(*) FILTER (WHERE reason='customer_recheck')
+        SELECT (count(*) FILTER (WHERE reason IN ('page_done','accepted'))=0
+               AND greatest(count(*) FILTER (WHERE reason='customer_lookup'),
+                            count(*) FILTER (WHERE reason='poll')) < 10)
+            OR max(id) FILTER (WHERE reason='customer_recheck')
+               > max(id) FILTER (WHERE reason IN ('customer_lookup','poll','page_done'))
         FROM shop.fragment_audit WHERE order_id=:key
           AND id>coalesce((SELECT max(id) FROM shop.fragment_audit
                     WHERE order_id=:key AND reason='customer_chain'),0)
@@ -412,6 +415,50 @@ class Dispatcher:
                 return Stage.UNKNOWN
         return await self.status(key)
 
+    async def expire_unsent(self, action: CustomerAction, sale: Sale) -> Stage:
+        """زیر قفل سفارش. حتی بدون نشست فقط نبود قطعی پخش و انقضای خود بسته معتبرند."""
+        order = sale.order
+        if order.sandbox or order.state != Stage.UNKNOWN or not sale.recipient:
+            raise PermissionError
+        db = action.db
+        row = (
+            await db.execute(
+                text("""
+                SELECT s.detail->>'digest' AS digest
+                FROM shop.order_events e
+                LEFT JOIN shop.fragment_audit s ON s.order_id=e.order_id AND s.reason='customer_submit'
+                WHERE e.order_id=:key AND e.state='unknown'
+                  AND (e.detail->>'customer_valid_until')::bigint <= extract(epoch FROM clock_timestamp())
+                  AND NOT EXISTS (SELECT FROM shop.fragment_audit a WHERE a.order_id=e.order_id
+                      AND a.reason IN ('customer_broadcast','customer_chain','transfer',
+                                       'report_intent','accepted','customer_completion'))
+                  AND (s.id IS NULL OR (s.actor=:actor AND EXISTS (
+                      SELECT FROM shop.fragment_audit a WHERE a.order_id=e.order_id
+                          AND a.reason='customer_sign' AND a.actor=:actor
+                          AND a.id<s.id AND a.detail->>'digest'=encode(e.reference,'hex')
+                  )))
+                """),
+                {"key": order.id, "actor": self.actor},
+            )
+        ).one_or_none()
+        if row is None:
+            await review_once(db, self.actor, order.id)
+            return Stage.UNKNOWN
+        if row.digest:
+            await audit(
+                db, self.actor, order.id, "customer_void", {"digest": row.digest}
+            )
+        return await orders.finish(
+            action,
+            order,
+            delivered=False,
+            reason="expired",
+            receipt=None,
+            cost=0,
+            fee=0,
+            fee_units=0,
+        )
+
     async def _unreachable(self, key: UUID) -> None:
         """قطع سوکت پس از سفارش، مجوز پخش یا برگشت حدسی نیست."""
         async with self.shop.engine.begin() as db:
@@ -427,7 +474,10 @@ class Dispatcher:
                 ):
                     await release(account, sale, "paused")
             elif sale.order.state == Stage.UNKNOWN:
-                await review_once(db, self.actor, key)
+                if sale.order.sandbox:
+                    await review_once(db, self.actor, key)
+                else:
+                    await self.expire_unsent(account, sale)
 
     async def pending(self, after: UUID | None) -> UUID | None:
         async with self.shop.engine.connect() as db:

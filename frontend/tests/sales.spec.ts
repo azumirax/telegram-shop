@@ -85,6 +85,21 @@ test('sales deep links request only the chosen order and never replay status on 
   expect(mock.paths).toEqual(['POST /api/sales/status', 'GET /api/sales?order_id=' + id, 'POST /api/sales/status'])
 })
 
+test('customer review distinguishes broadcast, report uncertainty and queued rechecks', async ({ page }) => {
+  const mock = await fixture(page)
+  Object.assign(mock.report.orders[0], { kind: 'stars', recipient: 'customer', winners: null, reason: 'customer_broadcast' })
+  await open(page, '/' + id)
+  await expect(page.locator('.sales')).toContainText('نتیجه انتقال تون هنوز قطعی نیست')
+  mock.report.orders[0].reason = 'customer_report'
+  await button(page, 'بررسی مجدد وضعیت').click()
+  await expect(page.locator('.sales')).toContainText('پذیرش گزارش فرگمنت در حال بررسیه')
+  mock.report.orders[0].reason = 'customer_recheck'
+  await button(page, 'بررسی مجدد وضعیت').click()
+  await expect(page.locator('.sales')).toContainText('پیگیری دوباره همین سفارش در صفه')
+  await page.setViewportSize({ width: 320, height: 740 })
+  await fits(page)
+})
+
 test('direct order distinguishes commercial completion, historical rate and inventory gain', async ({ page }) => {
   const mock = await fixture(page)
   Object.assign(mock.report.orders[2], {

@@ -24,7 +24,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 )
 from dotenv import dotenv_values
 
-_SCHEMA = "0021"
+_SCHEMA = "0022"
 _DB_IMAGE = "postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93"
 _CHUNK = 1024 * 1024
 _TAG = b"starino-backup-v1\0"

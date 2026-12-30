@@ -311,7 +311,11 @@ class _TrialBoundary:
         return offer, int(time.time()) + 90
 
     async def preflight(
-        self, invoice: Invoice, expected: InvoiceExpectation
+        self,
+        invoice: Invoice,
+        expected: InvoiceExpectation,
+        *,
+        previous: FeeEstimate | None = None,
     ) -> tuple[FeeEstimate, PaymentEvidence]:
         async with self.shop.engine.begin() as db:
             seqno = await db.scalar(
