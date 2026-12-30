@@ -1,27 +1,28 @@
-"""رد مدرک مستقل ناقص یا کهنه، تغییر حجم نرخ و بازپخش مجوز. بدون امضا یا شبکه."""
+"""کنترل نرخ مرجع و نشان مصرف، بدون امضا یا تماس با منبع زنده."""
 
-import os
+import asyncio
 import tempfile
-import time
 import unittest
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
 from fractions import Fraction
-from hashlib import sha256
 from math import ceil
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 from uuid import uuid4
 
-from cryptography.exceptions import InvalidSignature
+import httpx
+from websockets.protocol import State
 
-from app.fragment_source import Product
-from app.fragment_source.inspection import InvoiceExpectation
-from app.omniston import USDT_JETTON, gross_output
-from deploy.fragment_signer import Stop, customer_device
+from app import omniston
+from app.access import AccessPolicy
+from app.omniston import LiveQuote, Offer, Omniston
+from app.swapwallet import SwapObserver
+from deploy.fragment_signer import customer_device
 
-from . import attestation
+from . import rates
 
 
 class Contract(unittest.IsolatedAsyncioTestCase):
@@ -36,178 +37,102 @@ class Contract(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(Unavailable):
                 await Runtime.execute(instance, AsyncMock(), command)
 
-    async def test_untrusted_signature_and_replay(self) -> None:
-        nonce = "a" * 64
-        issued = int(time.time())
-        query = {
-            "action": "capabilities",
-            "nonce": nonce,
-            "scope": {"products": ["stars"]},
-        }
-        msg = {
-            "issued": issued,
-            "expires": issued + 20,
-            "query": query,
-            "signature": "AAAA",
-            "result": {"recipient": True, "delivery": False, "rate": True},
-        }
-        source = attestation.Attestation()
-        with (
-            patch.dict(
-                os.environ,
-                MARKET_EVIDENCE_UID="21470",
-                MARKET_EVIDENCE_PUBLIC_KEY="01" * 32,
-            ),
-            patch.object(
-                attestation,
-                "request",
-                AsyncMock(side_effect=lambda *a, **kw: msg.copy()),
-            ),
-            patch.object(attestation.secrets, "token_hex", return_value=nonce),
-        ):
-            with self.assertRaises(InvalidSignature):
-                await source.capabilities("stars")
-            with patch.object(attestation, "Ed25519PublicKey"):
-                self.assertEqual(await source.capabilities("stars"), ("delivery",))
-                with self.assertRaises(Stop):
-                    await source.capabilities("premium")
-                msg["expires"] = issued
-                with self.assertRaises(Stop):
-                    await source.capabilities("stars")
-                with self.assertRaises(Stop):
-                    await source.capabilities("premium")
-                msg["expires"] = issued + 10
-                query["nonce"] = "b" * 64
-                with self.assertRaises(Stop):
-                    await source.capabilities("stars")
+    async def test_observations_expire_and_cannot_be_reused_after_failure(self) -> None:
+        now = datetime.now(UTC).replace(microsecond=0)
+        endpoint = "valid"
+        calls = []
+        db = AsyncMock()
+        shop = MagicMock(owner_id=1, production_allowed=True)
+        shop.engine.begin.return_value.__aenter__.return_value = db
+        shop.lock_policy = AsyncMock(return_value=AccessPolicy(1, None))
 
-    async def test_receipt_requires_token_when_search_has_no_number(self) -> None:
-        source = attestation.Attestation()
-        expected = InvoiceExpectation(
-            uuid4(),
-            Product("premium", "sample_friend", 12),
-            None,
-            "example-token",
-            "example-request",
-            "0:" + "ab" * 32,
-            ("0:" + "cd" * 32,),
-            3 * 10**9,
-            1000000,
-            3001000000,
-            customer_token=True,
-        )
-        matched = sha256(expected.recipient.encode()).hexdigest()
-        result = {"delivered": True, "receipt": "ef" * 32}
-        read = AsyncMock(return_value=result)
-        with patch.object(source, "_read", read):
-            with self.assertRaises(Stop):
-                await source.delivery(expected)
-            result["recipient_hash"] = "00" * 32
-            with self.assertRaises(Stop):
-                await source.delivery(expected)
-            result["recipient_hash"] = matched
-            proof = await source.delivery(expected)
-            self.assertEqual(proof.recipient_hash.hex(), matched)
-            scope = read.await_args.args[1]
-            self.assertEqual(scope["payment"], str(expected.payment))
-            self.assertEqual(scope["request"], expected.req_id)
-            self.assertEqual(scope["product"]["target"], expected.product.target)
-            self.assertEqual(scope["product"]["amount"], 12)
-            self.assertIsNone(scope["telegram_id"])
-            self.assertEqual(scope["recipient_hash"], matched)
-            self.assertEqual(scope["payment_nanoton"], 3 * 10**9)
-            result["page_done"] = True
-            with self.assertRaises(Stop):
-                await source.delivery(expected)
-
-    async def test_exact_volume_and_verified_cost(self) -> None:
-        now = datetime.now(UTC)
-        result = {
-            "purchase": {
-                "direct_ton_verified": True,
-                "jetton": USDT_JETTON,
-                "gross_micro": 6_100_000,
-                "principal_toman": 600000,
-                "step_micro": 1000,
-                "trade_fee_micro": 0,
-                "trade_fee_toman": 120,
-                "withdrawal_micro": 100000,
-                "withdrawal_toman": 0,
-                "min_withdrawal_micro": 10,
-                "extra_toman": 12,
-            },
-            "rate": {
-                "source": "swap_wallet",
-                "pair": "USDT/TOMAN",
-                "value": "100000",
-                "as_of": now.isoformat(),
-                "received_at": now.isoformat(),
-                "valid_until": (now + timedelta(seconds=50)).isoformat(),
-            },
-            "valid_until": int(time.time()) + 45,
-            "gas_available_nano": 6_000_000,
-        }
-        source = attestation.Attestation()
-        checked = Mock()
-        volumes = []
-        observed = now
-        nano, fee = 2 * 10**9, 30_000_000
+        def http(request):
+            calls.append("cash")
+            self.assertEqual(request.method, "GET")
+            self.assertEqual(request.url.host, "swapwallet.app")
+            if endpoint == "offline":
+                raise httpx.ConnectError("test")
+            return httpx.Response(
+                200,
+                headers={
+                    "date": format_datetime(now, usegmt=True),
+                    "cache-control": "no-store",
+                },
+                json={"status": "OK", "result": {"USDT/IRT": "95600.25"}},
+            )
 
         @asynccontextmanager
-        async def quote(*, output_nano):
-            volumes.append(output_nano)
-            view = SimpleNamespace(
-                quote_id=str(output_nano),
-                as_of=observed,
-                input_micro=6_000_000,
-                gas_nano=5_000_000,
-                require_coverage=checked,
+        async def quote(client, *, output_nano):
+            calls.append(output_nano)
+            amount = output_nano if endpoint != "volume" else 1
+            seen = now - timedelta(seconds=5 if endpoint == "stale" else 0)
+            swap = Offer(
+                uuid4().hex,
+                2_450_001,
+                amount,
+                amount - amount // 1000,
+                20_000_000,
+                10_000_000,
+                0,
+                0,
+                seen,
+                now,
+                ("sample",),
             )
-            yield SimpleNamespace(
-                current=lambda: view, check=lambda item: self.assertIs(view, item)
-            )
+            yield LiveQuote(SimpleNamespace(state=State.OPEN), swap, client.max_age_ms)
 
-        source.quotes = SimpleNamespace(
-            quote=quote, slippage_pips=1000, max_age_ms=5000
+        source = rates.Rates(shop)
+        source.cash = SwapObserver(
+            transport=httpx.MockTransport(http), clock=lambda: now
         )
-        with patch.object(source, "_read", AsyncMock(return_value=result)) as read:
-            cost, commercial, observed_until = await source.replacement(nano, fee)
-            self.assertLess(observed_until, commercial)
-            self.assertEqual(observed_until, int(observed.timestamp()) + 5)
-            self.assertEqual(cost, ceil(Fraction(610132 * nano, nano + fee)))
-            self.assertGreaterEqual(cost + ceil(Fraction(cost * fee, nano)), 610132)
+        clock = SimpleNamespace(
+            time=lambda: now.timestamp(), monotonic=lambda: now.timestamp()
+        )
+        with (
+            patch.object(Omniston, "quote", quote),
+            patch.object(omniston, "_now", lambda: now),
+            patch.object(rates, "time", clock),
+        ):
+            first, same = await asyncio.gather(source.get(5), source.get(5))
+            self.assertEqual(first, same)
+            self.assertEqual(calls, ["cash", 10**9])
+            self.assertEqual(first.valid_until, int(now.timestamp()) + 300)
+            value = Fraction("95600.25") * Fraction(2450001, 10**6)
+            self.assertEqual(Fraction(first.rate_toman), value)
+            for nano in (10**9, 6_110_000_123):
+                offer, until = first.offer(nano, 30_000_000)
+                self.assertEqual(offer.replacement, ceil(value * nano / 10**9))
+                self.assertEqual(offer.replacement_cost(nano), value * nano / 10**9)
+                self.assertEqual(until, first.valid_until)
+            now += timedelta(seconds=59)
             self.assertEqual(
-                volumes, [nano + fee, gross_output(nano, fee, 5_000_000, 1000)]
+                (await source.get(1)).valid_until, int(now.timestamp()) + 1
             )
-            checked.assert_called_once_with(nano, fee)
-            read.assert_awaited_once_with(
-                "replacement", {"micro_usdt": 6_000_000, "gas_nano": 5_000_000}
-            )
-            result["purchase"]["gross_micro"] += 1000
-            with self.assertRaises(ValueError):
-                await source.replacement(nano, fee)
-            result["purchase"]["gross_micro"] -= 1000
-            result["rate"]["as_of"] = (now - timedelta(minutes=2)).isoformat()
-            with self.assertRaises(Stop):
-                await source.replacement(nano, fee)
+            self.assertEqual(calls, ["cash", 10**9])
+            now += timedelta(seconds=1)
+            newer = await source.get(1)
+            self.assertGreater(newer.rate_at, first.rate_at)
+            self.assertEqual(calls, ["cash", 10**9] * 2)
+            self.assertEqual((await source.get(5)).valid_until, newer.valid_until)
+            for endpoint in ("stale", "volume", "offline"):
+                now += timedelta(seconds=60)
+                with self.assertRaises(ValueError):
+                    await source.get(1)
+                attempts = len(calls)
+                with self.assertRaises(ValueError):
+                    await source.get(5)
+                self.assertEqual(len(calls), attempts)
+                self.assertEqual(db.execute.await_args.args[1]["ref"], "market_rate")
+                self.assertEqual(db.execute.await_args.args[1]["actor"], 1)
 
-            # تعهد دقیق و زمان‌دارِ خرید مستقیم به نرخ نمایشی وابسته نیست.
-            del result["rate"]
-            cost, commercial, observed_until = await source.replacement(nano, fee)
-            self.assertLess(observed_until, commercial)
-            self.assertEqual(observed_until, int(observed.timestamp()) + 5)
-            self.assertEqual(cost, ceil(Fraction(600132 * nano, nano + fee)))
-            result["gas_available_nano"] = 4_999_999
-            with self.assertRaises(Stop):
-                await source.replacement(nano, fee)
-            result["gas_available_nano"] = 6_000_000
-            observed = now - timedelta(seconds=5)
-            with self.assertRaises(Stop):
-                await source.replacement(nano, fee)
-            observed = now
-            result["valid_until"] = int(time.time())
-            with self.assertRaises(Stop):
-                await source.replacement(nano, fee)
+    async def test_no_test_fallback_or_unlimited_refresh(self) -> None:
+        source = rates.Rates(MagicMock(production_allowed=False))
+        with self.assertRaises(PermissionError):
+            await source.get(5)
+        source = rates.Rates(MagicMock(production_allowed=True))
+        for interval in (True, 0, 1441):
+            with self.assertRaises(PermissionError):
+                await source.get(interval)
 
     def test_replay_marker(self) -> None:
         with tempfile.TemporaryDirectory() as folder:

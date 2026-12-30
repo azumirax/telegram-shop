@@ -197,6 +197,18 @@ async def report(
         _check_recipient(data, recipient_id)
         if expected is not None:
             _check_echo(data, invoice.product, expected.recipient)
+            # هیچ نشانهٔ منفی یا شبکهٔ متناقضی در کنار ok مثبت پذیرفته نیست.
+            if any(
+                data.get(key, "-239") != "-239"
+                for key in ("network", "chain", "global_id", "network_id")
+            ):
+                raise Unavailable("changed")
+            if (
+                data.get("accepted", True) is not True
+                or data.get("success", True) is not True
+                or data.get("status", "ok") not in ("ok", "accepted", "success")
+            ):
+                return "reported"
         if data.get("ok") is True and data.get("pending", False) is False:
             return "accepted"
         return "reported"

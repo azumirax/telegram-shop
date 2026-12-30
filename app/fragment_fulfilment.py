@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-import time
 from dataclasses import asdict, dataclass, replace
 from hashlib import sha256
 from typing import Protocol
@@ -74,33 +73,6 @@ class Chain:
     fee: int
 
 
-@dataclass(frozen=True, repr=False)
-class Delivery:
-    payment: UUID
-    reference: str
-    product: Product
-    telegram_id: int | None
-    receipt: bytes
-    delivered: bool
-    recipient_hash: bytes | None = None
-
-
-def delivery_recipient(proof: Delivery, expected: InvoiceExpectation) -> bool:
-    # شناسهٔ مندرج در سفارش در صورت وجود الزامی است. بدون شماره،
-    # مدرک مستقل باید به توکن تاییدشده در جست‌وجوی همان گیرنده متصل باشد.
-    if proof.telegram_id != expected.telegram_id:
-        return False
-    if expected.telegram_id is None:
-        if not expected.customer_token or proof.recipient_hash is None:
-            return False
-    elif type(proof.telegram_id) is not int:
-        return False
-    return proof.recipient_hash is None or (
-        _proof(proof.recipient_hash)
-        and proof.recipient_hash == sha256(expected.recipient.encode()).digest()
-    )
-
-
 class Supplier(Protocol):
     """فقط کارگزار مستقل مجاز به اعتبارسنجی بسته و دو تراکنش نهایی است."""
 
@@ -112,7 +84,6 @@ class Supplier(Protocol):
     def verify_packet(self, plan: Plan, packet: bytes) -> bytes: ...
     async def submit_once(self, packet: bytes) -> None: ...
     async def chain(self, plan: Plan, signed_body: bytes) -> Chain | None: ...
-    async def delivery(self, expected: InvoiceExpectation) -> Delivery | None: ...
 
 
 async def _record(db: AsyncConnection, key: UUID, reason: str) -> dict[str, str] | None:
@@ -242,6 +213,19 @@ class Market:
             until,
         )
 
+    async def verify(self, sale: Sale) -> None:
+        """فقط تطبیق هویت همان پیش‌فاکتور بدون خواندن قیمت یا ساخت درخواست خرید."""
+        target = sale.recipient
+        if (
+            target is None
+            or sale.order.sandbox != self.sandbox
+            or sale.order.state != Stage.QUOTED
+        ):
+            raise PermissionError
+        token, uid = await self.service.resolve_customer(sale.product)
+        if token != target.token or uid != target.telegram_id:
+            raise ConflictError
+
     async def _begin(self, worker: Dispatcher, key: UUID) -> Sale | None:
         async with self.shop.engine.begin() as db:
             action = await worker.account(db, key)
@@ -260,14 +244,32 @@ class Market:
             version = await current(db, lock=True, sandbox=self.sandbox)
             if not await orders.prepaid(db, sale.order):
                 raise ConflictError
-            if await _now(db) >= sale.order.expires_at:
-                await release(action, sale, "expired")
-                return None
-            if not await version.accepts(db, sale.revision, sale.product.kind):
+            if not await version.accepts(
+                db, sale.revision, sale.product.kind, customer=True
+            ):
                 await release(action, sale, "paused")
                 return None
             if await wallet_busy(db, self.wallet):
-                return None
+                # مهلت تماس کارگزار ۸۸ ثانیه است. قطع پیش از ثبت unknown
+                # نباید نوبت کیف را برای همیشه به همان سفارش اختصاص دهد.
+                abandoned = await db.scalar(
+                    text("""
+                    SELECT max(at) <= clock_timestamp() - interval '90 seconds'
+                    FROM shop.fragment_audit WHERE order_id=:key AND reason='preparing'
+                    """),
+                    {"key": key},
+                )
+                if not abandoned or await wallet_busy(db, self.wallet, recovering=key):
+                    return None
+                if await db.scalar(
+                    text("""SELECT EXISTS(SELECT FROM shop.fragment_intents
+                          WHERE payment_id=:payment)"""),
+                    {"payment": sale.order.payment_id},
+                ):
+                    # ساخت فاکتور تکرار نمی‌شود. زیر قفل سفارش هنوز هیچ مجوز
+                    # امضا یا پخشی صادر نشده و بعد از برگشت هم ممکن نیست.
+                    await release(action, sale, "unavailable")
+                    return None
             await worker.sales.recheck(db, version, sale)
             await audit(db, worker.actor, key, "preparing")
             return sale
@@ -278,8 +280,6 @@ class Market:
         db: AsyncConnection,
         sale: Sale,
         plan: Plan,
-        fresh: Offer,
-        price_until: int,
         stage: Stage,
     ) -> None:
         action = await worker.account(db, sale.order.id)
@@ -291,14 +291,10 @@ class Market:
         version = await current(db, lock=True, sandbox=self.sandbox)
         if order.state != stage or not await orders.prepaid(db, order):
             raise ConflictError
-        await worker.sales.recheck(
-            db, version, replace(sale, order=order), updated=fresh
-        )
+        await worker.sales.recheck(db, version, replace(sale, order=order))
         now = await _now(db)
         if (
-            now >= order.expires_at
-            or now.timestamp() >= price_until
-            or plan.evidence.public_key != self.service.identity.payer.public_key
+            plan.evidence.public_key != self.service.identity.payer.public_key
             or plan.expected.sender_address != self.service.identity.payer.address
         ):
             raise ConflictError
@@ -317,11 +313,8 @@ class Market:
         async with asyncio.timeout(self.service.session.connection.timeout):
             estimate, evidence = await self.supplier.preflight(invoice, expected)
         plan = Plan(invoice, expected, estimate, evidence)
-        fresh, price_until = await self._price(sale, estimate)
         async with self.shop.engine.begin() as db:
-            await self._check(
-                worker, db, sale, plan, fresh, price_until, Stage.RESERVED
-            )
+            await self._check(worker, db, sale, plan, Stage.RESERVED)
             # شناسه و شماره همین کیف باید با آخرین مصرف قطعی سازگار باشند.
             previous = await db.scalar(
                 text("""
@@ -343,7 +336,6 @@ class Market:
                 estimate.digest,
                 {
                     "customer_plan": sealed.hex(),
-                    "customer_price_until": price_until,
                     "customer_seqno": evidence.seqno,
                     "fragment_wallet": str(self.wallet),
                 },
@@ -364,11 +356,8 @@ class Market:
             or wallet.synced < evidence.synced
         ):
             raise ConflictError
-        fresh, price_until = await self._price(sale, fee)
         async with self.shop.engine.begin() as db:
-            await self._check(
-                worker, db, sale, refreshed, fresh, price_until, Stage.UNKNOWN
-            )
+            await self._check(worker, db, sale, refreshed, Stage.UNKNOWN)
             plan.check(int((await _now(db)).timestamp()))
             sealed = worker.sales.data.encrypt_bytes(
                 packet, purpose=f"fragment-packet:{key}", user_id=sale.order.user_id
@@ -382,20 +371,12 @@ class Market:
                     "wallet": str(self.wallet),
                     "seqno": evidence.seqno,
                     "packet": sealed.hex(),
-                    "price_until": price_until,
                     "digest": sha256(packet).hexdigest(),
                     "signed": signed.hex(),
                 },
             )
         async with asyncio.timeout(self.service.session.connection.timeout):
             await self.supplier.submit_once(packet)
-
-    async def _price(self, sale: Sale, fee: FeeEstimate) -> tuple[Offer, int]:
-        async with asyncio.timeout(self.service.session.connection.timeout):
-            fresh, until = await self.supplier.price(sale.product, sale.nano)
-        if type(until) is not int or until <= time.time():
-            raise ConflictError
-        return replace(fresh, fee=fee.fee_nanoton), until
 
     async def _unsent(self, action: CustomerAction, sale: Sale, reason: str) -> Stage:
         return await orders.finish(
@@ -477,11 +458,13 @@ class Market:
                     return await self._unsent(action, sale, "expired")
                 await review_once(db, worker.actor, key)
                 return Stage.UNKNOWN
-            if not await lookup_allowed(db, key):
-                await review_once(db, worker.actor, key)
-                return Stage.UNKNOWN
-            await audit(db, worker.actor, key, "customer_lookup")
             chain = await _record(db, key, "customer_chain")
+            # اگر فرایند بعد از ثبت پذیرش قطع شد، تسویهٔ محلی سهمیهٔ شبکه نمی‌خواهد.
+            if not chain or await _record(db, key, "accepted") is None:
+                if not await lookup_allowed(db, key):
+                    await review_once(db, worker.actor, key)
+                    return Stage.UNKNOWN
+                await audit(db, worker.actor, key, "customer_lookup")
         invoice, expected = plan.invoice, plan.expected
         if (
             await self.service.intents.prior(expected.payment, sale.product)
@@ -539,51 +522,52 @@ class Market:
                     await audit(db, worker.actor, key, "customer_chain", dict(chain))
                     await audit(db, worker.actor, key, "transfer")
         await self._report(worker, key, plan, packet)
-        async with asyncio.timeout(self.service.session.connection.timeout):
-            proof = await self.supplier.delivery(expected)
         async with self.shop.engine.begin() as db:
             action = await worker.account(db, key)
             order = await orders.get_order(action, key)
             if order.state != Stage.UNKNOWN:
                 return order.state
-            if proof is None:
+            intent = await _record(db, key, "report_intent")
+            accepted = await _record(db, key, "accepted")
+            if accepted is None:
                 await review_once(db, worker.actor, key)
                 return Stage.UNKNOWN
-            await current(db, lock=True, sandbox=self.sandbox)
+            # پیش از تغییر سیاست، detail پذیرش خالی بود. اثر بسته از قصد همان گزارش می‌آید.
+            digest = attempt["digest"]
+            reference = sha256(invoice.req_id.encode()).hexdigest()
             if (
-                not isinstance(proof, Delivery)
-                or proof.delivered is not True
-                or proof.payment != expected.payment
-                or proof.reference != expected.req_id
-                or proof.product != expected.product
-                or not delivery_recipient(proof, expected)
-                or not _proof(proof.receipt)
-                or proof.receipt == plan.estimate.digest
-                or proof.receipt.hex()
-                in (
-                    chain["source"],
-                    chain["target"],
-                    attempt["signed"],
-                    attempt["digest"],
+                not intent
+                or intent.get("digest") != digest
+                or accepted
+                and (
+                    accepted.get("digest") != digest
+                    or accepted.get("request") != reference
                 )
-                or await db.scalar(
-                    text(
-                        "SELECT EXISTS(SELECT FROM shop.order_results WHERE receipt=:receipt)"
-                    ),
-                    {"receipt": proof.receipt},
-                )
+                or await _record(db, key, "customer_chain") != chain
             ):
                 await fault(db, worker.actor, key, security=True)
                 await review_once(db, worker.actor, key)
                 return Stage.UNKNOWN
+            # کلید یکتای سند حسابداری فروشگاه، بدون ادعای وصول به حساب گیرنده.
+            receipt = sha256(
+                b"starino:chain-and-accepted:v1:"
+                + expected.payment.bytes
+                + bytes.fromhex(reference + digest + chain["source"] + chain["target"])
+            ).digest()
             await audit(
                 db,
                 worker.actor,
                 key,
-                "customer_delivery",
-                {"receipt": proof.receipt.hex()},
+                "customer_completion",
+                {
+                    "policy": "chain_and_accepted",
+                    "independent_receipt": False,
+                    "request": reference,
+                    "digest": digest,
+                    "receipt": receipt.hex(),
+                },
             )
-            return await settle(action, sale, proof.receipt, int(chain["fee"]))
+            return await settle(action, sale, receipt, int(chain["fee"]))
 
     async def _report(
         self, worker: Dispatcher, key: UUID, plan: Plan, packet: bytes
@@ -592,15 +576,15 @@ class Market:
             action = await worker.account(db, key)
             if (await orders.get_order(action, key)).state != Stage.UNKNOWN:
                 return
-            send = not await _record(db, key, "report_intent")
+            if await _record(db, key, "accepted") is not None:
+                return
+            digest = sha256(packet).hexdigest()
+            intent = await _record(db, key, "report_intent")
+            send = intent is None
+            if intent is not None and intent.get("digest") != digest:
+                raise ConflictError
             if send:
-                await audit(
-                    db,
-                    worker.actor,
-                    key,
-                    "report_intent",
-                    {"digest": sha256(packet).hexdigest()},
-                )
+                await audit(db, worker.actor, key, "report_intent", {"digest": digest})
             row = (
                 await db.execute(
                     text("""
@@ -640,7 +624,18 @@ class Market:
                     expected=plan.expected,
                 )
                 async with self.shop.engine.begin() as db:
-                    await audit(db, worker.actor, key, result)
+                    await audit(
+                        db,
+                        worker.actor,
+                        key,
+                        result,
+                        {
+                            "digest": digest,
+                            "request": sha256(plan.invoice.req_id.encode()).hexdigest(),
+                        },
+                    )
+                if result == "accepted":
+                    return
             status = await confirmation.status(
                 service.session,
                 service.intents,
@@ -655,6 +650,11 @@ class Market:
                 async with self.shop.engine.begin() as db:
                     await audit(db, worker.actor, key, "page_done")
         except (ValueError, OSError):
-            # پیگیری مدرک مستقل حتی در انقضا یا قطع نشست ادامه دارد.
+            # ابهام در گزارش یا پیگیری، اجازهٔ تکرار گزارش یا برگشت وجه نمی‌دهد.
             async with self.shop.engine.begin() as db:
-                await review_once(db, worker.actor, key)
+                await audit(
+                    db,
+                    worker.actor,
+                    key,
+                    "report_uncertain" if send else "poll_uncertain",
+                )

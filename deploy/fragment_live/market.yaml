@@ -66,8 +66,6 @@ services:
       <<: *environment
       SHOP_MARKET_DB_PASSWORD: ${MARKET_BROKER_PASSWORD:-}
       MARKET_FEE_CAP_NANO: ${MARKET_FEE_CAP_NANO:?}
-      MARKET_EVIDENCE_UID: ${MARKET_EVIDENCE_UID:?}
-      MARKET_EVIDENCE_PUBLIC_KEY: ${MARKET_EVIDENCE_PUBLIC_KEY:?}
       CREDENTIALS_DIRECTORY: /run/session
       REQUEST_TIMEOUT: "25"
       REQUEST_SPACING: "1.25"
@@ -88,11 +86,6 @@ services:
       - type: bind
         source: /run/starino-authority
         target: /run/starino-authority
-        read_only: true
-        bind: {create_host_path: false}
-      - type: bind
-        source: /run/starino-evidence
-        target: /run/starino-evidence
         read_only: true
         bind: {create_host_path: false}
       - type: bind

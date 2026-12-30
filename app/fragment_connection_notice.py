@@ -17,6 +17,8 @@ CONNECTION_MESSAGES = {
     Readiness.LIMITED.value: "fn_limited",
     Readiness.DISRUPTED.value: "fn_disrupted",
     Readiness.UNKNOWN.value: "fn_uncertain",
+    "market_rate": "fn_market_rate",
+    "market_low": "fn_market_low",
 }
 
 

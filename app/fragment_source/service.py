@@ -105,8 +105,13 @@ class Service:
             raise Unavailable("changed")
         return await self._session._price_locked(product, customer=True)
 
+    async def resolve_customer(self, product: Product) -> tuple[str, int | None]:
+        if getattr(self._intents, "customer_orders", False) is not True:
+            raise Unavailable("changed")
+        return await self._client.resolve_customer(product)
+
     async def customer_quote(self, product: Product) -> tuple[str, int | None, int]:
-        token, target = await self._client.resolve_customer(product)
+        token, target = await self.resolve_customer(product)
         async with self._session.connection.operation():
             return token, target, await self.customer_price_locked(product)
 
@@ -145,10 +150,9 @@ class Service:
             recipient=item.recipient,
             telegram_id=item.telegram_id,
             expected_price=item.price,
-            recheck_price=self.customer_price_locked
-            if customer
-            else self._session._price_locked
-            if self._recheck_price
+            # مبلغِ init و پیام باید مطابق اصلِ ثابت سفارش باشد.
+            recheck_price=self._session._price_locked
+            if not customer and self._recheck_price
             else None,
         )
         saved = await self._intents.prior(item.payment, item.product)

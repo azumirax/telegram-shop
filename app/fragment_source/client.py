@@ -402,7 +402,7 @@ class UnsignedClient:
         self, product: Product, telegram_id: int | None = None, *, myself: bool = False
     ) -> str:
         token, found = await self._recipient(product, telegram_id, myself=myself)
-        # اگر جست‌وجوی نخست فقط توکن داده بود، ورود شناسه نیز بازقیمت می‌خواهد.
+        # اگر جست‌وجوی نخست فقط توکن داده بود، ورود شناسه نیز تعارض هویت است.
         if getattr(
             self._intents, "customer_orders", False
         ) is True and telegram_id != self._customer_id(found):

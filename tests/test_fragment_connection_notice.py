@@ -173,3 +173,19 @@ def test_no_login_link_in_private_notification() -> None:
             "fn_expired", Message(html="ورود", plain="t.me/demo", custom_plain=True)
         )
     validate_message("fn_connection", Message(html="<b>اتصال</b>", plain="اتصال"))
+
+
+@pytest.mark.parametrize(
+    ("cause", "expected"),
+    [("market_rate", "نرخ روز تون"), ("market_low", "موجودی آزاد")],
+)
+def test_private_market_alert(cause: str, expected: str) -> None:
+    shop, db = _shop()
+    row = SimpleNamespace(event="private", kind=CONNECTION_KIND, reference=cause)
+    db.execute.return_value = MagicMock()
+    db.execute.return_value.one_or_none.return_value = row
+    notice = asyncio.run(_claim(shop))
+    assert notice and db.execute.await_args.args[1] == {"actor": OWNER}
+    view = render(Appearance(), notice, "https://panel.example/")
+    assert expected in view.plain and not view.keys
+    assert all(token not in view.plain for token in ("private", cause, str(OWNER)))

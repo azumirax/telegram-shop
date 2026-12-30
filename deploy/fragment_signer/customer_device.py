@@ -32,13 +32,10 @@ _CREDS = Path("/run/credentials/starino-customer-device.service")
 
 def verify(query: dict[str, object]) -> Plan:
     check(
-        query.keys() == {"action", "expected", "plan", "price_until"}
+        query.keys() == {"action", "expected", "plan", "authorize_until"}
         and query["action"] == "sign",
         "scope",
     )
-    deadline = query["price_until"]
-    now = time.time()
-    check(type(deadline) is int and now < deadline <= now + 5, "clock")
     raw = query["plan"]
     check(raw.keys() == {"invoice", "request", "estimate", "evidence"}, "scope")
     expected = dict(query["expected"])
@@ -70,7 +67,14 @@ def verify(query: dict[str, object]) -> Plan:
         now=int(time.time()),
     )
     plan = Plan(invoice, q, FeeEstimate(**fee), PaymentEvidence(**raw["evidence"]))
-    plan.check(int(time.time()))
+    now = time.time()
+    plan.check(int(now))
+    deadline = query["authorize_until"]
+    check(
+        type(deadline) is int
+        and now < deadline <= min(now + 5, plan.estimate.valid_until),
+        "clock",
+    )
     return plan
 
 
@@ -96,9 +100,8 @@ def execute(query: dict[str, object]) -> dict[str, object]:
         payer.address == proof.sender and payer.public_key == proof.public_key,
         "wallet_changed",
     )
-    # صف سوکت و خواندن خزانه نیز ممکن است تا انقضای شاهد قیمت طول بکشند.
-    deadline = min(fee.valid_until, query["price_until"])
-    check(time.time() < deadline, "clock")
+    # عمر شاهد کیف، برآورد شبکه و فاکتور مستقل از زمان تأیید مشتری است.
+    check(time.time() < query["authorize_until"], "clock")
     _consume(_MARKS, plan.expected.payment)
     packet = device._seal_checked(
         body,
@@ -107,7 +110,7 @@ def execute(query: dict[str, object]) -> dict[str, object]:
             "public_key": proof.public_key,
             "checked": fee.checked_at,
             "synced": proof.synced,
-            "expires": deadline,
+            "expires": query["authorize_until"],
             "valid_until": plan.invoice.valid_until,
         },
         key_vault._STATE,

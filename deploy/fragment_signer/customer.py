@@ -8,7 +8,7 @@ from typing import Protocol
 
 from ton_core import Cell, PublicKey
 
-from app.fragment_fulfilment import Chain, Delivery, Plan, Supplier
+from app.fragment_fulfilment import Chain, Plan, Supplier
 from app.fragment_sales import Offer
 from app.fragment_source import Invoice, Product
 from app.fragment_source.client import Payer
@@ -151,7 +151,6 @@ class Provider(Protocol):
     async def sign_once(self, plan: Plan) -> bytes: ...
     async def submit_once(self, packet: bytes) -> None: ...
     async def transactions(self, signed_body: bytes) -> Transactions | None: ...
-    async def delivery(self, expected: InvoiceExpectation) -> Delivery | None: ...
 
 
 @contextmanager
@@ -222,7 +221,3 @@ class CustomerSupplier(Supplier):
             return Chain(
                 result.transaction, result.delivery_tx, result.signed_body, result.fee
             )
-
-    async def delivery(self, expected: InvoiceExpectation) -> Delivery | None:
-        with _boundary():
-            return await self.provider.delivery(expected)

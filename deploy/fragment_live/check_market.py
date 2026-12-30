@@ -8,6 +8,7 @@ import secrets
 import time
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from decimal import Decimal
 from hashlib import sha256
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -18,21 +19,23 @@ from fragment_market_probe import TARGET, Local
 from nacl.signing import VerifyKey
 from pydantic import SecretStr
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 from ton_core import ExternalMessage, begin_cell
 from websockets.protocol import State
 
-from app import orders, wallet
+from app import orders, swapwallet, wallet
 from app.customers import CustomerAction, locked_profile
 from app.fragment_intents import Intents
-from app.fragment_policy import LIVE_WALLET
+from app.fragment_policy import DEFAULT_DIRECT, LIVE_WALLET
 from app.fragment_provider import RemoteMarket, build_market
 from app.fragment_source import Product
+from app.fragment_source.connection import Unavailable
 from app.fragment_source.session import Identity
-from app.omniston import USDT_JETTON, LiveQuote, Offer, Omniston
+from app.omniston import LiveQuote, Offer, Omniston
 from app.private_data import PrivateData
 from app.rules import load_policy
 from app.sales_mode import control
-from app.shop import Shop
+from app.shop import ConflictError, Shop
 from deploy.fragment_review import _encode, destinations
 from deploy.fragment_review import check as samples
 from deploy.fragment_signer import Stop, customer_device
@@ -40,14 +43,24 @@ from deploy.fragment_signer.check_purchase import trace
 from deploy.fragment_signer.purchase import strict_body
 
 from . import authority, broker
-from .attestation import Attestation
+from .rates import Rates
 
 
 class Fixture(Local):
     by_token = True
+    premium = False
+    prices = 0
+
+    async def _option_locked(self, kind, amount, *, customer):
+        assert customer and kind == "premium" and amount == 3
+        if not self.premium:
+            raise Unavailable("price_changed")
+        return 16_400_000_000
 
     async def call(self, page, method, fields):
         code, raw = await super().call(page, method, fields)
+        if method == "updateStarsPrices":
+            self.prices += 1
         if method.startswith("search") and self.by_token:
             data = json.loads(raw)
             found = data["found"]
@@ -82,8 +95,13 @@ async def prepare(shop):
         )
         await db.execute(
             text("""INSERT INTO shop.fragment_policy(revision,actor,value,paused,cause,action,reason,sandbox)
-            SELECT revision+1,actor,value,false,'','resume','آزمون مستقل',false
-            FROM shop.fragment_policy ORDER BY revision DESC LIMIT 1""")
+            SELECT revision+1,actor,value || jsonb_build_object('direct',CAST(:terms AS jsonb)),false,'','resume','آزمون مستقل',false
+            FROM shop.fragment_policy ORDER BY revision DESC LIMIT 1"""),
+            {
+                "terms": DEFAULT_DIRECT.model_copy(
+                    update={"reserve_nano": 10**9, "low_nano": 299 * 10**9}
+                ).model_dump_json()
+            },
         )
         await db.execute(
             text("""INSERT INTO shop.ton_stock(source,wallet,sandbox,nano,cost,actor_id,reason)
@@ -120,7 +138,8 @@ async def exercise(engine, broker_engine, authority_engine):
     case.setUp()
     upstream.payer = case.payer
     upstream.identity = Identity(999, case.payer)
-    upstream.settled = True
+    upstream.settled = upstream.received = True
+    upstream.lost = False
     service_shop = shop(broker_engine)
     runtime = SimpleNamespace(
         shop=service_shop,
@@ -137,15 +156,18 @@ async def exercise(engine, broker_engine, authority_engine):
     pending = True
     txs = []
     insufficient = False
+    offline = False
+    volumes = []
 
     async def device(_, uid, message, *, seconds):
         assert uid == 0
         if message == {"action": "check"}:
             return {"sender": sha256(case.address.encode()).hexdigest()}
         payload = json.loads(json.dumps(message))
+        assert "price_until" not in payload
         for deadline in (int(time.time()), int(time.time()) + 30):
             try:
-                customer_device.verify(payload | {"price_until": deadline})
+                customer_device.verify(payload | {"authorize_until": deadline})
             except Stop:
                 pass
             else:
@@ -179,13 +201,16 @@ async def exercise(engine, broker_engine, authority_engine):
             return case.info | {"balance": str(0 if insufficient else 300 * 10**9)}
         if args[0] == "estimateFee":
             return case.result
+        if args[0] == "body_hash" and pending:
+            raise TimeoutError
         if args[0] in {"body_hash", "msg_hash"}:
             return txs.pop(0)
         raise AssertionError
 
     @asynccontextmanager
     async def quote(self, *, output_nano):
-        # فقط اتصال بیرونی RFQ جایگزین شده است. کنترل حجم، گس و زمان واقعی است.
+        volumes.append(output_nano)
+        assert output_nano == 10**9
         now = datetime.now(UTC)
         swap = Offer(
             uuid4().hex,
@@ -202,46 +227,11 @@ async def exercise(engine, broker_engine, authority_engine):
         )
         yield LiveQuote(SimpleNamespace(state=State.OPEN), swap, self.max_age_ms)
 
-    async def attest(self, action, scope):
-        if action == "capabilities":
-            assert scope["products"] in (["stars"], ["premium"])
-            return {"rate": True, "delivery": scope["products"] == ["stars"]}
-        if action == "replacement":
-            assert scope["gas_nano"] == 260_000_000
-            gross = scope["micro_usdt"] + 100000
-            return {
-                "purchase": {
-                    "direct_ton_verified": True,
-                    "jetton": USDT_JETTON,
-                    "gross_micro": gross,
-                    "principal_toman": (gross * 67000 + 999999) // 10**6,
-                    "step_micro": 1,
-                    "trade_fee_micro": 0,
-                    "trade_fee_toman": 125,
-                    "withdrawal_micro": 100000,
-                    "withdrawal_toman": 0,
-                    "min_withdrawal_micro": 100000,
-                    "extra_toman": 50,
-                },
-                "gas_available_nano": 300_000_000,
-                "valid_until": int(time.time()) + 90,
-            }
-        expected_hash = sha256(("token_" + TARGET).encode()).hexdigest()
-        assert (
-            action == "delivery"
-            and scope["telegram_id"] is None
-            and scope["request"] == "example-0"
-            and scope["recipient_hash"] == expected_hash
-        )
-        return (
-            {"pending": True}
-            if pending
-            else {
-                "delivered": True,
-                "receipt": "fe" * 32,
-                "recipient_hash": expected_hash,
-            }
-        )
+    async def rate(*, transport, clock):
+        if offline:
+            raise swapwallet.SwapUnavailable
+        now = clock()
+        return swapwallet.Observation(Decimal(67000), now, now.replace(microsecond=0))
 
     async def action(db):
         return CustomerAction(
@@ -254,7 +244,7 @@ async def exercise(engine, broker_engine, authority_engine):
     with (
         patch.dict(os.environ, MARKET_FEE_CAP_NANO="1000000"),
         patch.object(RemoteMarket, "_call", AsyncMock(side_effect=service.handle)),
-        patch.object(Attestation, "_read", attest),
+        patch.object(swapwallet, "fetch_usdt_toman", rate),
         patch.object(Omniston, "quote", quote),
         patch.object(broker.ProductionProvider, "_rpc", rpc),
         patch.object(authority, "request", device),
@@ -262,18 +252,25 @@ async def exercise(engine, broker_engine, authority_engine):
         patch.object(VerifyKey, "verify"),
         patch.object(broker.broadcast, "submit", AsyncMock()) as submit,
     ):
+        await service.rates.tick()
         assert await service.handle({"action": "ready", "kind": "premium"}) == {
             "kind": "premium",
-            "issues": ["delivery"],
+            "issues": ["rate"],
         }
         assert await service.handle({"action": "ready", "kind": "stars"}) == {
             "kind": "stars",
             "issues": [],
         }
+        upstream.premium = True
+        assert await service.handle({"action": "ready", "kind": "premium"}) == {
+            "kind": "premium",
+            "issues": [],
+        }
         proposal = await market.quote(product, myself=None)
         assert proposal.recipient.telegram_id is None
-        assert 250000 < proposal.price.replacement < 300000
-        assert time.time() < proposal.observed_until < proposal.valid_until
+        assert proposal.price.replacement == 254098
+        assert Decimal(proposal.price.rate_toman) == Decimal(49580)
+        assert time.time() < proposal.valid_until == proposal.price.rate_at + 300
         async with engine.begin() as db:
             await worker.sales.issue(
                 await action(db), request, product, proposal=proposal
@@ -281,16 +278,71 @@ async def exercise(engine, broker_engine, authority_engine):
         assert (
             await market.follow(worker, request) == orders.Stage.QUOTED and not attempts
         )
+        other = uuid4()
+        upstream.by_token = False
+        second = await market.quote(product, myself=None)
+        assert second.recipient.telegram_id == 333 and volumes == [10**9]
+        third = uuid4()
+        async with engine.begin() as db:
+            await worker.sales.issue(await action(db), other, product, proposal=second)
+            third_sale = await worker.sales.issue(
+                await action(db), third, product, proposal=second
+            )
+        # راه‌اندازی مجدد و قطعی منبع، پیشنهاد تازه را می‌بندند و به مبلغ قبلی دست نمی‌زنند.
+        upstream.by_token = True
+        offline = True
+        service.provider = None
+        service.rates = Rates(service_shop)
+        for _ in range(2):
+            try:
+                await service.rates.tick()
+            except ValueError:
+                pass
+            else:
+                raise AssertionError
+        assert await service.handle({"action": "ready", "kind": "stars"}) == {
+            "kind": "stars",
+            "issues": ["rate"],
+        }
+        prior = upstream.prices
+        async with engine.begin() as db:
+            first = await worker.sales.read(await action(db), request)
+        upstream.by_token = False
+        try:
+            await market.verify(first)
+        except ConflictError:
+            pass
+        else:
+            raise AssertionError
+        upstream.by_token = True
+        await market.verify(first)
         async with engine.begin() as db:
             assert (
-                await worker.sales.confirm(await action(db), request, proposal=proposal)
+                await worker.sales.confirm(await action(db), request, verified=first)
                 == orders.Stage.RESERVED
             )
         assert (
             await market.follow(worker, request) == orders.Stage.RESERVED
             and not attempts
         )
-        assert await worker.process(request) == orders.Stage.UNKNOWN
+
+        # وقفه بعد از برداشت و پیش از ثبت قصد ایجاد فاکتور، با همان سفارش از سر گرفته می‌شود.
+        async def abandoned(key):
+            async with engine.begin() as db:
+                await db.execute(
+                    text("""INSERT INTO shop.fragment_audit(actor,order_id,reason,at)
+                         VALUES(:actor,:key,'preparing',clock_timestamp()-interval '2 minutes')"""),
+                    {"actor": NEW, "key": key},
+                )
+
+        await abandoned(request)
+        outcomes = await asyncio.gather(
+            worker.process(request), worker.process(request)
+        )
+        assert orders.Stage.UNKNOWN in outcomes and set(outcomes) <= {
+            orders.Stage.RESERVED,
+            orders.Stage.UNKNOWN,
+        }
         assert len(attempts) == submit.await_count == 1
         try:
             await guard.handle(attempts[0])
@@ -298,18 +350,35 @@ async def exercise(engine, broker_engine, authority_engine):
             pass
         else:
             raise AssertionError
-        # نامشخص ماندن تحویل محصول قبلی مانع اقدام مستقل بعدی نیست.
-        other = uuid4()
-        upstream.by_token = False
-        proposal = await market.quote(product, myself=None)
-        assert proposal.recipient.telegram_id == 333
+        # وقفهٔ آزمایشی پایگاه پس از ثبت پذیرش و پیش از ثبت نتیجه.
+        pending = False
         async with engine.begin() as db:
-            await worker.sales.issue(
-                await action(db), other, product, proposal=proposal
+            await db.execute(
+                text("""CREATE FUNCTION shop.pause_result() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN RAISE EXCEPTION 'Pause' USING ERRCODE='23514'; END $$""")
             )
+            await db.execute(
+                text("""CREATE TRIGGER pause_result BEFORE INSERT ON shop.order_results
+                FOR EACH ROW EXECUTE FUNCTION shop.pause_result()""")
+            )
+        try:
+            await market.follow(worker, request)
+        except IntegrityError as exc:
+            assert "Pause" in str(exc.orig)
+        else:
+            raise AssertionError
+        async with engine.begin() as db:
+            await db.execute(text("DROP TRIGGER pause_result ON shop.order_results"))
+            await db.execute(text("DROP FUNCTION shop.pause_result()"))
+            second_sale = await worker.sales.read(await action(db), other)
+        # نامشخص ماندن نتیجه پس از قطعیت زنجیره مانع اقدام مستقل بعدی نیست.
+        upstream.by_token = False
+        await market.verify(second_sale)
         async with engine.begin() as db:
             assert (
-                await worker.sales.confirm(await action(db), other, proposal=proposal)
+                await worker.sales.confirm(
+                    await action(db), other, verified=second_sale
+                )
                 == orders.Stage.RESERVED
             )
         insufficient = True
@@ -318,7 +387,33 @@ async def exercise(engine, broker_engine, authority_engine):
             == await worker.process(other)
             == orders.Stage.FAILED
         )
+        # بعد از ثبت قصد ایجاد فاکتور و پیش از مجوز امضا، ساخت فاکتور دوم ممنوع است.
+        insufficient = False
+        await market.verify(third_sale)
         async with engine.begin() as db:
+            assert (
+                await worker.sales.confirm(await action(db), third, verified=third_sale)
+                == orders.Stage.RESERVED
+            )
+        await abandoned(third)
+        assert await runtime.intents.claim(third_sale.order.payment_id, product)
+        references = len(upstream.references)
+        assert (
+            await worker.process(third)
+            == await worker.process(third)
+            == orders.Stage.FAILED
+        )
+        assert len(upstream.references) == references
+        async with engine.begin() as db:
+            assert (
+                await db.scalar(
+                    text(
+                        "SELECT count(*) FROM shop.journal WHERE refund_order_id=:key"
+                    ),
+                    {"key": third},
+                )
+                == 1
+            )
             assert (
                 await db.scalar(
                     text(
@@ -333,7 +428,6 @@ async def exercise(engine, broker_engine, authority_engine):
                     "UPDATE shop.sales_control SET mode='stopped',audience='{}',quarantine=true,revision=revision+1"
                 )
             )
-        pending = False
         for operation in (worker.process, worker.status):
             try:
                 await operation(request)
@@ -347,7 +441,9 @@ async def exercise(engine, broker_engine, authority_engine):
                     "UPDATE shop.sales_control SET quarantine=false,revision=revision+1"
                 )
             )
+        service.provider = None
         assert await market.follow(worker, request) == orders.Stage.DELIVERED
+        assert volumes == [10**9] and upstream.prices == prior and not upstream.modes
         assert await worker.process(request) == orders.Stage.DELIVERED
         assert len(attempts) == submit.await_count == 1 and len(upstream.reports) == 1
         async with engine.connect() as db:
@@ -369,9 +465,47 @@ async def exercise(engine, broker_engine, authority_engine):
             assert (
                 await db.scalar(
                     text("""SELECT count(*) FROM shop.fragment_audit WHERE reason IN
-               ('customer_sign','customer_submit','customer_broadcast','customer_chain','customer_delivery')""")
+               ('customer_sign','customer_submit','customer_broadcast','customer_chain','customer_completion')""")
                 )
                 == 5
+            )
+            assert (
+                await db.scalar(
+                    text("""
+                SELECT count(*) FROM shop.fragment_audit WHERE reason='customer_completion'
+                AND detail->>'policy'='chain_and_accepted' AND detail->'independent_receipt'='false'::jsonb
+            """)
+                )
+                == 1
+            )
+            assert (
+                await db.scalar(
+                    text("""
+                SELECT count(*) FROM shop.fragment_audit WHERE reason='market_rate'
+                AND detail->>'rate_source'='omniston+swapwallet' AND detail->>'unit'='TOMAN/TON'
+            """)
+                )
+                == 1
+            )
+            assert (
+                await db.scalar(
+                    text("""
+                SELECT count(*) FROM shop.ton_notices WHERE kind='fragment_connection'
+                AND reference='market_low' AND recipient=:owner
+            """),
+                    {"owner": NEW},
+                )
+                == 1
+            )
+            assert (
+                await db.scalar(
+                    text("""
+                SELECT count(*) FROM shop.ton_notices WHERE kind='fragment_connection'
+                AND reference='market_rate' AND recipient=:owner
+            """),
+                    {"owner": NEW},
+                )
+                == 1
             )
 
 

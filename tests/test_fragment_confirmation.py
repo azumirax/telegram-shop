@@ -421,3 +421,55 @@ def test_customer_confirmation_recovers_only_the_bound_mode(
         assert saved == ["processing", "done"]
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "conflict",
+    [
+        {"accepted": False},
+        {"success": False},
+        {"pending": True},
+        {"status": "pending"},
+        {"status": "failed"},
+        {"status": "declined"},
+        {"status": "FAILED"},
+        {"status": None},
+        {"status": False},
+        {"status": "unknown"},
+    ],
+)
+def test_customer_conflicting_ack_never_accepts(conflict: dict[str, object]) -> None:
+    async def run() -> None:
+        product = replace(STARS, amount=250)
+        p = Receiver(product)
+        await p.start()
+        invoice = replace(example(recipient=TOKEN), product=product)
+        expected = InvoiceExpectation(
+            p.payment,
+            product,
+            222,
+            TOKEN,
+            REF,
+            SOURCE,
+            (DEST, DEST2),
+            invoice.payment_nanoton,
+            20_000_000,
+            invoice.payment_nanoton + 20_000_000,
+        )
+        p.confirm_reply = {"id": REF, "ok": True, **conflict}
+        assert (
+            await report(
+                p.session,
+                p.records,
+                p.payment,
+                p.session.identity,
+                invoice,
+                PACKET,
+                DIGEST,
+                expected=expected,
+            )
+            == "reported"
+        )
+        assert len(p.seen) == 1
+
+    asyncio.run(run())

@@ -4,22 +4,22 @@ import asyncio
 import base64
 import os
 import time
-from contextvars import ContextVar
 from dataclasses import asdict
 from hashlib import sha256
 from uuid import UUID
 
 from sqlalchemy import text
 
-from app.fragment_fulfilment import Delivery, Market, Plan
+from app.fragment_fulfilment import Market, Plan
 from app.fragment_policy import LIVE_WALLET, Policy, audit, current
 from app.fragment_provider import APP_UID, BROKER, SERVICES, ServiceKind, request
-from app.fragment_sales import Offer, offer_total
+from app.fragment_sales import Offer, direct_total
 from app.fragment_source import Invoice, Product, telegram_user_id
 from app.fragment_source.inspection import InvoiceExpectation
 from app.fragment_source.service import Service
 from app.fragment_source.session import ServerSession
 from app.fragment_source.vault import _credential
+from app.orders import Stage
 from app.private_data import PrivateData
 from app.sales_mode import control, require_running
 from app.shop import Shop
@@ -36,22 +36,21 @@ from deploy.fragment_signer import broadcast, chain
 from deploy.fragment_signer.customer import CustomerSupplier, Transactions
 from deploy.fragment_signer.purchase import check, strict_message
 
-from .attestation import Attestation
 from .authority import committed
 from .market_rpc import AUTH_UID, AUTHORITY, production, serve
 from .profile import STATE, Profiles
+from .rates import Rates
 from .runtime import Runtime
-
-# فقط در همان درخواست قیمت. پیشنهادهای هم‌زمان نمی‌توانند مهلت یکدیگر را بخوانند.
-_commercial_until: ContextVar[int | None] = ContextVar("commercial_until", default=None)
 
 
 class ProductionProvider:
-    def __init__(self, shop: Shop, session: ServerSession, data: PrivateData):
+    def __init__(
+        self, shop: Shop, session: ServerSession, data: PrivateData, rates: Rates
+    ):
         self.data = data
         self.shop = shop
         self.session = session
-        self.source = Attestation()
+        self.rates = rates
         self.rpc_lock = asyncio.Lock()
         self.next_rpc = 0.0
 
@@ -87,6 +86,7 @@ class ProductionProvider:
             version = await current(db, sandbox=False)
             rules = version.active()
             stock = await inventory(db, LIVE_WALLET)
+        await self.rates.stock_alert(stock, rules, balance)
         check(
             stock.nano > 0
             and stock.cost > 0
@@ -102,12 +102,6 @@ class ProductionProvider:
             self.session.connection.check()
         except Exception:  # noqa: BLE001
             return ("session",)
-        try:
-            issues = await self.source.capabilities(kind)
-            if issues:
-                return issues
-        except Exception:  # noqa: BLE001
-            return ("delivery", "rate")
         try:
             await self._signer()
         except Exception:  # noqa: BLE001
@@ -129,7 +123,9 @@ class ProductionProvider:
                 )
             )
             cap = self._fee_cap()
-            maximum = min(stock.available(0), rules.auto_nano, balance)
+            maximum = min(
+                stock.available(rules.direct.reserve_nano), rules.auto_nano, balance
+            )
             check(maximum > cap, "balance")
         except Exception:  # noqa: BLE001
             return ("inventory", "policy")
@@ -139,14 +135,12 @@ class ProductionProvider:
             nano = await service.probe_price(kind, units)
             if nano + cap > maximum:
                 return ("inventory",)
-            replacement, _, observed_until = await self.source.replacement(nano, cap)
-            check(time.time() < observed_until, "price")
+            rate = await self.rates.get(rules.direct.refresh_minutes)
+            offer, _ = rate.offer(nano, cap)
         except Exception:  # noqa: BLE001
             return ("rate",)
         try:
-            offer_total(
-                limits, stock, Offer(nano, cap, cap, replacement), wallet=LIVE_WALLET
-            )
+            direct_total(rules, stock, kind, units, offer)
         except Exception:  # noqa: BLE001
             return ("policy",)
         return ()
@@ -157,27 +151,30 @@ class ProductionProvider:
         check(0 < cap < 2**63, "limit")
         return cap
 
-    async def price(self, product: Product, nano: int) -> tuple[Offer, int]:
+    async def capacity(self, product: Product, nano: int, reserve: int) -> Policy:
         self.session.connection.check()
-        check(not await self.source.capabilities(product.kind), "receipt")
         await self._signer()
         _, _, balance = await self._wallet()
         stock, rules = await self._stock(balance, product.kind)
         rules.limits(product)
-        cap = self._fee_cap()
-        # سفارش در صف از قبل در held منظور شده است. ظرفیت آزاد پیشنهاد
-        # جدید در تراکنش فروش، زیر همان قفل موجودی کنترل می‌شود.
         check(
-            0 < nano and nano + cap <= min(balance, stock.nano, rules.auto_nano),
+            0 < reserve <= self._fee_cap()
+            and 0 < nano
+            and nano + reserve
+            <= min(
+                balance, stock.available(rules.direct.reserve_nano), rules.auto_nano
+            ),
             "balance",
         )
-        replacement, until, observed_until = await self.source.replacement(nano, cap)
         self.session.connection.check()
-        check(time.time() < observed_until <= until, "price")
-        if _commercial_until.get() is not None:
-            _commercial_until.set(until)
-        # در اقدام مالی، فقط مهلت کوتاه‌ترِ شاهد نرخ پذیرفته می‌شود.
-        return Offer(nano, cap, cap, replacement), observed_until
+        return rules
+
+    async def price(self, product: Product, nano: int) -> tuple[Offer, int]:
+        cap = self._fee_cap()
+        rules = await self.capacity(product, nano, cap)
+        rate = await self.rates.get(rules.direct.refresh_minutes)
+        self.session.connection.check()
+        return rate.offer(nano, cap)
 
     async def estimate(
         self, invoice: Invoice, expected: InvoiceExpectation
@@ -212,10 +209,10 @@ class ProductionProvider:
         digest = sha256(packet).hexdigest()
         self.session.connection.check()
         async with self.shop.engine.begin() as db:
-            key, price_until = (
+            key = (
                 await db.execute(
                     text("""
-              SELECT a.order_id, a.detail->'price_until' FROM shop.fragment_audit a
+              SELECT a.order_id FROM shop.fragment_audit a
               JOIN shop.fragment_sales s USING(order_id)
               WHERE a.reason='customer_submit' AND a.detail->>'digest'=:digest
               AND a.actor=:actor AND s.wallet=:wallet AND NOT s.sandbox
@@ -226,9 +223,8 @@ class ProductionProvider:
                         "wallet": LIVE_WALLET,
                     },
                 )
-            ).one()
-            check(type(price_until) is int and time.time() < price_until, "clock")
-            plan, _ = await committed(
+            ).scalar_one()
+            plan = await committed(
                 db, self.shop, self.data, key, self.session.payer.address
             )
             CustomerSupplier(self.session.payer, self).verify_packet(plan, packet)
@@ -249,7 +245,6 @@ class ProductionProvider:
             )
         self.session.connection.check()
         plan.check(int(time.time()))
-        check(time.time() < price_until, "clock")
         await broadcast.submit(packet, rpc_timeout=6)
 
     async def transactions(self, signed_body: bytes) -> Transactions:
@@ -266,13 +261,11 @@ class ProductionProvider:
         target = await self._rpc(chain._read, "msg_hash", outgoing, 6)
         return source, target
 
-    async def delivery(self, expected: InvoiceExpectation) -> Delivery | None:
-        return await self.source.delivery(expected)
-
 
 class Broker:
     def __init__(self, runtime: Runtime):
         self.runtime = runtime
+        self.rates = Rates(runtime.shop)
         self.provider: ProductionProvider | None = None
 
     async def handle(self, query: dict[str, object]) -> dict[str, object]:
@@ -295,7 +288,7 @@ class Broker:
         session = runtime.monitor.session
         if not self.provider or self.provider.session is not session:
             self.provider = ProductionProvider(
-                runtime.shop, session, runtime.intents.data
+                runtime.shop, session, runtime.intents.data, self.rates
             )
         service = Service(session, runtime.intents)
         if action == "ready":
@@ -325,29 +318,30 @@ class Broker:
                     "scope",
                 )
                 (await current(db, sandbox=False)).active().limits(product)
-            check(not await self.provider.source.capabilities(product.kind), "scope")
-            context = _commercial_until.set(0)
-            try:
-                proposal = await market.quote(product, myself=uid)
-                until = _commercial_until.get()
-                check(
-                    type(until) is int and time.time() < proposal.valid_until <= until,
-                    "price",
-                )
-                return asdict(proposal) | {
-                    "valid_until": until,
-                    "observed_until": proposal.valid_until,
-                }
-            finally:
-                _commercial_until.reset(context)
+            proposal = await market.quote(product, myself=uid)
+            check(proposal.current(time.time(), sandbox=False), "price")
+            return asdict(proposal)
         check(
-            query.keys() == {"action", "key"} and action in {"process", "follow"},
+            query.keys() == {"action", "key"}
+            and action in {"verify", "process", "follow"},
             "scope",
         )
         key = UUID(query["key"])
         check(str(key) == query["key"] and key.int != 0, "order")
         # پیگیری حتی در توقف فروش ادامه دارد و هرگز از process عبور نمی‌کند.
         worker = market.worker()
+        if action == "verify":
+            async with runtime.shop.engine.begin() as db:
+                account = await worker.account(db, key)
+                sale = await worker.sales.read(account, key)
+                check(sale.order.state == Stage.QUOTED, "order")
+                (await control(db)).scope(runtime.shop, sale.order.user_id).require(
+                    False, sale.sales_revision
+                )
+                await worker.sales.recheck(db, await current(db, sandbox=False), sale)
+            await market.verify(sale)
+            await self.provider.capacity(sale.product, sale.nano, sale.offer.reserve)
+            return {"key": str(key), "verified": True}
         stage = await (
             market.follow(worker, key)
             if action == "follow"
@@ -367,6 +361,7 @@ async def main() -> None:
         broker = Broker(runtime)
         async with asyncio.TaskGroup() as tasks:
             tasks.create_task(runtime.run())
+            tasks.create_task(broker.rates.run())
             tasks.create_task(serve(BROKER, APP_UID, broker.handle))
     finally:
         await shop.engine.dispose()
