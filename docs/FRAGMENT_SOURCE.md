@@ -2,7 +2,7 @@
 
 [تصمیم تامین](FRAGMENT.md) · [منبع ثابت](https://github.com/S1qwy/fragment-api-py/tree/6a31633c77dd3567b62bbbd1b253cce7684a90e0) · [قفل منبع](../app/fragment_source/upstream.lock.json) · [اعلان و مجوز](../app/fragment_source/LICENSE) · [آزمون قرارداد](../tests/test_fragment_source.py)
 
-[مقایسه مستقیم مسیر خرید با نسخه ۱۴٫۷٫۰](FRAGMENT_COMPATIBILITY.md) تفاوت‌ها از احراز تا گزارش پرداخت و بازیابی را توضیح می‌دهد. برای اقدام مالی، [دستور جاری](FRAGMENT_LIVE_CONNECTION.md)، [شبکه V5R1](FRAGMENT_NETWORK.md) و [اجرای محدود مالک](../deploy/fragment_signer/OWNER_PURCHASE.md) ملاک‌اند. تجربه‌های غیرمالی پیشین و وضعیت نسخه‌های قدیمی در ادامه به عنوان سابقه آمده‌اند.
+[مقایسه مستقیم مسیر خرید با نسخه ۱۴٫۷٫۰](FRAGMENT_COMPATIBILITY.md) تفاوت‌ها از احراز تا گزارش پرداخت و بازیابی را توضیح می‌دهد. در سابقهٔ پرداخت شخصی مالک، [دستور یک‌باره](FRAGMENT_LIVE_CONNECTION.md)، [شبکه V5R1](FRAGMENT_NETWORK.md) و [اجرای محدود مالک](../deploy/fragment_signer/OWNER_PURCHASE.md) ملاک بودند. برای اتصال مشتری [الزامات فروش](OPERATIONS.md) را رعایت کنید. تجربه‌های غیرمالی پیشین و وضعیت نسخه‌های قدیمی در ادامه به عنوان سابقه آمده‌اند.
 
 ## تطبیق منبع در ۲۷ دسامبر ۲۰۲۶
 
