@@ -27,7 +27,7 @@ from app.config import Settings
 from app.customers import Customers
 from app.fragment_fulfilment import Market
 from app.fragment_intents import Intents
-from app.fragment_policy import LIVE_WALLET, current, save
+from app.fragment_policy import current, save
 from app.fragment_source import Product
 from app.fragment_source.service import Service
 from app.fragment_source.session import ServerSession
@@ -35,6 +35,7 @@ from app.private_data import PrivateData
 from app.providers import Providers
 from app.rules import Method, load_policy, write_rules
 from app.sales_admin import command
+from app.shop import ConflictError
 from app.sms_ir import SmsClient, SmsPolicy
 
 STAFF = FAST + 100
@@ -246,15 +247,58 @@ async def exercise(engine: AsyncEngine) -> None:
         assert not calls
         await mode("stopped")
         await mode("limited", success=False)
+        # The staging panel can record documents while stopped. No spend grant.
+        setup = settings.model_copy(
+            update={
+                "environment": "staging",
+                "production_allowed": False,
+                "market_setup": True,
+            }
+        )
+        admin = setup.shop(engine)
+        assert admin
+        view = await fragment_api.report(admin, NEW)
+        assert view["setup"] and not view["trial"]
+        doc = fragment_api.Change.model_validate(
+            {
+                "action": "supply",
+                "trial": False,
+                "sales_revision": revision,
+                "revision": 0,
+                "reason": "ثبت آزمایشی",
+                "confirmed": True,
+                "supply": {
+                    "method": "ton",
+                    "source": "bulk001",
+                    "nano": "300000000000",
+                    "purchase_toman": "999900",
+                    "trade_toman": "100",
+                    "withdrawal_toman": "0",
+                    "conversion_toman": "0",
+                    "usdt_micro": "0",
+                    "reference_toman": "0",
+                },
+            }
+        )
+        await fragment_api.commit(admin, NEW, doc)
+        for rejected in (
+            doc,
+            doc.model_copy(update={"sales_revision": revision - 1}),
+            doc.model_copy(update={"action": "resume", "supply": None}),
+        ):
+            try:
+                await fragment_api.commit(admin, NEW, rejected)
+            except ConflictError:
+                pass
+            else:
+                raise AssertionError("Duplicate, stale or resume in setup")
+        view = await fragment_api.report(admin, NEW)
+        assert view["stock"] == {"nano": "300000000000", "cost": "1000000", "held": "0"}
+        assert not (await command(admin, setup, {"action": "status"}))["ready"]
         async with engine.begin() as db:
             await db.execute(
                 text("""INSERT INTO shop.fragment_policy(revision,actor,value,paused,cause,action,reason,sandbox)
                 SELECT revision+1,actor,value,false,'','resume','آزمون',false FROM shop.fragment_policy ORDER BY revision DESC LIMIT 1""")
-            )
-            await db.execute(
-                text("""INSERT INTO shop.ton_stock(source,wallet,sandbox,nano,cost,actor_id,reason)
-                SELECT :fresh,:wallet,false,nano,cost,actor_id,reason FROM shop.ton_stock WHERE sandbox"""),
-                {"wallet": LIVE_WALLET, "fresh": secrets.token_bytes(32)},
             )
         snapshot = await command(shop, settings, {"action": "status"})
         assert snapshot["products"] == problems and snapshot["ready"]
@@ -439,15 +483,13 @@ async def exercise(engine: AsyncEngine) -> None:
         await buyer.click("fg_history")
         await buyer.say(str(live))
         assert buyer.dialog.service_step == "receipt"
-        assert (
-            "سفارش شما انجام شد" in buyer.bot.body and str(live) not in buyer.bot.body
-        )
+        assert "سفارش انجام شد" in buyer.bot.body and str(live) not in buyer.bot.body
         assert "support" in buyer.dialog.issued
         async with asyncio.timeout(15):
             while not any(c.args[1] == FAST for c in notices.await_args_list):  # noqa: ASYNC110
                 await asyncio.sleep(0.15)
         (notice,) = [c.args[2] for c in notices.await_args_list if c.args[1] == FAST]
-        assert "سفارش شما انجام شد" in notice.plain and str(live) not in notice.plain
+        assert "سفارش انجام شد" in notice.plain and str(live) not in notice.plain
         assert not notice.keys and "پشتیبانی" in notice.plain
         async with engine.connect() as db:
             assert (

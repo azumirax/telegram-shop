@@ -214,7 +214,7 @@ def test_private_customer_completion_has_only_support() -> None:
         support="https://t.me/example",
     )
     view = render(app, notice, "https://example.org/admin")
-    assert view.plain == "سفارش شما انجام شد"
+    assert view.plain == "سفارش انجام شد"
     assert len(view.keys) == 1 and view.keys[0][0].url == notice.support
     fallback = render(
         app, Notice("done", "fragment_done", "private", 1, 42, buyer=101), ""

@@ -814,6 +814,8 @@ class Appearance(Model):
         old = _message("فقط اگه پولی نفرستادی، درخواست رو لغو کن.")
         if value.get("pay_cancel") == old:
             value["pay_cancel"] = MESSAGES["pay_cancel"].model_copy()
+        if value.get("fg_live_receipt") == _message("سفارش شما انجام شد"):
+            value["fg_live_receipt"] = MESSAGES["fg_live_receipt"].model_copy()
         previous = {
             "welcome": "<b>سلام {first_name}، به فروشگاه {shop_name} خوش اومدی!</b> 👋\nیکی از گزینه‌های پایین رو انتخاب کن.",
             "sv_quantity_premium": "اشتراک {number} ماهه",

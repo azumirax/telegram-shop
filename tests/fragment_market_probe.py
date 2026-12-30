@@ -28,6 +28,7 @@ from app.config import Settings
 from app.customers import Customers
 from app.fragment_fulfilment import Chain, Market, Plan
 from app.fragment_intents import Intents
+from app.fragment_policy import audit
 from app.fragment_sales import Offer
 from app.fragment_source import Invoice, Product
 from app.fragment_source.client import Payer
@@ -215,6 +216,22 @@ class Local:
             raise asyncio.CancelledError
         if self.revoke:
             self.connection.revoke()
+        # The external authority normally records this before returning a packet.
+        async with self.engine.begin() as db:
+            key = await db.scalar(
+                text(
+                    "SELECT id FROM shop.orders WHERE payment_id=:payment AND NOT sandbox"
+                ),
+                {"payment": plan.expected.payment},
+            )
+            if key:
+                await audit(
+                    db,
+                    NEW,
+                    key,
+                    "customer_sign",
+                    {"digest": plan.estimate.digest.hex()},
+                )
         return bytes.fromhex("b5ee9c72") + digest(ref) * 3
 
     def verify_packet(self, plan: Plan, packet: bytes) -> bytes:
@@ -223,6 +240,18 @@ class Local:
 
     async def submit_once(self, packet: bytes) -> None:
         assert packet not in self.sent
+        # Match the broker boundary. A committed packet alone never proves broadcast.
+        async with self.engine.begin() as db:
+            value = sha256(packet).hexdigest()
+            key = await db.scalar(
+                text("""SELECT a.order_id FROM shop.fragment_audit a
+                    JOIN shop.fragment_sales s USING(order_id)
+                    WHERE NOT s.sandbox AND a.reason='customer_submit'
+                      AND a.detail->>'digest'=:digest"""),
+                {"digest": value},
+            )
+            if key:
+                await audit(db, NEW, key, "customer_broadcast", {"digest": value})
         self.sent.add(packet)
         self.seqno += 1
         if self.lost:
@@ -477,7 +506,7 @@ async def exercise(engine: AsyncEngine) -> None:
         assert len(local.reports) == 2
         await c.click("sv_track")
         assert c.dialog.service_step == "receipt" and "support" in c.dialog.issued
-        assert "سفارش شما انجام شد" in c.bot.body and str(second) not in c.bot.body
+        assert "سفارش انجام شد" in c.bot.body and str(second) not in c.bot.body
         local.reject = True
         before = await balance()
         await quote()
