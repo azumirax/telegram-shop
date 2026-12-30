@@ -61,23 +61,9 @@ export function gatewayEndpoints(origin: string) {
   ]
 }
 
-export type Credential = 'api_key' | 'return_secret' | 'webhook_secret'
-export function credentialError(name: ProviderName, field: Credential, value: string, mode: Environment = 'sandbox') {
-  if (!value) return ''
-  if (!/^[!-~]{1,1024}$/.test(value)) return 'مقدار را بدون فاصله و با نویسه‌های لاتین وارد کنید.'
-  if (name === 'sms') return ''
-  if (field === 'api_key') {
-    if (mode === 'production') return /^sk_(?!test_).+$/.test(value) ? '' : 'کلید مخفی محیط عملیاتی را وارد کنید.'
-    if (mode !== 'sandbox' || !/^(?:sk|rk)_test_.+$/.test(value)) return 'فقط کلید مخفی آزمایشی درگاه را وارد کنید.'
-  }
-  if (field === 'return_secret' && !/^rds_.{1,1018}$/.test(value)) return 'راز بازگشت مشتری معتبر نیست.'
-  if (field === 'webhook_secret' && !/^whsec_.+$/.test(value)) return 'راز وب‌هوک معتبر نیست.'
-  return ''
-}
-
 export function activationHint(state: ProviderState) {
   if (!state.encryption_ready || (state.sms && !state.available)) return 'کلیدهای داخلی سرور آماده نیستند.'
-  if (!state.configured) return 'ابتدا کلید را وارد و ذخیره کنید.'
+  if (!state.configured) return 'ابتدا کلید را در منوی خصوصی سرور ثبت کنید.'
   const result = state.last_test_result
   if (state.sms && state.connected && result !== 'ok') {
     if (result === 'template_rejected') return 'قالب رد شده است. قالب تاییدشده دیگری انتخاب کنید.'

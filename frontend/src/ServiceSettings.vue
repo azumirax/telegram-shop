@@ -16,20 +16,18 @@ const base = 'services/' + props.service + '/'
 const tabs = { sale: 'فروش و موجودی', price: 'قیمت‌گذاری و هزینه‌ها', connection: 'اتصال و کلیدها', history: 'سابقه تغییرات' }
 const tab = ref<keyof typeof tabs>('sale')
 const saved = ref<Snapshot>(), form = ref<Terms>(), fixed = ref(true), reason = ref('')
-const key = ref(''), action = ref<'keep' | 'replace' | 'remove'>('keep')
 const status = ref<Status>(), checked = ref(''), report = ref<Report>()
 const history = ref<{ items: Change[]; more: boolean }>(), page = ref(1), retry = ref(0)
 const error = ref(''), readError = ref(''), stale = ref(false), success = ref(false)
 const modal = ref<InstanceType<typeof Confirmation>>()
-const reviewed = ref<{ revision: string; value: Terms; confirmed: true; reason: string; api_key?: string }>()
-const differences = computed(() => saved.value && reviewed.value ? changes(saved.value, reviewed.value.value, action.value) : [])
+const reviewed = ref<{ revision: string; value: Terms; confirmed: true; reason: string }>()
+const differences = computed(() => saved.value && reviewed.value ? changes(saved.value, reviewed.value.value) : [])
 
 function reset(next: Snapshot) {
   saved.value = next
   form.value = draft(next.value)
   fixed.value = next.value.markup_toman !== '0'
-  action.value = 'keep'
-  key.value = reason.value = error.value = ''
+  reason.value = error.value = ''
   stale.value = success.value = false
   reviewed.value = undefined
 }
@@ -80,12 +78,7 @@ function review() {
     tab.value = error.value.includes('خرید') ? 'sale' : error.value.includes('پاسخ') ? 'connection' : 'price'
     return
   }
-  if (action.value === 'replace' && !/^trial_[0-9a-f]{32}$/.test(key.value)) {
-    tab.value = 'connection'
-    error.value = 'کلید ساختگی درست نیست. قالب زیر کادر رو بررسی کنین.'
-    return
-  }
-  if (!changes(saved.value, value, action.value).length) {
+  if (!changes(saved.value, value).length) {
     error.value = 'هنوز چیزی عوض نشده.'
     return
   }
@@ -94,8 +87,7 @@ function review() {
     return
   }
   error.value = ''
-  reviewed.value = { revision: saved.value.revision, value, confirmed: true, reason: reason.value.trim(),
-    ...(action.value === 'keep' ? {} : { api_key: action.value === 'remove' ? '' : key.value }) }
+  reviewed.value = { revision: saved.value.revision, value, confirmed: true, reason: reason.value.trim() }
   modal.value?.show()
 }
 async function save(body: object, signal: AbortSignal) {
@@ -107,7 +99,6 @@ async function save(body: object, signal: AbortSignal) {
   } catch (e) {
     stale.value = !(e instanceof ApiError) || ![401, 403, 422, 429].includes(e.status)
     if (stale.value) {
-      key.value = ''
       reviewed.value = undefined
       error.value = e instanceof ApiError && e.status === 409 ? failureText(e)
         : 'نتیجه ذخیره مشخص نیست. اول آخرین نسخه رو بگیرین.'
@@ -194,19 +185,10 @@ async function save(body: object, signal: AbortSignal) {
         </template>
         <template v-else>
           <div class="grid sm:grid-cols-2 gap-4">
-            <label>تامین‌کننده<select class="field" v-model="form.provider" @change="key = ''; action = 'keep'">
+            <label>تامین‌کننده<select class="field" v-model="form.provider">
               <option v-for="(label,id) in providers" :key="id" :value="id">{{ label }}</option>
             </select></label>
             <label>مهلت پاسخ (ثانیه)<input class="field" dir="ltr" inputmode="numeric" maxlength="2" v-model="form.timeout_seconds"></label>
-            <label>کلید اتصال<select v-model="action" class="field" @change="key = ''">
-              <option value="keep">{{ form.provider !== saved.value.provider ? 'مسیر جدید بدون کلید' : 'بدون تغییر' }}</option>
-              <option value="replace">جایگزینی با کلید ساختگی</option>
-              <option v-if="saved.has_key && form.provider === saved.value.provider" value="remove">حذف از نسخه بعدی</option>
-            </select></label>
-            <label v-if="action === 'replace'">کلید ساختگی جدید
-              <input class="field" type="password" v-model="key" autocomplete="new-password" dir="ltr" maxlength="38">
-              <small class="hint">فقط <bdi>trial_</bdi> و بعدش ۳۲ نویسه از <bdi>0–9</bdi> و <bdi>a–f</bdi> بنویسین.</small>
-            </label>
           </div>
           <p v-if="form.provider === 'trial-b'" class="hint mt-4">
             پاسخ اول قطع می‌شه و وضعیت همون سفارش رو پیگیری می‌کنیم.
@@ -214,7 +196,7 @@ async function save(body: object, signal: AbortSignal) {
             <template v-else-if="service === 'gift' || service === 'premium'">رسید نمونه با ساختار تراکنش ربات تلگرام بررسی می‌شه.</template>
             هیچ درخواستی به بیرون نمی‌فرستیم.
           </p>
-          <p class="warning mt-4">کلید واقعی وارد نکنین. کلید قبلی به مسیر جدید منتقل نمی‌شه. پیگیری تحویل از مسیر اولیه ادامه داره.</p>
+          <p class="warning mt-4">کلید ساختگی فقط از منوی خصوصی سرور مدیریت می‌شه. کلید قبلی به مسیر جدید منتقل نمی‌شه. پیگیری تحویل از مسیر اولیه ادامه داره.</p>
         </template>
         <label class="block mt-5">دلیل تغییر<input v-model="reason" class="field" maxlength="160" placeholder="چرا این تنظیمات رو عوض می‌کنین؟"></label>
         <p class="hint mt-2">همه بخش‌های این خدمت با هم ذخیره می‌شن. توی دلیل، کلید یا اطلاعات شخصی ننویسین.</p>

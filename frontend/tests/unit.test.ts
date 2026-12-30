@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest'
 import { cardDigits, cardError } from '../src/card'
 import { validCaseQuery, validDecisionReason } from '../src/identity'
 import { gatewayStatus, kycIssue, amount, rial, validTransfer, validQuery, validUser, latin, operationError } from '../src/business'
-import { credentialError, gatewayEndpoints, resultLabel } from '../src/providers'
+import { activationHint, type ProviderState, gatewayEndpoints, resultLabel } from '../src/providers'
 import { ApiError, errorMessage } from '../src/api'
 import { availableSections, botLink, lengthOf, menuRows, sampleMessage, time,
   toggleGrant, validName, validReason } from '../src/model'
@@ -128,22 +128,11 @@ describe('service controls', () => {
       origin + '/payments/bezanbecard/return', origin + '/payments/bezanbecard/webhook',
     ])
   })
-  it('accepts only distinct sandbox credentials and preserves empty fields', () => {
-    for (const field of ['api_key', 'return_secret', 'webhook_secret'] as const) {
-      expect(credentialError('gateway', field, '')).toBe('')
-      for (const value of ['sk_live_invalid', 'rk_live_example', 'rk_test_', 'pk_test_example', 'rk_test_ bad', 'rk_test_x\n', 'rk_test_' + 'x'.repeat(1017), 'sk_test_', 'rds_', 'whsec_', 'sk_test_ a'])
-        expect(credentialError('gateway', field, value)).not.toBe('')
-    }
-    expect(credentialError('gateway', 'api_key', 'sk_test_demo')).toBe('')
-    expect(credentialError('gateway', 'api_key', 'rk_test_demo')).toBe('')
-    expect(credentialError('gateway', 'api_key', 'rk_test_demo', 'production')).toBeTruthy()
-    expect(credentialError('gateway', 'webhook_secret', 'rk_test_demo')).toBeTruthy()
-    expect(credentialError('gateway', 'return_secret', 'rk_test_demo')).toBeTruthy()
-    expect(credentialError('gateway', 'return_secret', 'rds_demo')).toBe('')
-    expect(credentialError('gateway', 'webhook_secret', 'whsec_demo')).toBe('')
-    expect(credentialError('gateway', 'return_secret', 'whsec_demo')).not.toBe('')
-    expect(credentialError('gateway', 'webhook_secret', 'sk_test_demo')).not.toBe('')
-    expect(credentialError('sms', 'api_key', 'SAMPLE')).toBe('')
+  it('directs operators to the private menu and shows only missing credentials', () => {
+    const gateway = { encryption_ready: true, gateway: {}, configured: false } as ProviderState
+    expect(activationHint(gateway)).toContain('منوی خصوصی سرور')
+    expect(activationHint({ ...gateway, configured: true, return_configured: true })).toContain('راز وب‌هوک')
+    expect(activationHint({ ...gateway, configured: true, webhook_configured: true })).toContain('راز بازگشت')
   })
   it('distinguishes gateway outcomes, exact rial and settlement in the sandbox', () => {
     const row = { state: 'unknown' as const, gateway_status: 'succeeded', issue: false, sandbox: true }
@@ -186,12 +175,6 @@ describe('protected settings', () => {
       expect(cardError(number, person, 'ویرایش مقصد')).toBeTruthy()
     }
     for (const reason of [holder, 'کارت ۴۲۴۲-۴۲۴۲-۴۲۴۲', pan]) expect(cardError(pan, holder, reason)).toBeTruthy()
-  })
-  it('rejects a key from the wrong payment environment even before saving', () => {
-    expect(credentialError('gateway', 'api_key', 'sk_test_example', 'production')).toBeTruthy()
-    expect(credentialError('gateway', 'api_key', 'sk_example', 'sandbox')).toBeTruthy()
-    expect(credentialError('gateway', 'api_key', 'sk_example', 'production')).toBe('')
-    expect(credentialError('gateway', 'api_key', 'sk_bad example', 'production')).toBeTruthy()
   })
 })
 
@@ -311,7 +294,7 @@ describe('service settings', () => {
     expect(validateService('premium', form, false).error).toBeTruthy()
     expect(validateService('premium', { ...form, max_units: '12' }, false).value).toBeTruthy()
     expect(validateService('gift', { ...form, max_units: '2' }, false).error).toBeTruthy()
-    expect(serviceChanges(saved, { ...saved.value, provider: 'trial-b' }, 'keep').map(row => row.label))
+    expect(serviceChanges(saved, { ...saved.value, provider: 'trial-b' }).map(row => row.label))
       .toEqual(['تامین‌کننده', 'کلید اتصال'])
   })
   it('accepts only known service routes', () => {

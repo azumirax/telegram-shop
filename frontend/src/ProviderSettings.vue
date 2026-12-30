@@ -7,7 +7,7 @@ import StatusToast from './StatusToast.vue'
 import { ApiError, errorMessage, request } from './api'
 import { operationError, stamp, uncertain, type Rules } from './business'
 import { digits, validReason } from './model'
-import { activationHint, credentialError, environmentName, gatewayEndpoints, resultLabel, type Credential, type Environment, type ProviderName,
+import { activationHint, environmentName, gatewayEndpoints, resultLabel, type Environment, type ProviderName,
   type ProviderState, type Template } from './providers'
 
 const props = defineProps<{ name: ProviderName; csrf: string }>()
@@ -20,10 +20,7 @@ const mode = computed(() => gateway.value?.environment ?? 'sandbox')
 const modeName = computed(() => environmentName(mode.value))
 const switching = computed(() => !!gateway.value && mode.value !== saved.value?.selected_environment)
 const productionLocked = computed(() => mode.value === 'production' && !saved.value?.production_allowed)
-const form = ref<HTMLFormElement>()
 const toast = ref<InstanceType<typeof StatusToast>>()
-const invalidKey = ref(''), privateReason = ref(false)
-const changed = ref<Record<Credential, boolean>>({ api_key: false, return_secret: false, webhook_secret: false })
 const enabled = ref(false), testing = ref(false), loading = ref(false), stale = ref(false)
 const failure = ref(''), reason = ref('')
 const modal = ref<InstanceType<typeof Confirmation>>()
@@ -33,27 +30,23 @@ const controller = new AbortController()
 const endpoints = gatewayEndpoints(window.location.origin)
 const copied = ref(''), selected = ref('')
 const credentials = computed(() => gateway.value ? [
-  { id: 'api_key', label: 'کلید مخفی ' + modeName.value, prefix: mode.value === 'sandbox' ? 'sk_test_…' : 'ثبت محرمانه', configured: saved.value?.configured },
-  { id: 'return_secret', label: 'راز بازگشت مشتری', prefix: 'rds_…', configured: saved.value?.return_configured },
-  { id: 'webhook_secret', label: 'راز وب‌هوک', prefix: 'whsec_…', configured: saved.value?.webhook_configured },
-] as const : [
-  { id: 'api_key', label: saved.value?.configured ? 'کلید جدید' : 'کلید دسترسی',
-    prefix: saved.value?.configured ? 'خالی بگذارید تا کلید قبلی حفظ شود' : '', configured: saved.value?.configured },
-] as const)
+  { label: 'کلید مخفی ' + modeName.value, configured: saved.value?.configured },
+  { label: 'راز بازگشت مشتری', configured: saved.value?.return_configured },
+  { label: 'راز وب‌هوک', configured: saved.value?.webhook_configured },
+] : [{ label: 'وضعیت کلید', configured: saved.value?.configured }])
+const privateReason = computed(() => /(?:rds_|whsec_|[sr]k_)/.test(reason.value))
 const proposed = computed(() => sms.value && { ...sms.value, template_id: sms.value.template_id || null })
 const templateChanged = computed(() => proposed.value?.template_id !== saved.value?.sms?.template_id ||
   sms.value?.parameter !== saved.value?.sms?.parameter)
-const credentialsChanged = computed(() => Object.values(changed.value).some(Boolean) || templateChanged.value)
-const dirty = computed(() => saved.value && (switching.value || credentialsChanged.value || enabled.value !== saved.value.enabled ||
+const dirty = computed(() => saved.value && (switching.value || templateChanged.value || enabled.value !== saved.value.enabled ||
   JSON.stringify(proposed.value) !== JSON.stringify(saved.value.sms)))
 const configured = computed(() => credentials.value.every(field => field.configured))
-const canEnable = computed(() => saved.value?.can_enable && configured.value && !credentialsChanged.value &&
+const canEnable = computed(() => saved.value?.can_enable && configured.value && !templateChanged.value &&
   !switching.value && !productionLocked.value &&
   (sms.value ? !!proposed.value?.template_id : saved.value.limits_ready && !!gateway.value?.merchant))
 const availableTemplates = computed(() => saved.value?.templates.filter(t => t.parameters.length === 1) ?? [])
 const validation = computed(() => {
-  if (credentialsChanged.value && !saved.value?.encryption_ready) return 'کلیدهای داخلی سرور آماده نیستند.'
-  if (invalidKey.value) return invalidKey.value
+  if (templateChanged.value && !saved.value?.encryption_ready) return 'کلیدهای داخلی سرور آماده نیستند.'
   if (privateReason.value)
     return 'اطلاعات خصوصی را در دلیل تغییر ننویسید.'
   if (dirty.value && enabled.value && !canEnable.value) return 'ابتدا سرویس را خاموش ذخیره کنید و اتصال را دوباره بررسی کنید.'
@@ -65,7 +58,7 @@ const canTest = computed(() => ready.value && !testHint.value)
 const testHint = computed(() => {
   if (stale.value) return 'آخرین نسخه تنظیمات را دریافت کنید.'
   if (dirty.value) return 'ابتدا تغییرات را ذخیره کنید یا انصراف بزنید.'
-  if (!saved.value?.configured) return 'ابتدا کلید را وارد و ذخیره کنید.'
+  if (!saved.value?.configured) return 'ابتدا کلید را در منوی خصوصی سرور ثبت کنید.'
   if (!saved.value.available) return 'کلیدهای داخلی سرور آماده نیستند.'
   return ''
 })
@@ -73,40 +66,9 @@ const enableHint = computed(() => {
   if (!saved.value || enabled.value || canEnable.value) return ''
   if (productionLocked.value) return 'پرداخت عملیاتی در این استقرار بسته است.'
   if (switching.value) return 'ابتدا تغییر محیط را ذخیره کنید.'
-  if (credentialsChanged.value) return 'اطلاعات جدید را با سرویس خاموش ذخیره کنید و دوباره اتصال را بررسی کنید.'
+  if (templateChanged.value) return 'اطلاعات جدید را با سرویس خاموش ذخیره کنید و دوباره اتصال را بررسی کنید.'
   return activationHint(saved.value)
 })
-// Read credentials only from the password fields. Only presence flags enter Vue state.
-function credentialInput(id: Credential) {
-  return form.value?.elements.namedItem(id) as HTMLInputElement | null
-}
-function forget() {
-  for (const { id } of credentials.value) {
-    const field = credentialInput(id)
-    if (field) field.value = ''
-    changed.value[id] = false
-  }
-  invalidKey.value = ''
-  privateReason.value = false
-}
-function checkPrivateReason() {
-  privateReason.value = /(?:rds_|whsec_|[sr]k_)/.test(reason.value) ||
-    credentials.value.some(({ id }) => {
-      const value = credentialInput(id)?.value
-      return !!value && reason.value.includes(value)
-    })
-}
-function changeKey() {
-  invalidKey.value = ''
-  for (const { id } of credentials.value) {
-    const value = credentialInput(id)?.value ?? ''
-    changed.value[id] = !!value
-    invalidKey.value ||= credentialError(props.name, id, value, mode.value)
-  }
-  if (credentialsChanged.value) enabled.value = false
-  if (!dirty.value) reason.value = ''
-  checkPrivateReason()
-}
 async function copyAddress(url: string) {
   copied.value = selected.value = ''
   try {
@@ -121,7 +83,6 @@ async function copyAddress(url: string) {
 }
 function reset(next: ProviderState) {
   if (next.name !== props.name) throw new Error('Unexpected service')
-  forget()
   saved.value = next
   enabled.value = next.enabled
   sms.value = structuredClone(next.sms)
@@ -151,13 +112,11 @@ async function load(environment?: Environment) {
 function selectMode(event: Event) {
   const value = (event.target as HTMLSelectElement).value
   if (value !== 'sandbox' && value !== 'production') return
-  forget()
   void load(value)
 }
 onMounted(() => load())
 onUnmounted(() => {
   controller.abort()
-  forget()
 })
 function choose(t: Template) {
   if (!sms.value || t.parameters.length !== 1) return
@@ -166,7 +125,6 @@ function choose(t: Template) {
   if (templateChanged.value) enabled.value = false
 }
 function review(test: boolean) {
-  changeKey()
   if (test ? !canTest.value : !canSave.value) return
   testing.value = test
   modal.value?.show()
@@ -182,9 +140,7 @@ async function save() {
       ? request<ProviderState>(path + '/test', input, props.csrf)
       : request<ProviderState>(path, { ...input, enabled: enabled.value, sms: proposed.value,
         gateway: gateway.value ? { merchant: gateway.value.merchant, environment: mode.value } : null,
-        ...Object.fromEntries(credentials.value.map(({ id }) => [id, credentialInput(id)?.value ?? ''])),
       }, props.csrf)
-    forget()
     const next = await result
     reset(next)
     if (!testing.value) toast.value?.show('تنظیمات سرویس ذخیره شد.')
@@ -194,7 +150,6 @@ async function save() {
     else failure.value = gateway.value && next.last_test_result === 'validation_error'
       ? 'کلید مخفی و شناسه حساب را بررسی کنید.' : resultLabel(next.last_test_result)
   } catch (error) {
-    // A failed secret rotation must not turn into a subsequent disable-only write.
     reset(saved.value)
     stale.value = uncertain(error) || error instanceof ApiError && error.status === 409
     denied = error instanceof ApiError && [401, 403].includes(error.status)
@@ -214,7 +169,7 @@ async function save() {
   <StatusToast ref="toast" />
   <p v-if="loading" role="status">دریافت تنظیمات سرویس…</p>
   <div v-else-if="saved" class="services">
-    <form ref="form" class="panel" autocomplete="off" @submit.prevent="review(false)">
+    <form class="panel" autocomplete="off" @submit.prevent="review(false)">
       <div class="split pb-4 border-b border-line mb-4">
         <h2>{{ sms ? 'ارسال کد تایید' : 'درگاه پرداخت' }}</h2>
         <span class="pill neutral">{{ dirty ? 'ذخیره نشده' : 'نسخه ' + digits(saved.config_revision) }}</span>
@@ -223,7 +178,7 @@ async function save() {
         <div :class="{ pair: gateway }">
           <label>سرویس مجاز<select class="field" disabled><option>{{ service }}</option></select></label>
           <label v-if="gateway">محیط<select class="field" :value="mode" @change="selectMode"
-            :disabled="credentialsChanged || enabled !== saved.enabled" :aria-describedby="dirty ? 'mode-hint' : undefined">
+            :disabled="templateChanged || enabled !== saved.enabled" :aria-describedby="dirty ? 'mode-hint' : undefined">
             <option value="sandbox">آزمایشی</option><option value="production">عملیاتی</option>
           </select></label>
         </div>
@@ -234,19 +189,12 @@ async function save() {
         <label v-if="gateway">شناسه حساب پذیرنده <small class="hint font-normal">از بررسی حساب</small>
           <input readonly class="field" :value="gateway.merchant" dir="auto" placeholder="پس از بررسی موفق ثبت می‌شود" />
         </label>
-        <div v-else class="split"><span>وضعیت کلید</span>
-          <span class="pill" :class="{ neutral: !saved.configured }"><LockKeyhole />{{ saved.configured ? 'ثبت شده' : 'ثبت نشده' }}</span>
-        </div>
-        <label v-for="field in credentials" :key="field.id">
-          <span class="split flex-wrap">{{ field.label }}
-            <span v-if="gateway" class="pill" :class="{ neutral: !field.configured }">
-              <LockKeyhole />{{ field.configured ? 'ثبت شده' : 'ثبت نشده' }}
-            </span>
+        <div v-for="field in credentials" :key="field.label" class="split flex-wrap">{{ field.label }}
+          <span class="pill" :class="{ neutral: !field.configured }">
+            <LockKeyhole />{{ field.configured ? 'ثبت شده' : 'ثبت نشده' }}
           </span>
-          <input :id="field.id" :aria-label="field.label" type="password" dir="ltr" maxlength="1024"
-            autocomplete="new-password" class="field" :placeholder="field.prefix" @input="changeKey" />
-        </label>
-        <small v-if="gateway" class="hint">برای حفظ اطلاعات قبلی، فیلدهای محرمانه را خالی بگذارید.</small>
+        </div>
+        <small class="hint">ثبت، تعویض و لغو کلیدها فقط از منوی خصوصی سرور انجام می‌شود.</small>
         <div>
           <div class="split flex-wrap">
             <label class="flex gap-2 items-center"><input v-model="enabled" type="checkbox" :disabled="!enabled && !canEnable"
@@ -281,7 +229,7 @@ async function save() {
             <label>سقف ارسال در ساعت<input v-model.number="sms.hourly_limit" type="number" min="1" max="10" required class="field" /></label>
           </div>
         </template>
-        <ReasonField v-if="dirty" v-model="reason" @update:model-value="checkPrivateReason" />
+        <ReasonField v-if="dirty" v-model="reason" />
         <p v-if="validation" role="alert" class="invalid">{{ validation }}</p>
         <div class="flex flex-wrap gap-2">
           <button type="submit" class="btn" :disabled="!canSave"><Check />مرور و ذخیره</button>
@@ -352,9 +300,6 @@ async function save() {
       <div class="detail"><span>نسخه ذخیره شده</span><b>{{ digits(saved.config_revision) }}</b></div>
       <p v-if="testing" class="py-3">{{ sms ? 'اتصال و وضعیت قالب بررسی می‌شود. پیامکی ارسال نمی‌شود.' : 'فقط حساب بررسی می‌شود. پرداختی ساخته نمی‌شود.' }}</p>
       <template v-else>
-        <div v-for="field in credentials" :key="field.id" class="detail">
-          <span>{{ field.label }}</span><b>{{ changed[field.id] ? 'جدید' : 'بدون تغییر' }}</b>
-        </div>
         <div v-if="sms" class="detail"><span>شناسه قالب</span><bdi>{{ sms.template_id || 'تعیین نشده' }}</bdi></div>
         <div class="detail"><span>وضعیت</span><b>{{ enabled ? 'فعال' : 'خاموش' }}</b></div>
       </template>

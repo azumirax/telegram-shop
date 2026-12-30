@@ -68,11 +68,11 @@ export function fields(value: Terms) {
       key === 'markup_bps' ? scaled(value[key], 2).replace(/[0-9]/g, c => '۰۱۲۳۴۵۶۷۸۹'[+c]).replace('.', '٫') : number(value[key])])),
   } as Record<string, string>
 }
-export function changes(saved: Snapshot, value: Terms, action: 'keep' | 'replace' | 'remove') {
+export function changes(saved: Snapshot, value: Terms) {
   const before = fields(saved.value), after = fields(value)
-  if (action === 'replace' || (saved.has_key && (action === 'remove' || value.provider !== saved.value.provider))) {
+  if (saved.has_key && value.provider !== saved.value.provider) {
     before['کلید اتصال'] = saved.has_key ? 'ذخیره شده' : 'بدون کلید'
-    after['کلید اتصال'] = action === 'replace' ? 'کلید ساختگی جدید' : 'حذف از نسخه بعدی'
+    after['کلید اتصال'] = 'حذف از نسخه بعدی'
   }
   return Object.keys(after).filter(k => after[k] !== before[k]).map(k => ({ label:k, before:before[k], after:after[k] }))
 }
