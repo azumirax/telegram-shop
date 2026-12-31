@@ -1,0 +1,39 @@
+[Unit]
+Description=Starino restricted V5R1 customer device
+Requires=starino-customer-device.socket
+After=starino-customer-device.socket
+Conflicts=starino-purchase-vault.service
+
+[Service]
+Type=exec
+Environment=STARINO_DEVICE_SIGNING=off
+ExecStart=/opt/starino-customer-device/env/bin/python -I -B -m deploy.fragment_signer.customer_device
+DynamicUser=yes
+User=starino-fragment-signer
+StateDirectory=starino-fragment-signer starino-customer-issued
+StateDirectoryMode=0700
+LoadCredentialEncrypted=purchase.address:/etc/starino-fragment-signer/purchase.address
+LoadCredentialEncrypted=purchase.key:/etc/starino-fragment-signer/purchase.key
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadOnlyPaths=/var/lib/starino-fragment-signer
+PrivateDevices=yes
+ProtectProc=invisible
+CapabilityBoundingSet=
+RestrictSUIDSGID=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+InaccessiblePaths=-/var/lib/starino-fragment -/run/starino-fragment -/etc/credstore.encrypted -/var/lib/starino-market -/run/starino-market-session -/run/starino-market -/run/starino-authority
+StandardOutput=null
+StandardError=null
+MemoryMax=160M
+MemorySwapMax=0
+CPUQuota=60%
+TasksMax=12

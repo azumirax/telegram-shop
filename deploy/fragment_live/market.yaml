@@ -1,0 +1,102 @@
+# فقط برای پایگاه مشتری. پس از نصب جداگانه و همراه compose.market.yaml استفاده شود.
+x-market-service: &service
+  profiles: [market]
+  image: starino-market:${REVISION:?}
+  build:
+    context: .
+    dockerfile: deploy/fragment_live/Dockerfile
+    target: market
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  ulimits: {core: 0}
+  pids_limit: 64
+  cpus: 0.80
+  tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=8m,mode=1777"]
+  restart: unless-stopped
+  depends_on:
+    migrate:
+      condition: service_completed_successfully
+  logging: {driver: none}
+
+x-market-env: &environment
+  SHOP_ENVIRONMENT: ${SHOP_ENVIRONMENT:?}
+  SHOP_PRODUCTION_ALLOWED: ${SHOP_PRODUCTION_ALLOWED:-false}
+  SHOP_OWNER_ID: ${SHOP_OWNER_ID:?}
+  SHOP_MANAGER_ID: ${SHOP_MANAGER_ID:-0}
+  SHOP_DATA_KEY: ${SHOP_DATA_KEY:?}
+
+services:
+  api:
+    environment:
+      SHOP_MARKET_SETUP: "true"
+  market-authority:
+    <<: *service
+    mem_limit: 160m
+    memswap_limit: 160m
+    user: "10151:10151"
+    group_add: ["${CONNECT_UID:?}"]
+    command: ["python","-E","-s","-B","-m","deploy.fragment_live.authority"]
+    networks: [default]
+    environment:
+      <<: *environment
+      SHOP_MARKET_DB_PASSWORD: ${MARKET_AUTHORITY_PASSWORD:-}
+      CONNECT_UID: ${CONNECT_UID:?}
+    volumes:
+      - type: bind
+        source: /run/starino-device
+        target: /run/starino-device
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /run/starino-authority
+        target: /run/starino-authority
+        bind: {create_host_path: false}
+    healthcheck:
+      test: ["CMD","python","-c","import pathlib,sys; sys.exit(not pathlib.Path('/run/starino-authority/check.sock').is_socket())"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  market-broker:
+    <<: *service
+    mem_limit: 224m
+    memswap_limit: 224m
+    user: "${CONNECT_UID:?}:${CONNECT_UID:?}"
+    group_add: ["10001"]
+    networks: [default, edge]
+    environment:
+      <<: *environment
+      SHOP_MARKET_DB_PASSWORD: ${MARKET_BROKER_PASSWORD:-}
+      MARKET_FEE_CAP_NANO: ${MARKET_FEE_CAP_NANO:-}
+      CREDENTIALS_DIRECTORY: /run/session
+      REQUEST_TIMEOUT: "25"
+      REQUEST_SPACING: "1.25"
+      RATE_FLOOR: "300"
+      APPROVAL_TIMEOUT: "180"
+      SESSION_TTL: "86400"
+      CHECK_INTERVAL: "300"
+    healthcheck:
+      test: ["CMD","python","-E","-s","-B","-m","deploy.fragment_live","health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    volumes:
+      - type: bind
+        source: /run/starino-market
+        target: /run/starino-market
+        bind: {create_host_path: false}
+      - type: bind
+        source: /run/starino-authority
+        target: /run/starino-authority
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /var/lib/starino-market/session
+        target: /state
+        bind: {create_host_path: false}
+      - type: bind
+        source: /run/starino-market-session
+        target: /run/session
+        read_only: true
+        bind: {create_host_path: false}

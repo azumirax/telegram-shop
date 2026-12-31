@@ -10,11 +10,12 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from sqlalchemy.ext.asyncio import AsyncConnection
 from starlette.datastructures import State
-from test_ton_api import MANAGER, NOW, OWNER, browser
+from test_ton_api import MANAGER, NOW, OWNER, PROOF, browser
 
 from app import omniston, swapwallet
 from app.access import AccessPolicy, Permission
 from app.main import app
+from app.owner_proof import OwnerProof
 from app.shop import Shop
 from app.ton_reference import Limits
 from app.ton_risk import reference_for
@@ -36,7 +37,13 @@ _VALUE = {
     "jump_bps": "180",
     "slippage_pips": "4500",
 }
-_BODY = {"revision": "0", "confirmed": True, "reason": " بررسی ", "value": _VALUE}
+_BODY = {
+    "proof": PROOF,
+    "revision": "0",
+    "confirmed": True,
+    "reason": " بررسی ",
+    "value": _VALUE,
+}
 
 
 class Data:
@@ -60,7 +67,11 @@ class Data:
         self.conn.execute.side_effect = self.execute
         self.history: list[SimpleNamespace] = []
         self.requests = MagicMock(side_effect=AssertionError("unexpected network"))
-        patch.setattr(app, "state", State({"shop": self.shop}))
+        patch.setattr(
+            app,
+            "state",
+            State({"shop": self.shop, "owner_proof": AsyncMock(spec=OwnerProof)}),
+        )
         patch.setattr(omniston, "_Direct", self.requests)
         patch.setattr(swapwallet, "fetch_usdt_toman", self.requests)
 

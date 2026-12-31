@@ -3,18 +3,20 @@
 import hashlib
 import json
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 from uuid import UUID
 
-from aiogram import Bot
-from aiogram.types import Message
 from pydantic import SecretStr
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.access import Permission
-from app.evidence import download, validate_media
 from app.private_data import PrivateData
 from app.shop import ConflictError, Shop, _clean
+
+if TYPE_CHECKING:
+    from aiogram import Bot
+    from aiogram.types import Message
 
 
 @dataclass(frozen=True, repr=False)
@@ -25,7 +27,9 @@ class Photo:
     data: bytes
 
     @classmethod
-    async def fetch(cls, bot: Bot, msg: Message) -> "Photo":
+    async def fetch(cls, bot: "Bot", msg: "Message") -> "Photo":
+        from app.evidence import download
+
         data = await download(bot, msg, "card")
         assert msg.photo
         file = max(msg.photo, key=lambda p: p.width * p.height)
@@ -81,6 +85,8 @@ async def attach(
     late: bool,
     notify: bool,
 ) -> bool:
+    from app.evidence import validate_media
+
     validate_media("card", photo.data)
     if (
         not photo.unique_id
@@ -161,6 +167,8 @@ async def attach(
 
 
 async def image(shop: Shop, actor: int, key: UUID, secret: SecretStr) -> bytes:
+    from app.evidence import validate_media
+
     async with shop.engine.begin() as db:
         (await shop.lock_policy(db)).require(actor, Permission.REVIEW_RECEIPT)
         row = (

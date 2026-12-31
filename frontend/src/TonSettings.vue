@@ -71,11 +71,13 @@ function review() {
   reviewed.value = { revision: saved.value.revision, value: result.value, reason: reason.value.trim(), confirmed: true }
   modal.value?.show()
 }
-async function save() {
+const sensitive = computed(() => differences.value.some(diff => diff.key !== 'refresh_minutes'))
+async function save(authorized?: object) {
+  if (sensitive.value && !authorized) return
   if (!reviewed.value || pending.value || stale.value) return
   pending.value = true
   try {
-    reset(await request<Snapshot>('ton/settings', reviewed.value, props.state.csrf))
+    reset(await request<Snapshot>('ton/settings', authorized ?? reviewed.value, props.state.csrf))
     success.value = true
   } catch (e) {
     stale.value = !(e instanceof ApiError) || ![401, 403, 422].includes(e.status)
@@ -160,7 +162,9 @@ onMounted(load)
       </template>
     </div>
     <Confirmation ref="modal" title="این تغییرها رو ذخیره کنیم؟" :reason="reviewed?.reason ?? ''"
-      action="تایید و ذخیره" :pending="pending" @confirm="save">
+      action="تایید و ذخیره" :pending="pending" @confirm="save()"
+      :authorization="reviewed && sensitive ? { csrf: state.csrf, path: 'ton/settings', body: reviewed, submit: save } : undefined"
+      @reload="load" @unauthorized="emit('unauthorized')">
       <div v-for="change in differences" :key="change.label" class="detail flex-wrap">
         <span>{{ change.label }}</span><div><bdi>{{ change.before }}</bdi> ← <bdi class="font-bold">{{ change.after }}</bdi></div>
       </div>

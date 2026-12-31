@@ -4,6 +4,7 @@ import { ArrowRight, ChevronLeft, Copy, RefreshCw, Search } from '@lucide/vue'
 import { stamp } from './business'
 import { coins, failureText, toman } from './ton'
 import { useListing } from './useListing'
+import CostBreakdown from './CostBreakdown.vue'
 import Pager from './Pager.vue'
 import TonReview from './TonReview.vue'
 
@@ -22,7 +23,7 @@ const outcomes: Record<string, string> = {
 interface Order {
   id: string; payment_id: string; nano: string; total: string; state: string; at: string
   paid: string | null; cost: string | null; fee: string | null; fee_nano: string | null
-  profit: string | null; receipt: string | null
+  profit: string | null; receipt: string | null; breakdown?: Record<string, string> | null
 }
 interface Deposit {
   invoice_id: string | null; tx: string | null; state: string; at: string; nano: string | null
@@ -159,6 +160,7 @@ async function copy(value: string) {
         <div class="detail"><span>مقدار خرید</span><bdi>{{ coins(detail.nano) }}</bdi></div>
         <div class="detail"><span>مبلغ سفارش</span><b>{{ toman(detail.total) }}</b></div>
         <div class="detail"><span>برداشت از اعتبار</span><b>{{ toman(detail.paid) }}</b></div>
+        <CostBreakdown v-if="detail.breakdown" :parts="detail.breakdown" />
         <div class="detail"><span>هزینه تامین</span><b>{{ toman(detail.cost) }}</b></div>
         <div class="detail"><span>کارمزد شبکه</span><bdi>{{ coins(detail.fee_nano) }}</bdi></div>
         <div class="detail"><span>هزینه ارسال</span><b>{{ toman(detail.fee) }}</b></div>

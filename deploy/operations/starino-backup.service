@@ -1,0 +1,31 @@
+[Unit]
+Description=Run due Starino backup
+After=docker.service network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/starino-backup
+TimeoutStartSec=2400
+UMask=0077
+LimitCORE=0
+Nice=10
+IOSchedulingClass=idle
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/starino-ops
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+StandardOutput=null
+StandardError=null
+MemoryHigh=128M
+MemoryMax=192M
+MemorySwapMax=0
+CPUQuota=40%
+TasksMax=64

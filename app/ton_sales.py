@@ -58,7 +58,10 @@ async def inventory(db: AsyncConnection, wallet: UUID) -> Stock:
           (SELECT COALESCE(sum(cost),0) FROM shop.ton_stock WHERE wallet=:wallet)
           - COALESCE(sum(r.cost+r.fee),0) AS book_value,
           COALESCE(sum(s.nano+s.fee_reserve) FILTER (WHERE o.state IN ('reserved','unknown')),0) AS held
-        FROM shop.ton_sales s JOIN shop.orders o ON o.id=s.order_id
+        FROM (
+            SELECT order_id,wallet,nano,fee_reserve FROM shop.ton_sales
+            UNION ALL SELECT order_id,wallet,nano,fee_reserve FROM shop.fragment_sales
+        ) s JOIN shop.orders o ON o.id=s.order_id
         LEFT JOIN shop.order_results r ON r.order_id=o.id WHERE s.wallet=:wallet
     """),
             {"wallet": wallet},
@@ -79,44 +82,83 @@ async def record_stock(
     confirmed: bool,
     terms: dict[str, str] | None = None,
 ) -> None:
+    async with shop.engine.begin() as db:
+        await add_stock(
+            db,
+            shop,
+            actor,
+            wallet,
+            source=source,
+            nano=nano,
+            cost=cost,
+            reason=reason,
+            confirmed=confirmed,
+            terms=terms,
+        )
+
+
+async def add_stock(
+    db: AsyncConnection,
+    shop: Shop,
+    actor: int,
+    wallet: UUID,
+    *,
+    source: bytes,
+    nano: int,
+    cost: int,
+    reason: str,
+    confirmed: bool,
+    terms: dict[str, str] | None = None,
+) -> None:
+    from app.fragment_policy import LIVE_WALLET, PURCHASE_WALLET
+    from app.sales_mode import control
+
     if (
         confirmed is not True
-        or actor != shop.trial_owner_id
+        or (
+            actor != shop.trial_owner_id
+            and wallet not in (PURCHASE_WALLET, LIVE_WALLET)
+        )
+        or (
+            wallet == LIVE_WALLET
+            and not shop.production_allowed
+            and (not terms or not (await control(db)).preparing_market(shop))
+        )
         or type(source) is not bytes
         or len(source) != 32
         or any(type(v) is not int or not 0 < v < 2**63 for v in (nano, cost))
     ):
         raise ValueError("Invalid inventory entry")
-    async with shop.engine.begin() as db:
-        await owner_only(shop, db, actor)
-        stock = await inventory(db, wallet)
-        # Keep the acquisition basis stable until all outstanding sales settle.
-        if stock.held or stock.nano + nano >= 2**63 or stock.cost + cost >= 2**63:
-            raise ConflictError
-        created = await db.scalar(
+    await owner_only(shop, db, actor)
+    stock = await inventory(db, wallet)
+    # Keep the acquisition basis stable until all outstanding sales settle.
+    if stock.held or stock.nano + nano >= 2**63 or stock.cost + cost >= 2**63:
+        raise ConflictError
+    created = await db.scalar(
+        text("""
+        INSERT INTO shop.ton_stock(source,wallet,sandbox,nano,cost,actor_id,reason)
+        VALUES (:source,:wallet,:sandbox,:nano,:cost,:actor,:reason)
+        ON CONFLICT (source) DO NOTHING RETURNING source
+    """),
+        {
+            "source": source,
+            "sandbox": wallet != LIVE_WALLET,
+            "wallet": wallet,
+            "nano": nano,
+            "cost": cost,
+            "actor": actor,
+            "reason": _clean(reason, 1, 160),
+        },
+    )
+    if created is None:
+        raise ConflictError
+    if terms is not None:
+        await db.execute(
             text("""
-            INSERT INTO shop.ton_stock(source,wallet,sandbox,nano,cost,actor_id,reason)
-            VALUES (:source,:wallet,true,:nano,:cost,:actor,:reason)
-            ON CONFLICT (source) DO NOTHING RETURNING source
+            INSERT INTO shop.ton_supply(source,terms) VALUES (:source,CAST(:terms AS jsonb))
         """),
-            {
-                "source": source,
-                "wallet": wallet,
-                "nano": nano,
-                "cost": cost,
-                "actor": actor,
-                "reason": _clean(reason, 1, 160),
-            },
+            {"source": source, "terms": json.dumps(terms)},
         )
-        if created is None:
-            raise ConflictError
-        if terms is not None:
-            await db.execute(
-                text("""
-                INSERT INTO shop.ton_supply(source,terms) VALUES (:source,CAST(:terms AS jsonb))
-            """),
-                {"source": source, "terms": json.dumps(terms)},
-            )
 
 
 @dataclass(frozen=True, repr=False)

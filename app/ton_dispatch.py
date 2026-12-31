@@ -9,10 +9,11 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from app import orders
+from app import fragment_policy, orders
 from app.orders import Stage
 from app.shop import ConflictError
 from app.ton_address import account_id
+from app.ton_allocation import allocate
 from app.ton_queue import enqueue
 from app.ton_sales import Sale, TrialSales, check_risk, inventory
 from app.ton_settings import load_settings
@@ -127,7 +128,9 @@ class Dispatcher:
         async with self.engine.begin() as db:
             account = await orders.worker_account(db, key)
             sale = await self.sales.read(account, key)
-            if sale.order.state != Stage.RESERVED:
+            if sale.order.state != Stage.RESERVED or await fragment_policy.emergency(
+                db
+            ):
                 return False
             settings = await load_settings(db)
             stock = await inventory(db, sale.wallet)
@@ -232,6 +235,7 @@ class Dispatcher:
                 cost=cost,
                 fee=fee,
                 fee_units=result.fee_nano,
+                breakdown=await allocate(db, sale.wallet, cost, fee),
             )
 
             await enqueue(
@@ -261,6 +265,10 @@ class Dispatcher:
                 # The durable unknown event with its message identifier has committed.
                 state = Stage.UNKNOWN
                 message = prepared.message
+                # توقف پس از ثبت قصد هم فقط اجازه پیگیری همان پیام را می‌دهد.
+                async with self.engine.connect() as db:
+                    if await fragment_policy.emergency(db):
+                        return Stage.UNKNOWN
                 async with asyncio.timeout(self.timeout_seconds):
                     await self.transport.broadcast_once(prepared)
             if state != Stage.UNKNOWN or not message:

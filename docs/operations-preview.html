@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<title>Starino server menu - Offline preview</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#eff2f6;color:#172436;font:16px system-ui,sans-serif}
+main{max-width:1280px;margin:auto;padding:42px 34px;display:grid;grid-template-columns:1.88fr 1fr;gap:22px}
+header{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:12px 28px;align-items:center;justify-content:space-between}
+h1{margin:0;font-weight:650;font-size:30px;letter-spacing:-1px}
+p{font-size:15px;color:#415367;margin:6px 0 0}
+b{font:700 12px monospace;color:#245854;background:#d8efe9;padding:9px 14px;border-radius:7px;letter-spacing:1px}
+section{font-size:clamp(11px,1.19vw,15px);min-width:0;border-radius:12px;box-shadow:0 4px 14px #1724360b;overflow:hidden}
+.dark{background:#0c1420;color:#f4f7ff}
+.light{background:#fff;color:#152337}
+h2{display:flex;justify-content:space-between;align-items:center;font-size:15px;font-weight:600;margin:0;
+padding:14px 20px;border-bottom:1px solid #90a3b33f}
+h2 span{font:12px monospace;opacity:.8}
+pre{margin:0;padding:1.25em;font:1em/1.52 'DejaVu Sans Mono',monospace;overflow-x:auto}
+i{display:inline-block;width:0.58em;height:1em;background:currentColor;vertical-align:-0.14em}
+@media(max-width:960px){
+main{grid-template-columns:1fr;padding:22px 12px;gap:18px}
+section{font-size:clamp(10px,1.78vw,15px)}
+.cols40{font-size:clamp(11px,3.42vw,15px)}
+}
+</style></head><body><main>
+<header><div><h1>Starino server menu</h1>
+<p>Sample data from the terminal renderer. No server is connected.</p></div>
+<b>OFFLINE PREVIEW</b></header>
+<section class="dark cols80">
+<h2>Server menu<span>80 columns</span></h2>
+<pre><span style="font-weight:bold;">STARINO / Server menu</span><span style="font-weight:bold;color:#af5fff">                                                     OWNER</span>
+<span style="color:#808080">Bot</span> <span style="font-weight:bold;color:#00875f">Running</span>    <span style="color:#808080">Sales</span> <span style="font-weight:bold;color:#af8700">Test only</span>    <span style="color:#808080">Queue</span> <span style="font-weight:bold;">3 waiting</span>
+
+<span style="font-weight:bold;color:#af5fff">OPERATIONS</span> <span style="color:#808080">--------------------------------------------------------------------</span>
+<span style="font-weight:bold;color:#008787">[1]</span> <span style="font-weight:bold;">Status</span>          <span style="color:#808080">Check bot and server</span>
+<span style="font-weight:bold;color:#008787">[2]</span> <span style="font-weight:bold;">Bot &amp; services</span>  <span style="color:#808080">Start, stop or restart</span>
+<span style="font-weight:bold;color:#008787">[3]</span> <span style="font-weight:bold;">Sales &amp; orders</span>  <span style="color:#808080">Set sales mode and check orders</span>
+<span style="font-weight:bold;color:#008787">[4]</span> <span style="font-weight:bold;">Logs</span>            <span style="color:#808080">View errors and live logs</span>
+
+<span style="font-weight:bold;color:#af5fff">MANAGEMENT</span> <span style="color:#808080">--------------------------------------------------------------------</span>
+<span style="font-weight:bold;color:#008787">[5]</span> <span style="font-weight:bold;">Settings</span>        <span style="color:#808080">Manage keys and access</span>
+<span style="font-weight:bold;color:#008787">[6]</span> <span style="font-weight:bold;">Backups</span>         <span style="color:#808080">Save, schedule or restore</span>
+<span style="font-weight:bold;color:#008787">[7]</span> <span style="font-weight:bold;">History</span>         <span style="color:#808080">See who changed what</span>
+<span style="font-weight:bold;color:#008787">[8]</span> <span style="font-weight:bold;">Help</span>            <span style="color:#808080">Fix common problems</span>
+
+<span style="font-weight:bold;color:#008787">[R]</span> Refresh    <span style="font-weight:bold;color:#008787">[0]</span> Exit
+Choose an option &gt; <i></i></pre></section>
+<section class="dark cols40">
+<h2>Mobile SSH<span>40 columns</span></h2>
+<pre><span style="font-weight:bold;">STARINO / Server menu</span><span style="font-weight:bold;color:#af5fff">             OWNER</span>
+<span style="color:#808080">Bot</span> <span style="font-weight:bold;color:#00875f">Running</span>    <span style="color:#808080">Sales</span> <span style="font-weight:bold;color:#af8700">Test only</span>
+<span style="color:#808080">Queue</span> <span style="font-weight:bold;">3 waiting</span>
+
+<span style="font-weight:bold;color:#af5fff">OPERATIONS</span> <span style="color:#808080">----------------------------</span>
+<span style="font-weight:bold;color:#008787">[1]</span> <span style="font-weight:bold;">Status</span>          <span style="color:#808080">Check health</span>
+<span style="font-weight:bold;color:#008787">[2]</span> <span style="font-weight:bold;">Bot &amp; services</span>  <span style="color:#808080">Start or stop</span>
+<span style="font-weight:bold;color:#008787">[3]</span> <span style="font-weight:bold;">Sales &amp; orders</span>  <span style="color:#808080">Mode and queue</span>
+<span style="font-weight:bold;color:#008787">[4]</span> <span style="font-weight:bold;">Logs</span>            <span style="color:#808080">See errors</span>
+
+<span style="font-weight:bold;color:#af5fff">MANAGEMENT</span> <span style="color:#808080">----------------------------</span>
+<span style="font-weight:bold;color:#008787">[5]</span> <span style="font-weight:bold;">Settings</span>        <span style="color:#808080">Keys and access</span>
+<span style="font-weight:bold;color:#008787">[6]</span> <span style="font-weight:bold;">Backups</span>         <span style="color:#808080">Save or restore</span>
+<span style="font-weight:bold;color:#008787">[7]</span> <span style="font-weight:bold;">History</span>         <span style="color:#808080">See changes</span>
+<span style="font-weight:bold;color:#008787">[8]</span> <span style="font-weight:bold;">Help</span>            <span style="color:#808080">Fix common problems</span>
+
+<span style="font-weight:bold;color:#008787">[R]</span> Refresh    <span style="font-weight:bold;color:#008787">[0]</span> Exit
+Choose an option &gt; <i></i></pre></section>
+<section class="light cols80">
+<h2>Bot controls<span>80 columns</span></h2>
+<pre><span style="font-weight:bold;">STARINO / Bot &amp; services</span><span style="font-weight:bold;color:#af5fff">                                                  OWNER</span>
+<span style="color:#808080">Bot</span> <span style="font-weight:bold;color:#00875f">Running</span>    <span style="color:#808080">Sales</span> <span style="font-weight:bold;color:#af8700">Test only</span>    <span style="color:#808080">Queue</span> <span style="font-weight:bold;">3 waiting</span>
+
+<span style="font-weight:bold;color:#af5fff">BOT CONTROLS</span> <span style="color:#808080">------------------------------------------------------------------</span>
+<span style="font-weight:bold;color:#008787">[1]</span> <span style="font-weight:bold;">Start bot</span>       <span style="color:#808080">Use the installed image and current settings</span>
+<span style="font-weight:bold;color:#008787">[2]</span> <span style="font-weight:bold;color:#d70000">Stop bot</span>        <span style="color:#808080">Finish current work and stop</span>
+<span style="font-weight:bold;color:#008787">[3]</span> <span style="font-weight:bold;color:#d70000">Restart bot</span>     <span style="color:#808080">Stop and start with the same settings</span>
+
+<span style="font-weight:bold;color:#af5fff">DEPENDENCIES</span> <span style="color:#808080">------------------------------------------------------------------</span>
+<span style="font-weight:bold;color:#008787">[4]</span> <span style="font-weight:bold;">Other services</span>  <span style="color:#808080">Manage the API, proxy, cache and database</span>
+
+<span style="font-weight:bold;color:#af8700">Stop sales before stopping or restarting the bot.</span>
+<span style="font-weight:bold;color:#008787">[0]</span> Back
+Choose an option &gt; <i></i></pre></section>
+<section class="light cols40">
+<h2>Read-only access<span>40 columns</span></h2>
+<pre><span style="font-weight:bold;">STARINO / Server menu</span><span style="font-weight:bold;color:#af5fff">          OBSERVER</span>
+<span style="color:#808080">Bot</span> <span style="font-weight:bold;color:#af8700">Unknown</span>    <span style="color:#808080">Sales</span> <span style="font-weight:bold;color:#af8700">Unknown</span>
+<span style="color:#808080">Queue</span> <span style="font-weight:bold;color:#af8700">Unknown</span>
+
+<span style="font-weight:bold;color:#af5fff">OPERATIONS</span> <span style="color:#808080">----------------------------</span>
+<span style="font-weight:bold;color:#008787">[1]</span> <span style="font-weight:bold;">Status</span>          <span style="color:#808080">Check health</span>
+<span style="font-weight:bold;color:#008787">[3]</span> <span style="font-weight:bold;">Sales &amp; orders</span>  <span style="color:#808080">View queue</span>
+<span style="font-weight:bold;color:#008787">[4]</span> <span style="font-weight:bold;">Logs</span>            <span style="color:#808080">See errors</span>
+
+<span style="font-weight:bold;color:#af5fff">MANAGEMENT</span> <span style="color:#808080">----------------------------</span>
+<span style="font-weight:bold;color:#008787">[7]</span> <span style="font-weight:bold;">History</span>         <span style="color:#808080">See changes</span>
+<span style="font-weight:bold;color:#008787">[8]</span> <span style="font-weight:bold;">Help</span>            <span style="color:#808080">Fix common problems</span>
+
+<span style="font-weight:bold;color:#008787">[R]</span> Refresh    <span style="font-weight:bold;color:#008787">[0]</span> Exit
+Choose an option &gt; <i></i></pre></section>
+</main></body></html>

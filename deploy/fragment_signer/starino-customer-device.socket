@@ -1,0 +1,14 @@
+[Unit]
+Description=Starino customer device, dedicated authority only
+Before=docker.service
+
+[Socket]
+ListenStream=/run/starino-device/sign.sock
+SocketUser=10151
+SocketMode=0600
+DirectoryMode=0711
+Backlog=4
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

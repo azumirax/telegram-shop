@@ -9,10 +9,12 @@ from app.bezanbecard import Contract
 from app.bot import run
 from app.cards import Card, import_legacy
 from app.config import Settings
+from app.fragment_provider import build_market
 from app.gateway import BezanCard
 from app.identity import Identity
 from app.phone import PhoneVerification
 from app.providers import PanelSms
+from app.sales_mode import require_running
 from app.ton_simulation import build
 
 
@@ -24,6 +26,7 @@ async def main() -> None:
         token = settings.bot_token.get_secret_value()
         if not token or not shop:
             raise RuntimeError("Missing bot configuration")
+        await require_running(shop)
         await import_legacy(
             shop,
             settings.owner_id,
@@ -48,6 +51,7 @@ async def main() -> None:
                     origin,
                     Contract(client),
                     owner_id=settings.owner_id,
+                    shop=shop,
                     trial_owner_id=shop.trial_owner_id,
                     production_allowed=settings.production_allowed,
                 )
@@ -81,6 +85,12 @@ async def main() -> None:
                 data_key=settings.data_key,
                 identity=identity,
                 ton=build(settings, shop),
+                market=build_market(shop, settings.data_key, sandbox=True)
+                if settings.data_key.get_secret_value()
+                else None,
+                live_market=build_market(shop, settings.data_key, sandbox=False)
+                if settings.production_allowed and settings.data_key.get_secret_value()
+                else None,
             )
     finally:
         await engine.dispose()

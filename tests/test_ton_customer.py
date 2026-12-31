@@ -20,6 +20,7 @@ from aiogram.types import (
     Update,
 )
 from pydantic import SecretStr
+from receipt_checks import assert_receipt
 from test_bot import OWNER, ChatApp, customer_store
 
 from app import orders, ton_deposits, ton_history, ton_reports, wallet
@@ -86,6 +87,7 @@ class Trial:
     def __init__(self, monkeypatch: pytest.MonkeyPatch):
         self.chat = ChatApp(OWNER)
         self.chat.store.trial = True
+        monkeypatch.setattr(self.chat.store, "trial_owner_id", OWNER, raising=False)
         self.balance = 2_000_000
         self.sales = MagicMock(spec=TrialSales)
         self.sales.data = PrivateData(SecretStr("cd" * 32))
@@ -338,7 +340,8 @@ def test_purchase_and_receipt_after_reconnect(trial: Trial) -> None:
         trial.set_stage(key, Stage.DELIVERED)
         await c.clicks("ton_check")
         assert c.dialog.ton_step == "receipt"
-        assert {_TEST, memo, str(key), (b"T" * 32).hex(), "1115100"} == trial.copied
+        assert {_TEST, memo, str(key), "۱٬۱۱۵٬۱۰۰"} == trial.copied
+        assert_receipt(c, key, 1_115_100, b"T" * 32, _TEST, memo)
         receipt = c.dialog.active
         runtime = c.worker.customer.ton
         c.restart()
@@ -512,7 +515,7 @@ def test_staging_owner_can_open_disabled_ton_without_runtime(
     async def scenario() -> None:
         c = ChatApp()
         c.store.verified = verified
-        c.store.trial = not verified
+        c.store.trial = True
         monkeypatch.setattr(c.store, "trial_owner_id", OWNER, raising=False)
         assert c.worker.customer.ton is None
         for page, action in (

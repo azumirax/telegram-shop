@@ -5,18 +5,20 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime
+from typing import TYPE_CHECKING
+from uuid import UUID
 
-from aiogram import Bot
-from aiogram.exceptions import TelegramAPIError
-from aiogram.types import ChatMemberRestricted
 from pydantic import ValidationError
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.access import _validate_user_id
-from app.channels import is_admin
 from app.rules import Channel, Policy, load_policy
+from app.sales_mode import Scope, control
 from app.shop import ConflictError, Shop
+
+if TYPE_CHECKING:
+    from aiogram import Bot
 
 TRIAL_LIMIT = 650_000
 
@@ -29,8 +31,14 @@ class MembershipRequired(PermissionError):
 
 
 async def verify_channels(
-    bot: Bot, user_id: int, channels: tuple[Channel, ...]
+    bot: "Bot", user_id: int, channels: tuple[Channel, ...]
 ) -> None:
+    # The isolated market and signer use CustomerAction without a bot.
+    from aiogram.exceptions import TelegramAPIError
+    from aiogram.types import ChatMemberRestricted
+
+    from app.channels import is_admin
+
     _validate_user_id(user_id)
     active = tuple(c for c in channels if c.active)
 
@@ -93,8 +101,16 @@ async def locked_profile(
     if not profile:
         raise ValueError("Unknown account")
     # A trial never impersonates a phone verification or replaces an existing one.
-    trial = user_id == trial_owner_id and profile["verified_at"] is None
+    trial = user_id == trial_owner_id
     return Profile(**profile, trial=trial)
+
+
+@dataclass(frozen=True)
+class Confirmation:
+    """زمان سمت سرور برای همان دکمهٔ معتبر، فقط در طول پردازش یک درخواست."""
+
+    order_id: UUID
+    received_at: datetime
 
 
 @dataclass(frozen=True)
@@ -102,12 +118,17 @@ class CustomerAction:
     db: AsyncConnection
     profile: Profile
     policy: Policy
+    scope: Scope | None = None
+    confirmation: Confirmation | None = None
 
 
 class Customers:
-    def __init__(self, shop: Shop, bot: Bot) -> None:
+    def __init__(
+        self, shop: Shop, bot: "Bot", *, confirmation: Confirmation | None = None
+    ) -> None:
         self.shop = shop
         self.bot = bot
+        self.confirmation = confirmation
 
     @asynccontextmanager
     async def action(self, user_id: int) -> AsyncIterator[CustomerAction]:
@@ -128,7 +149,8 @@ class Customers:
             """),
                 {"id": user_id},
             )
+            scope = (await control(db)).scope(self.shop, user_id)
             profile = await locked_profile(
-                db, user_id, trial_owner_id=self.shop.trial_owner_id
+                db, user_id, trial_owner_id=user_id if scope.sandbox else 0
             )
-            yield CustomerAction(db, profile, policy)
+            yield CustomerAction(db, profile, policy, scope, self.confirmation)

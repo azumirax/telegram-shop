@@ -48,12 +48,13 @@ export function useTonForm<Result, Change extends { reason: string }>(
     reviewed.value = change
     modal.value?.show()
   }
-  async function save() {
+  async function save(authorized?: object) {
+    if (!authorized && endpoint !== 'review') return
     if (!data.value || !reviewed.value || stale.value || pending.value) return
     pending.value = true
     clear()
     try {
-      data.value = await request<Result>(path, { ...reviewed.value, confirmed: true }, props.csrf)
+      data.value = await request<Result>(path, authorized ?? { ...reviewed.value, confirmed: true }, props.csrf)
       cancel()
       success.value = true
     } catch (e) {

@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="fa" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';script-src 'unsafe-inline';font-src data:;base-uri 'none'">
+<title>استارینو | نمونه رسیدهای آزمایشی</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0e1927;color:#f4f7fa;font:15px/1.8 Vazirmatn,Tahoma,sans-serif}main{max-width:435px;margin:auto}
+article{padding:16px 18px 16px 10px;background:radial-gradient(ellipse at top right,#234556,#102133)}
+header{padding:12px 16px;font-weight:bold;background:#172434}small{font-size:13px;color:#b4c8d4;display:block}nav{display:flex;gap:8px;padding:12px;overflow:auto}
+button{font:inherit;border:none;white-space:nowrap;border-radius:9px;color:white;min-height:43px;background:#32495e;padding:6px 12px;font-size:14px}
+nav button{cursor:pointer}nav button[aria-pressed=true],.go{background:#166fa5}
+section{background:#1d3045;border-radius:16px 16px 16px 4px;padding:13px 15px}
+section h2{font-size:17px;margin:0 0 8px;color:#89edcc}
+section div{padding:6px 0;display:flex;justify-content:space-between;gap:6px;flex-wrap:wrap}
+section div+div{border-top:1px solid #b7d9ff23}
+span{color:#c1d2e3}code{font:13px/1.7 monospace;color:#91d9ff;direction:ltr;unicode-bidi:isolate;overflow-wrap:anywhere}
+p{background:#223e56;border-right:3px solid #62bff2;border-radius:6px;padding:7px 12px;font-size:14px;margin:9px 0 2px}
+footer{display:flex;gap:5px;margin-top:5px;flex-wrap:wrap}footer button{flex:1 0 auto}
+</style><main>
+<header>استارینو<small>پیش‌نمایش پیام ربات · همه نمونه‌ها ساختگی‌اند</small></header>
+<nav></nav><article></article></main>
+<script>
+const samples=[
+ ['استارز','تحویل آزمایشی انجام شد',[['محصول','۱۰۰ استارز'],['مقصد','حساب خودم']],'۶۰۱','۱۲۰٬۱۹۹'],
+ ['پرمیوم','تحویل آزمایشی انجام شد',[['محصول','پرمیوم ۳ ماهه'],['مقصد','دوست نمونه']],'۴۵٬۰۰۰','۸۰٬۰۰۰'],
+ ['بسته استارز','خرید آزمایشی بسته انجام شد',[['کانال','باشگاه آفتاب'],['کل استارز بسته','۱٬۵۰۰ استارز'],['تعداد برندگان','۳ نفر']],'۹٬۵۰۰','۹۰٬۵۰۰','مدیر کانال باید قرعه‌کشی رو توی تلگرام شروع کنه.'],
+ ['بسته پرمیوم','خرید آزمایشی بسته انجام شد',[['کانال','باشگاه آفتاب'],['اشتراک هر برنده','پرمیوم ۶ ماهه'],['تعداد برندگان','۲ نفر']],'۸۵٬۰۰۰','۱۵٬۰۰۰','مدیر کانال باید قرعه‌کشی رو توی تلگرام شروع کنه.'],
+ ['گیفت','تحویل آزمایشی انجام شد',[['محصول','۱ هدیه'],['مقصد','حساب خودم']],'۱٬۸۰۰','۹۸٬۲۰۰'],
+ ['بوست','تحویل آزمایشی انجام شد',[['محصول','۲ بوست'],['مقصد','کانال نمونه']],'۲٬۵۰۰','۹۷٬۵۰۰'],
+ ['ری‌اکشن','تحویل آزمایشی انجام شد',[['محصول','ری‌اکشن با ۵ استارز'],['مقصد','پست نمونه']],'۳۰۰','۹۹٬۷۰۰'],
+ ['تون','انتقال آزمایشی انجام شد',[['مقدار','۱ TON'],['مقصد','آدرس نمونه'],['ممو','بدون ممو']],'۵۰٬۰۰۰','۵۰٬۰۰۰'],
+]
+function show(i){
+ const [,title,rows,paid,balance,hint]=samples[i]
+ document.querySelector('nav').innerHTML=samples.map(([label],n)=>'<button aria-pressed="'+(n===i)+'" onclick="show('+n+')">'+label+'</button>').join('')
+ document.querySelector('article').innerHTML='<section><h2>✅ '+title+'</h2>'+
+ [...rows,['مبلغ پرداختی',paid+' تومان'],['مانده کیف پول',balance+' تومان'],['زمان به وقت تهران','۱۴:۲۲']].map(([k,v])=>'<div><span>'+k+'</span><bdi>'+v+'</bdi></div>').join('')+
+ '<div><span>کد پیگیری</span><code>00000000-0000-4000-8000-00000000000'+(i+1)+'</code></div>'+(hint?'<p>'+hint+'</p>':'')+
+ '</section><footer><button>کپی کد پیگیری</button><button>کپی مبلغ</button></footer><footer><button class="go">'+(i<4?'سفارش‌های فرگمنت':i<7?'سفارش‌های خدمات تلگرام':'سفارش‌های من')+'</button><button>منوی اصلی</button></footer>'
+}
+show(0)
+</script></html>

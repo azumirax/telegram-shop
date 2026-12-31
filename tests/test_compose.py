@@ -14,12 +14,14 @@ from app.appearance import Appearance
 pytestmark = pytest.mark.skipif(os.getenv("SHOP_COMPOSE_TEST") != "1", reason="CI only")
 
 
-def execute(service: str, *args: str, script: str | None = None) -> str:
+def execute(
+    service: str, *args: str, script: str | None = None, timeout: int = 30
+) -> str:
     return subprocess.check_output(
         ["docker", "compose", "exec", "-T", service, *args],
         input=script,
         text=True,
-        timeout=30,
+        timeout=timeout,
     ).strip()
 
 
@@ -146,7 +148,7 @@ def test_panel() -> None:
                    WHERE value->>'group' IN ('identity','payments')""")
             == "0"
         )
-    assert sql("SELECT version_num FROM alembic_version") == "0016"
+    assert sql("SELECT version_num FROM alembic_version") == "0022"
     assert sql("SELECT to_regnamespace('phase2_saved') IS NULL") == "t"
     assert saved_state("shop") == before
 
@@ -165,7 +167,13 @@ async def run():
         await engine.dispose()
 asyncio.run(run())
 """
-    execute("api", "python", "-", script=script)
+    execute(
+        "api",
+        "python",
+        "-",
+        script=script,
+        timeout=90 if name == "service_sales" else 30,
+    )
 
 
 def test_customer_verification() -> None:
@@ -182,12 +190,12 @@ def test_wallet() -> None:
     run_probe("wallet")
     query = "SELECT jsonb_agg(j ORDER BY id) FROM {}.journal j"
     before = sql(query.format("shop"))
-    # The legacy schema has no references to phase four. Compare every
-    # legacy field there and the complete row again after upgrading.
+    # فقط ستون‌های افزوده‌شده بعد از فاز سوم در مقایسهٔ نسخهٔ قدیم کنار می‌روند.
+    # پس از ارتقا همهٔ ستون‌های ردیف اصلی باید عیناً بازیابی شوند.
     legacy = sql(
-        query.replace("agg(j ", "agg(to_jsonb(j)-'order_id'-'ton_invoice_id' ").format(
-            "shop"
-        )
+        query.replace(
+            "agg(j ", "agg(to_jsonb(j)-'order_id'-'ton_invoice_id'-'refund_order_id' "
+        ).format("shop")
     )
     with downgraded("0003"):
         assert sql(query.format("phase3_saved")) == legacy
@@ -263,3 +271,22 @@ def test_ton_trade() -> None:
     run_probe("ton_admin")
     run_probe("ton_worker")
     run_probe("ton_wallet")
+
+
+def test_trial_services() -> None:
+    with downgraded("0016"):
+        assert sql("SELECT to_regclass('shop.service_sales') IS NULL") == "t"
+    run_probe("service_sales")
+    run_probe("service_settings")
+    with pytest.raises(subprocess.CalledProcessError):
+        execute("api", "alembic", "downgrade", "0016")
+    assert sql("SELECT version_num FROM alembic_version") == "0022"
+    assert status("ready") == "200"
+
+
+def test_fragment_trial() -> None:
+    run_probe("fragment")
+    with pytest.raises(subprocess.CalledProcessError):
+        execute("api", "alembic", "downgrade", "0017")
+    assert sql("SELECT version_num FROM alembic_version") == "0022"
+    assert status("ready") == "200"

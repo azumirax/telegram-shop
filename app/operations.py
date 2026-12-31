@@ -8,8 +8,9 @@ from sqlalchemy import text
 from app.access import Permission, Role
 from app.customers import TRIAL_LIMIT, CustomerAction, locked_profile
 from app.rules import Policy, load_policy, owner_only
+from app.sales_mode import control
 from app.shop import Shop
-from app.wallet import State, start_of_day
+from app.wallet import ORDER_CHARGES, State, start_of_day
 
 
 class Report(StrEnum):
@@ -28,7 +29,7 @@ async def current_policy(shop: Shop, actor: int) -> Policy:
 
 # Project only the fields needed by the panel. Never include a phone digest,
 # transfer fingerprint, credential or receipt content in a report.
-_ACCOUNTS = """
+_ACCOUNTS = f"""
     SELECT c.user_id,c.created_at,c.verified_at,c.full_at,c.phone_suffix,c.trial,
         COALESCE((SELECT balance_after FROM shop.journal j
                     WHERE j.sandbox=c.trial AND j.user_id=c.user_id ORDER BY id DESC LIMIT 1),0) AS balance,
@@ -39,7 +40,7 @@ _ACCOUNTS = """
             - COALESCE(j.credited,0) - COALESCE(d.reserved,0)) AS remaining
     FROM (
         SELECT user_id,created_at,verified_at,full_at,phone_suffix,
-            (user_id=CAST(:trial_uid AS bigint) AND verified_at IS NULL) AS trial
+            (user_id=ANY(CAST(:trial_users AS bigint[]))) AS trial
         FROM shop.customers
     ) c
     LEFT JOIN (
@@ -57,7 +58,7 @@ _ACCOUNTS = """
         GROUP BY i.user_id,i.sandbox
     ) t ON t.user_id=c.user_id AND t.sandbox=c.trial
     LEFT JOIN (
-        SELECT user_id,sandbox,sum(total) AS spent FROM shop.orders WHERE state='delivered'
+        SELECT user_id,sandbox,sum(total) AS spent FROM ({ORDER_CHARGES}) charges WHERE paid
         GROUP BY user_id,sandbox
     ) o ON o.user_id=c.user_id AND o.sandbox=c.trial
 """
@@ -97,10 +98,10 @@ _QUERIES = {
         ORDER BY r.issue DESC NULLS LAST, d.created_at DESC,d.id DESC
     """,
     Report.JOURNAL: """
-        SELECT j.id,j.deposit_id,j.order_id,j.ton_invoice_id,j.user_id,j.amount,j.balance_after,
-            COALESCE(d.method,CASE WHEN j.order_id IS NULL THEN 'ton' ELSE 'purchase' END) AS method,j.at
+        SELECT j.id,j.deposit_id,COALESCE(j.order_id,j.refund_order_id) AS order_id,j.ton_invoice_id,j.user_id,j.amount,j.balance_after,
+            COALESCE(d.method,CASE WHEN j.refund_order_id IS NOT NULL THEN 'refund' WHEN j.order_id IS NULL THEN 'ton' ELSE 'purchase' END) AS method,j.at
         FROM shop.journal j LEFT JOIN shop.deposits d ON j.deposit_id=d.id
-        WHERE NOT j.sandbox AND (:q='' OR j.user_id::text=:q OR COALESCE(j.deposit_id,j.order_id,j.ton_invoice_id)::text=:q)
+        WHERE NOT j.sandbox AND (:q='' OR j.user_id::text=:q OR COALESCE(j.deposit_id,j.order_id,j.refund_order_id,j.ton_invoice_id)::text=:q)
         ORDER BY j.id DESC
     """,
     Report.HISTORY: """
@@ -140,7 +141,13 @@ async def report(
             "offset": (page - 1) * size,
             "owner": policy.role_for(actor) == Role.OWNER,
             "since": start_of_day(now, rules.day_start_minutes),
-            "trial_uid": shop.trial_owner_id if kind == Report.CUSTOMERS else 0,
+            "trial_users": [
+                uid
+                for uid in (shop.owner_id, shop.manager_id)
+                if uid
+                and kind == Report.CUSTOMERS
+                and (await control(db)).scope(shop, uid).sandbox
+            ],
             "trial_limit": TRIAL_LIMIT,
             "phone": rules.phone_limit or 0,
             "full": rules.full_limit or 0,
@@ -179,9 +186,17 @@ async def credit_info(shop: Shop, actor: int, user_id: int) -> dict[str, object]
     async with shop.engine.begin() as db:
         (await shop.lock_policy(db)).require(actor, Permission.MANUAL_CREDIT)
         policy = await load_policy(db)
-        p = await locked_profile(db, user_id, trial_owner_id=shop.trial_owner_id)
+        state = await control(db)
+        scope = state.scope(shop, user_id)
+        if scope.sandbox:
+            state.scope(shop, actor).require(True)
+        scope.require(scope.sandbox)
+        p = await locked_profile(
+            db, user_id, trial_owner_id=user_id if scope.sandbox else 0
+        )
         info = await statement(CustomerAction(db, p, policy))
         return {
+            "sales_revision": scope.revision,
             "customer": {
                 "user_id": user_id,
                 "created_at": p.created_at,

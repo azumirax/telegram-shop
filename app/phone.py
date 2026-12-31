@@ -5,16 +5,17 @@ import re
 import secrets
 from datetime import datetime, timedelta
 from enum import StrEnum
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
-from aiogram.enums import ChatType
-from aiogram.types import Message
 from pydantic import SecretStr
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.private_data import PrivateData
 from app.sms_ir import SmsClient, SmsPolicy
+
+if TYPE_CHECKING:
+    from aiogram.types import Message
 
 __all__ = [
     "PhoneResult",
@@ -44,7 +45,10 @@ class PhoneResult(StrEnum):
 _DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
 
 
-def own_mobile(message: Message, *, waiting_for_contact: bool) -> str | None:
+def own_mobile(message: "Message", *, waiting_for_contact: bool) -> str | None:
+    # The private status commands use SMS settings without loading the bot.
+    from aiogram.enums import ChatType
+
     contact = message.contact
     user = message.from_user
     if (
@@ -156,7 +160,7 @@ class PhoneVerification:
         )
 
     async def request(
-        self, message: Message, *, waiting_for_contact: bool, policy: SmsPolicy
+        self, message: "Message", *, waiting_for_contact: bool, policy: SmsPolicy
     ) -> PhoneResult:
         mobile = own_mobile(message, waiting_for_contact=waiting_for_contact)
         if mobile is None:

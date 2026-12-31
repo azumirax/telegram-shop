@@ -1,0 +1,27 @@
+[Unit]
+Description=Starino offline Fragment signer self-test
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+WorkingDirectory=/opt/starino-fragment
+ExecStart=/opt/starino-fragment/.venv/bin/python -E -s -B -m deploy.fragment_signer
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+UMask=0077
+LimitCORE=0
+StandardInput=null
+StandardOutput=null
+StandardError=null

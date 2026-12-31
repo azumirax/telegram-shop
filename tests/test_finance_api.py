@@ -53,7 +53,9 @@ def test_review_requires_explicit_match(changes: dict[str, object]) -> None:
 
 def test_valid_review_and_credit_are_distinct() -> None:
     data = payment()
-    assert Credit.model_validate(data).confirmed
+    with pytest.raises(ValidationError):
+        Credit.model_validate(data)
+    assert Credit.model_validate({**data, "sales_revision": 1}).confirmed
     assert Review.model_validate(
         {
             **data,

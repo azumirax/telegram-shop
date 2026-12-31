@@ -16,7 +16,20 @@ from app.appearance_text import (
     SYSTEM_TEXT,
     WELCOME_TEXT,
 )
+from app.fragment_notice_text import (
+    CONNECTION_TEXT,
+    NOTICE_BUTTONS,
+    NOTICE_PRIMARY,
+    NOTICE_TEXT,
+)
+from app.fragment_text import FRAGMENT_BUTTONS, FRAGMENT_PRIMARY, FRAGMENT_TEXT
 from app.payment_text import PAYMENT_BUTTONS, PAYMENT_TEXT
+from app.service_admin_text import (
+    SERVICE_ADMIN_BUTTONS,
+    SERVICE_ADMIN_PRIMARY,
+    SERVICE_ADMIN_TEXT,
+)
+from app.service_text import SERVICE_BUTTONS, SERVICE_PRIMARY, SERVICE_TEXT
 from app.ton_admin_text import ADMIN_BUTTONS, ADMIN_TEXT
 from app.ton_text import TON_BUTTONS, TON_PRIMARY, TON_TEXT
 
@@ -95,6 +108,8 @@ BACK_ACTIONS = frozenset(
         "ton_back",
         "ton_buy_again",
         "ta_back",
+        "sv_back",
+        "service_admin_back",
     }
 )
 _RETIRED_COPY = {
@@ -237,10 +252,13 @@ def _buttons() -> dict[str, Button]:
             [("settings", "تنظیمات", "")],
             [("panel", "پنل وب فروشگاه", "")],
             [("ton_admin", "مدیریت TON", "💎")],
+            [("service_admin", "مدیریت خدمات تلگرام", "🛍️")],
         ],
         "finance": PAYMENT_BUTTONS,
         "ton": TON_BUTTONS,
         "ton_admin": ADMIN_BUTTONS,
+        "service": [*SERVICE_BUTTONS, *FRAGMENT_BUTTONS],
+        "service_admin": [*SERVICE_ADMIN_BUTTONS, *NOTICE_BUTTONS],
         "settings": [[("web_settings", "تنظیمات فروشگاه در وب", "")]],
         "editor_tools": EDITOR_BUTTONS,
         "menus": [
@@ -328,6 +346,10 @@ def _buttons() -> dict[str, Button]:
         "ton_cancel": "danger",
         "ta_pause": "danger",
         "ta_stop": "danger",
+        "sv_confirm": "success",
+        "sv_cancel": "danger",
+        "service_admin_pause": "danger",
+        "service_admin_confirm": "danger",
     }
     for key in (
         "receipt_queue",
@@ -369,6 +391,11 @@ def _buttons() -> dict[str, Button]:
         "ta_issues",
         "ta_check",
         *TON_PRIMARY,
+        "service_admin",
+        *SERVICE_PRIMARY,
+        *SERVICE_ADMIN_PRIMARY,
+        *FRAGMENT_PRIMARY,
+        *NOTICE_PRIMARY,
     ):
         colors[key] = "primary"
     return {
@@ -578,6 +605,10 @@ for _group, _catalog in (
     ("ton", TON_TEXT),
     ("ton_admin", ADMIN_TEXT),
     ("main", WELCOME_TEXT),
+    ("service", SERVICE_TEXT),
+    ("service_admin", SERVICE_ADMIN_TEXT),
+    ("service", FRAGMENT_TEXT),
+    ("service_admin", NOTICE_TEXT),
 ):
     for _id, (_label, _body) in _catalog.items():
         if _id in MESSAGES:
@@ -608,6 +639,10 @@ def optional_fields(key: str) -> set[str]:
         or key in PAYMENT_TEXT
         or key in TON_TEXT
         or key in ADMIN_TEXT
+        or key in SERVICE_TEXT
+        or key in SERVICE_ADMIN_TEXT
+        or key in FRAGMENT_TEXT
+        or key in NOTICE_TEXT
     ):
         return set()
     if key in MANAGEMENT_TEXT:
@@ -665,6 +700,11 @@ def validate_message(key: str, message: Message) -> None:
         raise ValueError("Unknown message ID")
     required, optional = required_fields(key), optional_fields(key)
     for text in (message.html, message.plain):
+        if key in CONNECTION_TEXT and re.search(
+            r"(?i)<a\s|://|\b(?:www\.|t\.me/)|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}\b",
+            text,
+        ):
+            raise ValueError("در هشدار اتصال فرگمنت پیوند قرار ندهید.")
         if variables(text) - optional != required:
             raise ValueError("Invalid message variables")
     if max(len(message.source), len(message.plain)) > message_limit(key):
@@ -703,6 +743,7 @@ class Appearance(Model):
         # تنظیمات ذخیره شده و پیش‌نویس باز فاز دوم گروه‌های تازه را ندارند.
         legacy = {
             "ton_new": "ساخت فاکتور تازه",
+            "ton_copy_order": "کپی شماره سفارش",
             "unpaid": "هنوز پرداخت نکردم",
             "cancel_invoice": "لغو فاکتور",
             "gateway": "بزن به کارت",
@@ -731,12 +772,21 @@ class Appearance(Model):
                     "finance",
                     "ton",
                     "ton_admin",
+                    "service",
+                    "service_admin",
                     "editor_tools",
                     "settings",
                     "menus",
                     "labels",
                 }
-                or key in {"receipt_queue", "manual_credit", "settings", "ton_admin"}
+                or key
+                in {
+                    "receipt_queue",
+                    "manual_credit",
+                    "settings",
+                    "ton_admin",
+                    "service_admin",
+                }
             ):
                 continue
             button = default.model_copy()
@@ -764,8 +814,26 @@ class Appearance(Model):
         old = _message("فقط اگه پولی نفرستادی، درخواست رو لغو کن.")
         if value.get("pay_cancel") == old:
             value["pay_cancel"] = MESSAGES["pay_cancel"].model_copy()
+        if value.get("fg_live_receipt") == _message("سفارش شما انجام شد"):
+            value["fg_live_receipt"] = MESSAGES["fg_live_receipt"].model_copy()
         previous = {
             "welcome": "<b>سلام {first_name}، به فروشگاه {shop_name} خوش اومدی!</b> 👋\nیکی از گزینه‌های پایین رو انتخاب کن.",
+            "sv_quantity_premium": "اشتراک {number} ماهه",
+            "sv_paid": "پرداخت شما",
+            "sv_after": "مانده بعد از پرداخت",
+            "fn_title": "سفارش آزمایشی نیاز به بررسی داره",
+            "fn_transfer": "پرداخت ثبت شده و منتظر تایید تحویلیم",
+            "fn_unknown": "هنوز تحویل تایید نشده",
+            "fn_delivered": "تحویل این سفارش تایید شده",
+            "fn_reserved": "اعتبار کنار گذاشته شده",
+            "fn_failed": "سفارش ناموفق بود و اعتبار آزاد شد",
+            "fg_live_receipt": "✅ تحویل انجام شد",
+            "fg_live_paid": "پرداخت به فرگمنت ثبت شده. هنوز تأیید تحویل نرسیده.",
+            "fg_delivered": "بسته آزمایشی برای کانال خریداری شد. مدیر کانال باید قرعه‌کشی رو توی تلگرام شروع کنه.",
+            "fg_guide": "زمان و شرایط قرعه‌کشی رو خود مدیر در تنظیمات کانال مشخص می‌کنه.",
+            "ton_order_id": "شناسه سفارش",
+            "ton_after": "مانده بعد از خرید",
+            "ton_receipt": "✅ انتقال توی شبیه‌ساز انجام شد",
             "ton_copy_hint": "برای کپی، کافیه یک بار روی آدرس یا ممو بزنی.",
             "ton_pending": "⏳ منتظر تایید واریزیم",
             "ton_waiting": "هنوز دریافت نهایی تایید نشده. اگه واریز کردی، دوباره چیزی نفرست.",

@@ -1,3 +1,6 @@
+import * as sales from '../src/sales'
+import { id as salesId, report } from './salesFixture'
+import { changes as serviceChanges, draft as serviceDraft, serviceLink, validate as validateService, type Snapshot as ServiceSnapshot } from '../src/services'
 import { mayChange, trialAddress, type Wallets } from '../src/tonWallets'
 import { inventory, keys, limits, parseSupply, riskDisplay, riskValue, supplyRows, validReference } from '../src/tonOperations'
 import { coins, draft, exact, validate } from '../src/ton'
@@ -5,7 +8,7 @@ import { describe, expect, it } from 'vitest'
 import { cardDigits, cardError } from '../src/card'
 import { validCaseQuery, validDecisionReason } from '../src/identity'
 import { gatewayStatus, kycIssue, amount, rial, validTransfer, validQuery, validUser, latin, operationError } from '../src/business'
-import { credentialError, gatewayEndpoints, resultLabel } from '../src/providers'
+import { activationHint, type ProviderState, gatewayEndpoints, resultLabel } from '../src/providers'
 import { ApiError, errorMessage } from '../src/api'
 import { availableSections, botLink, lengthOf, menuRows, sampleMessage, time,
   toggleGrant, validName, validReason } from '../src/model'
@@ -125,22 +128,11 @@ describe('service controls', () => {
       origin + '/payments/bezanbecard/return', origin + '/payments/bezanbecard/webhook',
     ])
   })
-  it('accepts only distinct sandbox credentials and preserves empty fields', () => {
-    for (const field of ['api_key', 'return_secret', 'webhook_secret'] as const) {
-      expect(credentialError('gateway', field, '')).toBe('')
-      for (const value of ['sk_live_invalid', 'rk_live_example', 'rk_test_', 'pk_test_example', 'rk_test_ bad', 'rk_test_x\n', 'rk_test_' + 'x'.repeat(1017), 'sk_test_', 'rds_', 'whsec_', 'sk_test_ a'])
-        expect(credentialError('gateway', field, value)).not.toBe('')
-    }
-    expect(credentialError('gateway', 'api_key', 'sk_test_demo')).toBe('')
-    expect(credentialError('gateway', 'api_key', 'rk_test_demo')).toBe('')
-    expect(credentialError('gateway', 'api_key', 'rk_test_demo', 'production')).toBeTruthy()
-    expect(credentialError('gateway', 'webhook_secret', 'rk_test_demo')).toBeTruthy()
-    expect(credentialError('gateway', 'return_secret', 'rk_test_demo')).toBeTruthy()
-    expect(credentialError('gateway', 'return_secret', 'rds_demo')).toBe('')
-    expect(credentialError('gateway', 'webhook_secret', 'whsec_demo')).toBe('')
-    expect(credentialError('gateway', 'return_secret', 'whsec_demo')).not.toBe('')
-    expect(credentialError('gateway', 'webhook_secret', 'sk_test_demo')).not.toBe('')
-    expect(credentialError('sms', 'api_key', 'SAMPLE')).toBe('')
+  it('directs operators to the private menu and shows only missing credentials', () => {
+    const gateway = { encryption_ready: true, gateway: {}, configured: false } as ProviderState
+    expect(activationHint(gateway)).toContain('منوی خصوصی سرور')
+    expect(activationHint({ ...gateway, configured: true, return_configured: true })).toContain('راز وب‌هوک')
+    expect(activationHint({ ...gateway, configured: true, webhook_configured: true })).toContain('راز بازگشت')
   })
   it('distinguishes gateway outcomes, exact rial and settlement in the sandbox', () => {
     const row = { state: 'unknown' as const, gateway_status: 'succeeded', issue: false, sandbox: true }
@@ -183,12 +175,6 @@ describe('protected settings', () => {
       expect(cardError(number, person, 'ویرایش مقصد')).toBeTruthy()
     }
     for (const reason of [holder, 'کارت ۴۲۴۲-۴۲۴۲-۴۲۴۲', pan]) expect(cardError(pan, holder, reason)).toBeTruthy()
-  })
-  it('rejects a key from the wrong payment environment even before saving', () => {
-    expect(credentialError('gateway', 'api_key', 'sk_test_example', 'production')).toBeTruthy()
-    expect(credentialError('gateway', 'api_key', 'sk_example', 'sandbox')).toBeTruthy()
-    expect(credentialError('gateway', 'api_key', 'sk_example', 'production')).toBe('')
-    expect(credentialError('gateway', 'api_key', 'sk_bad example', 'production')).toBeTruthy()
   })
 })
 
@@ -233,7 +219,7 @@ describe('TON operations', () => {
     expect(riskValue('spread_bps', '0.001')).toBeNull()
     expect(riskValue('jump_bps', '2.01')).toBeNull()
   })
-  const form = { source: 'SUP-4028', nano: '۴۰', usdt_micro: '۱۰۰', purchase_toman: '29100000',
+  const form = { method: 'usdt' as const, other_toman: '0', source: 'SUP-4028', nano: '۴۰', usdt_micro: '۱۰۰', purchase_toman: '29100000',
     reference_toman: '290000', trade_toman: '72750', withdrawal_toman: '100000', conversion_toman: '7250', reason: 'آزمون' }
   it('counts each fee once and keeps reference difference out of the weighted cost', () => {
     const result = parseSupply(form)
@@ -279,5 +265,155 @@ describe('TON wallet changes', () => {
       expect(mayChange({ ...state, ...change }, 'sale')).toBe(false)
       expect(mayChange({ ...state, ...change }, 'receive')).toBe(true)
     }
+  })
+})
+
+describe('service settings', () => {
+  const saved: ServiceSnapshot = {
+    revision: '7', trial: true, has_key: true, value: {
+      enabled: true, provider: 'trial-a', min_units: '1', max_units: '1', stock: '9007199254740993',
+      unit_cost: '555', fee: '10', max_fee_toman: '15', min_profit_toman: '5',
+      markup_bps: '375', markup_toman: '0', quote_seconds: '120', timeout_seconds: '5',
+    },
+  }
+  it('keeps bigint amounts and converts Persian decimal percentages without floating point', () => {
+    const form = serviceDraft(saved.value)
+    expect(form.markup_bps).toBe('3.75')
+    expect(validateService('stars', { ...form, markup_bps: '۳٫۷۵' }, false)).toEqual({ value: saved.value })
+    expect(validateService('reaction', { ...form, markup_toman: '۴۳' }, true).value).toMatchObject({ markup_bps: '0', markup_toman: '43' })
+    for (const change of [{ stock: '9223372036854775808' }, { markup_bps: '0.001' }, { fee: '16' },
+      { min_units: '2' }, { quote_seconds: '2147483648' }, { timeout_seconds: '61' }]) {
+      expect(validateService('boost', { ...form, ...change }, false).error).toBeTruthy()
+    }
+  })
+  it('checks product constraints and surfaces key loss when switching routes', () => {
+    const form = serviceDraft(saved.value)
+    const stars = { ...form, provider: 'trial-b' as const, enabled: true, max_units: '10000000' }
+    expect(validateService('stars', stars, false).error).toBeTruthy()
+    expect(validateService('stars', { ...stars, min_units: '50' }, false).value).toBeTruthy()
+    expect(validateService('premium', form, false).error).toBeTruthy()
+    expect(validateService('premium', { ...form, max_units: '12' }, false).value).toBeTruthy()
+    expect(validateService('gift', { ...form, max_units: '2' }, false).error).toBeTruthy()
+    expect(serviceChanges(saved, { ...saved.value, provider: 'trial-b' }).map(row => row.label))
+      .toEqual(['تامین‌کننده', 'کلید اتصال'])
+  })
+  it('accepts only known service routes', () => {
+    expect(serviceLink('#services')).toEqual({ section: 'settings', service: 'stars' })
+    expect(serviceLink('#services/boost/orders')).toEqual({ section: 'finance', service: 'boost' })
+    for (const path of ['#services/foo', '#services/constructor', '#services/stars/pay', '#services/../orders']) {
+      expect(serviceLink(path)).toBeUndefined()
+    }
+  })
+})
+
+describe('Fragment sales', () => {
+  function validateAll(form: sales.Policy) {
+    const parsed = structuredClone(form)
+    for (const section of sales.keys(sales.sections))
+      sales.applyPatch(parsed, section, sales.validate(form, section))
+    return parsed
+  }
+  it('keeps independent direct prices exact and applies changes only to the reviewed section', () => {
+    const original = report().value, form = sales.draft(original)
+    expect(form.direct.premium_6.profit_bps).toBe('3.5')
+    form.direct.reserve_nano = '۰٫۰۰۰۰۰۰۰۰۱'
+    form.direct.low_nano = '۹۰۰۷۱۹۹٫۲۵۴۷۴۰۹۹۳'
+    form.direct.stars.buffer_bps = '۰'
+    form.direct.premium_6.profit_bps = '۳٫۲۵'
+    form.products.premium.min_units = 'x'
+    const result = report().value
+    sales.applyPatch(result, 'direct', sales.validate(form, 'direct'))
+    expect(result.direct.reserve_nano).toBe('1')
+    expect(result.direct.low_nano).toBe('9007199254740993')
+    expect(result.direct.stars.buffer_bps).toBe('0')
+    expect(result.direct.premium_6.profit_bps).toBe('325')
+    expect(result.direct.premium_3).toEqual(original.direct.premium_3)
+    expect(result.direct.premium_12).toEqual(original.direct.premium_12)
+    expect(result.products).toEqual(original.products)
+    expect(sales.changes(original, result)).toHaveLength(4)
+    for (const bad of ['0', '۱۴۴۱', '۰٫۵']) {
+      form.direct.refresh_minutes = bad
+      expect(() => sales.validate(form, 'direct')).toThrow(expect.objectContaining({ key: 'refresh_minutes' }))
+    }
+    form.direct.refresh_minutes = '۱'
+    for (const bad of ['100.01', '0.001', '-1', '']) {
+      form.direct.premium_3.buffer_bps = bad
+      expect(() => sales.validate(form, 'direct')).toThrow(expect.objectContaining({ key: 'premium_3.buffer_bps' }))
+    }
+  })
+  it('scopes the panel to trial owners and accepts only explicit order status links', () => {
+    const session = owner()
+    expect(availableSections(session)).not.toContain('sales')
+    session.services_trial = true
+    expect(availableSections(session)).toContain('sales')
+    session.role = 'manager'
+    expect(availableSections(session)).not.toContain('sales')
+    const link = '#sales/' + salesId
+    expect(sales.salesLink(link)).toEqual({ id: salesId, status: false })
+    expect(sales.salesLink(link + '/status')).toEqual({ id: salesId, status: true })
+    for (const bad of ['#sales/status', link + '/approve', link + '?status', link + '/status/../stop'])
+      expect(sales.salesLink(bad)).toBeUndefined()
+  })
+  it('keeps exact nTON, decimal percent and old/new values across a policy change', () => {
+    const value = report().value
+    const draft = sales.draft(value)
+    expect(validateAll(draft)).toEqual(value)
+    draft.auto_nano = '۰٫۰۰۰۰۰۰۰۰۱'
+    draft.products.giveaway_premium.markup_bps = '۲٫۲۵'
+    const parsed = validateAll(draft)
+    expect(parsed.auto_nano).toBe('1')
+    expect(parsed.products.giveaway_premium.markup_bps).toBe('225')
+    expect(sales.changes(value, parsed).map(c => [c.before, c.after])).toEqual([
+      ['۱٫۱۱۱۱۱۱۱۱۱', '۰٫۰۰۰۰۰۰۰۰۱'], ['۵', '۲٫۲۵'],
+    ])
+    expect(sales.remainder('9007199254740993', '1')).toBe('9007199254740992')
+    expect(sales.remainder('0', '1')).toBe('0')
+  })
+  it('parses only the reviewed section and ties each validation message to a field', () => {
+    const form = sales.draft(report().value)
+    form.failures = ''
+    form.products.premium.min_units = 'x'
+    form.drift_bps = '۰'
+    expect(sales.validate(form, 'drift')).toEqual({ drift_bps: '0' })
+    expect(sales.validate(form, 'limits')).toEqual(sales.sectionValue(report().value, 'limits'))
+    for (const kind of sales.products.filter(k => k !== 'premium'))
+      expect(sales.validate(form, kind)).toEqual(report().value.products[kind])
+    for (const [section, field] of [['premium', 'min_units'], ['circuit', 'failures']] as const) {
+      expect(() => sales.validate(form, section)).toThrow(expect.objectContaining({ key: field }))
+    }
+    form.products.premium.min_units = '0'
+    form.products.premium.enabled = false
+    expect(sales.validate(form, 'premium')).toMatchObject({ enabled: false, min_units: '0' })
+  })
+  it('rejects inconsistent caps, unsafe ranges and mixed profit modes', () => {
+    const draft = sales.draft(report().value)
+    for (const bad of [{ auto_nano: '4' }, { minute_nano: '2' }, { hour_nano: '4' }, { drift_bps: '100.01' },
+      { warn_bps: '0' }, { failures: '0' }, { order_nano: '0.0000000001' }, { window_seconds: '2147483648' }]) {
+      expect(() => validateAll({ ...draft, ...bad })).toThrow()
+    }
+    for (const [kind, bad] of [['stars', { min_units: '49' }], ['premium', { min_units: '7', max_units: '11' }],
+      ['giveaway_stars', { max_units: '10001' }], ['giveaway_premium', { max_units: '24001' }],
+      ['stars', { markup_toman: '1' }]] as const) {
+      const form = structuredClone(draft)
+      Object.assign(form.products[kind], bad)
+      expect(() => validateAll(form)).toThrow()
+    }
+    draft.products.premium.enabled = false
+    for (const field of sales.keys(sales.pricing)) draft.products.premium[field] = '0'
+    expect(validateAll(draft).products.premium.enabled).toBe(false)
+  })
+  it('distinguishes direct TON procurement from USDT and never charges the reference difference twice', () => {
+    const entry = { source: 'mock-01', method: 'usdt' as const, nano: '۱٫۲۳', purchase_toman: '201000',
+      trade_toman: '100', withdrawal_toman: '50', conversion_toman: '150', other_toman: '100',
+      reference_toman: '100000', usdt_micro: '۲٫۰۰۰۰۰۱' }
+    const usdt = sales.parseSupply(entry)
+    expect(usdt.nano).toBe('1230000000')
+    expect(sales.supplyTotal(usdt)).toBe(201400n)
+    expect(sales.difference(usdt)).toBe('۹۹۹٫۹ تومان')
+    const ton = sales.parseSupply({ ...entry, method: 'ton' })
+    expect(ton).toMatchObject({ reference_toman: '0', usdt_micro: '0', conversion_toman: '0' })
+    expect(sales.supplyTotal(ton)).toBe(201250n)
+    for (const bad of [{ source: '../test' }, { reference_toman: '0' }, { usdt_micro: '-1' }, { purchase_toman: '0' }])
+      expect(() => sales.parseSupply({ ...entry, ...bad })).toThrow()
   })
 })

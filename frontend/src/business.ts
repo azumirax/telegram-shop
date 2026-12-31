@@ -87,6 +87,7 @@ const depositLabels: Record<string, string> = {
 export const depositEvent = (code: string) => Object.hasOwn(depositLabels, code) ? depositLabels[code] : 'بررسی واریز'
 export const depositReason = (value: string) => Object.hasOwn(depositLabels, value) ? depositLabels[value] : value
 export interface CreditInfo {
+  sales_revision: number
   customer: Customer
   minimum: number | null
   maximum: number | null

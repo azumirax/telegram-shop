@@ -2,7 +2,7 @@ export const permissions = ['appearance.manage', 'settings.view', 'settings.edit
 export type Grant = typeof permissions[number]
 type Role = 'owner' | 'manager'
 type ActivitySection = 'appearance' | 'settings' | 'access'
-export type Section = ActivitySection | 'history' | 'finance' | 'customers' | 'identity' | 'credit'
+export type Section = ActivitySection | 'sales' | 'history' | 'finance' | 'customers' | 'identity' | 'credit'
 
 export interface MenuButton {
   title: string
@@ -21,6 +21,9 @@ export interface Appearance {
 }
 
 export interface Session {
+  sales_scope?: string | null
+  services_trial?: boolean
+  sales_admin?: boolean
   csrf: string
   role: Role
   name: string
@@ -60,6 +63,7 @@ export function availableSections(session: Session) {
     if (allowed.includes('receipt.review')) sections.push('finance')
     else if (allowed.includes('wallet.credit')) sections.push('credit')
   }
+  if (session.role === 'owner' && (session.sales_admin ?? session.services_trial)) sections.push('sales')
   return sections
 }
 

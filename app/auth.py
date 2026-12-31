@@ -34,10 +34,13 @@ class Account:
     actor_id: int
     username: str
     password_hash: str
+    factor_digest: str = ""
 
     def binding(self, origin: str) -> str:
-        """با تغییر حساب، رمز یا مبدأ، نشست قبلی از اعتبار می‌افتد."""
+        """با تغییر حساب، رمز، عامل تایید یا مبدا، نشست قبلی از اعتبار می‌افتد."""
         data = f"{self.actor_id}:{self.username}:{self.password_hash}:{origin}"
+        if self.factor_digest:
+            data += ":" + self.factor_digest
         return hashlib.sha256(data.encode()).hexdigest()
 
 
@@ -122,6 +125,9 @@ class Auth:
     def _token(self, request: Request) -> str:
         token = request.cookies.get(self._cookie, "")
         return token if re.fullmatch("[0-9a-f]{64}", token) else ""
+
+    def session_key(self, request: Request) -> str:
+        return _session_key(self._checked_token(request, write=True))
 
     def _checked_token(self, request: Request, *, write: bool) -> str:
         self._check_request(request, write=write)

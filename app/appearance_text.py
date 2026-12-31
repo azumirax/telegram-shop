@@ -229,6 +229,8 @@ BUTTON_GROUPS = {
     "labels": "عنوان پیام‌ها",
     "ton": "خرید و واریز TON",
     "ton_admin": "مدیریت TON",
+    "service": "خدمات تلگرام",
+    "service_admin": "مدیریت خدمات تلگرام",
 }
 MESSAGE_GROUPS = {
     "main": "منوی اصلی",
@@ -247,4 +249,6 @@ MESSAGE_GROUPS = {
     "captions": "کپشن رسید",
     "ton": "خرید و واریز TON",
     "ton_admin": "مدیریت TON",
+    "service": "خدمات تلگرام",
+    "service_admin": "مدیریت خدمات تلگرام",
 }

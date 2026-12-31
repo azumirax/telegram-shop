@@ -68,7 +68,7 @@ onMounted(() => { if (props.user) void load() })
 async function submit() {
   if (!ready.value || !customer.value) return
   const body = { user_id: customer.value.user_id, reason: reason.value.trim(), confirmed: true,
-    id, amount: value.value, transfer: bank.value }
+    id, amount: value.value, transfer: bank.value, sales_revision: info.value?.sales_revision }
   pending.value = true
   failure.value = ''
   let denied = false
@@ -110,7 +110,7 @@ async function submit() {
         <span class="pill" :class="{ neutral: !customer.verified_at }">{{ level(customer) }}</span></div>
       <div class="detail"><span>تاریخ عضویت</span><b>{{ stamp(customer.created_at) }}</b></div>
       <div v-if="customer.phone_suffix" class="detail"><span>شماره موبایل</span><bdi dir="ltr">•••• ••• {{ customer.phone_suffix }}</bdi></div>
-      <div v-if="customer.trial" class="detail"><span>تایید شماره</span><b>انجام نشده</b></div>
+      <div v-if="customer.trial" class="detail"><span>تایید شماره</span><b>{{ customer.verified_at ? 'انجام شده' : 'انجام نشده' }}</b></div>
       <div class="detail"><span>{{ customer.trial ? 'موجودی آزمایشی' : 'موجودی' }}</span><b>{{ money(customer.balance) }}</b></div>
       <div class="detail"><span>مانده سقف امروز</span><b>{{ money(customer.remaining) }}</b></div>
       <button v-if="standalone && locked" class="btn white mt-3" @click="emit('close')">بازگشت</button>

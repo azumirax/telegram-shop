@@ -1,9 +1,11 @@
 <script setup lang="ts">
+import { serviceLink } from './services'
 import { computed, ref, shallowRef } from 'vue'
 import { ArrowRight, ChevronLeft, CircleCheck, Clock3, FileClock, Plus, RefreshCw, Search } from '@lucide/vue'
 import ReceiptReview from './ReceiptReview.vue'
 import FinanceAction from './FinanceAction.vue'
 import Pager from './Pager.vue'
+import Services from './Services.vue'
 import TonFinance from './TonFinance.vue'
 import TonSupply from './TonSupply.vue'
 import { gatewayStatus, latin, level, methodNames, rial, stamp, stateNames, validQuery, validUser, type Customer,
@@ -11,7 +13,7 @@ import { gatewayStatus, latin, level, methodNames, rial, stamp, stateNames, vali
 import { digits } from './model'
 import { useListing } from './useListing'
 
-const props = defineProps<{ section: 'customers' | 'finance'; csrf: string; owner: boolean; credit: boolean }>()
+const props = defineProps<{ section: 'customers' | 'finance'; csrf: string; owner: boolean; credit: boolean; servicesTrial?: boolean }>()
 const pending = defineModel<boolean>('pending', { required: true })
 const emit = defineEmits<{ unauthorized: []; identity: [uid: number] }>()
 const tabs = { deposits: 'واریزها', journal: 'دفترکل', reconciliation: 'تطبیق موجودی' }
@@ -26,7 +28,8 @@ const heading = {
 }
 const users = props.section === 'customers'
 const initialTon = props.owner && !users && location.hash === '#ton'
-const ton = ref<'orders' | 'deposits' | 'supply' | ''>(initialTon ? 'orders' : '')
+const initialServices = props.owner && props.servicesTrial && !users && serviceLink(location.hash)?.section === 'finance'
+const extra = ref<'orders' | 'deposits' | 'supply' | 'services' | ''>(initialTon ? 'orders' : initialServices ? 'services' : '')
 if (initialTon) history.replaceState(history.state, '', location.pathname + location.search)
 const tab = ref<Tab>(users ? 'customers' : 'deposits')
 const detail = shallowRef<Detail>()
@@ -36,7 +39,7 @@ const stateFilter = ref(''), query = ref(''), filter = ref(''), success = ref(''
 const permitsId = computed(() => tab.value === 'deposits' || tab.value === 'journal')
 const valid = computed(() => !query.value.trim() || (permitsId.value ? validQuery(query.value) : validUser(query.value)))
 const { loading, failure, data, page, retry, size } = useListing<Row, FinancialSummary>(() => {
-  if (ton.value) return ''
+  if (extra.value) return ''
   const params = new URLSearchParams({ q: filter.value })
   if (tab.value === 'deposits' && stateFilter.value) params.set('state', stateFilter.value)
   return tab.value + '?' + params
@@ -57,7 +60,7 @@ function backToDetails() {
   returnTo.value = undefined
 }
 function select(target: Tab, q = '') {
-  ton.value = ''
+  extra.value = ''
   if (target !== 'journal') returnTo.value = undefined
   query.value = filter.value = q
   stateFilter.value = success.value = ''
@@ -90,24 +93,26 @@ function close(msg = '') {
     <header class="split mb-5 flex-wrap">
       <div>
         <h1>{{ users && tab === 'customers' ? 'کاربران' : 'امور مالی' }}</h1>
-        <p v-if="ton === 'supply'">عددهای رسید خرید رو وارد کنین و قبل از ثبت، جمع هزینه رو بررسی کنین.</p>
-        <p v-else-if="ton" class="hidden md:block">برای دیدن رسید و وضعیت، روی جزئیات بزنین.</p>
+        <p v-if="extra === 'supply'">عددهای رسید خرید رو وارد کنین و قبل از ثبت، جمع هزینه رو بررسی کنین.</p>
+        <p v-else-if="extra" class="hidden md:block">برای دیدن رسید و وضعیت، روی جزئیات بزنین.</p>
         <p v-else-if="!users" class="hidden md:block">واریزها را بررسی کنید و تغییرات کیف پول را ببینید.</p>
       </div>
       <button v-if="returnTo" class="btn white" @click="backToDetails"><ArrowRight />بازگشت</button>
       <button v-else-if="users && tab !== 'customers'" class="btn white" @click="select('customers')"><ArrowRight />بازگشت به کاربران</button>
-      <button v-else-if="!ton && tab === 'deposits' && credit" class="btn" :disabled="pending" @click="open({ mode: 'credit' })"><Plus />شارژ دستی</button>
+      <button v-else-if="!extra && tab === 'deposits' && credit" class="btn" :disabled="pending" @click="open({ mode: 'credit' })"><Plus />شارژ دستی</button>
     </header>
     <slot v-if="users && tab === 'customers'" />
     <div v-if="!users && owner" class="subnav">
-      <button v-for="(label, key) in tabs" :key="key" :aria-current="!ton && tab === key ? 'page' : undefined"
+      <button v-for="(label, key) in tabs" :key="key" :aria-current="!extra && tab === key ? 'page' : undefined"
         :disabled="pending" @click="select(key)">{{ label }}</button>
-      <button :disabled="pending" :aria-current="ton === 'orders' ? 'page' : undefined" @click="ton = 'orders'">سفارش‌های TON</button>
-      <button :disabled="pending" :aria-current="ton === 'deposits' ? 'page' : undefined" @click="ton = 'deposits'">واریزهای TON</button>
-      <button :disabled="pending" :aria-current="ton === 'supply' ? 'page' : undefined" @click="ton = 'supply'">ثبت تامین TON</button>
+      <button :disabled="pending" :aria-current="extra === 'orders' ? 'page' : undefined" @click="extra = 'orders'">سفارش‌های TON</button>
+      <button :disabled="pending" :aria-current="extra === 'deposits' ? 'page' : undefined" @click="extra = 'deposits'">واریزهای TON</button>
+      <button :disabled="pending" :aria-current="extra === 'supply' ? 'page' : undefined" @click="extra = 'supply'">ثبت تامین TON</button>
+      <button v-if="servicesTrial" :disabled="pending" :aria-current="extra === 'services' ? 'page' : undefined" @click="extra = 'services'">خدمات تلگرام</button>
     </div>
-    <TonSupply v-if="owner && ton === 'supply'" :csrf="csrf" v-model:pending="pending" @unauthorized="emit('unauthorized')" />
-    <TonFinance v-else-if="owner && ton && ton !== 'supply'" :key="ton" :type="ton" :csrf="csrf"
+    <Services v-if="owner && servicesTrial && extra === 'services'" finance :csrf="csrf" v-model:pending="pending" @unauthorized="emit('unauthorized')" />
+    <TonSupply v-else-if="owner && extra === 'supply'" :csrf="csrf" v-model:pending="pending" @unauthorized="emit('unauthorized')" />
+    <TonFinance v-else-if="owner && extra && extra !== 'supply' && extra !== 'services'" :key="extra" :type="extra" :csrf="csrf"
       v-model:pending="pending" @unauthorized="emit('unauthorized')" />
     <template v-else>
     <div v-if="owner && tab === 'deposits' && data?.summary" class="stats">

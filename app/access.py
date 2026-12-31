@@ -55,6 +55,13 @@ class AccessPolicy:
             return Role.MANAGER
         return Role.CUSTOMER
 
+    def may_test(self, actor_id: int, granted_manager: int | None) -> bool:
+        """فقط مجوز خصوصی سرور برای مدیر جاری معتبر است."""
+        role = self.role_for(actor_id)
+        return role == Role.OWNER or (
+            role == Role.MANAGER and actor_id == granted_manager
+        )
+
     def allows(self, actor_id: int, permission: Permission) -> bool:
         if type(permission) is not Permission:
             return False

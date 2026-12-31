@@ -253,13 +253,15 @@ class _Flow:
         line(v, self.app, "ton_missing", amount=money(total - self.funds, self.app))
         return self.buttons(v, "ton_credit", "ton_back")
 
-    async def listing(self, v: View, *, invoices: bool) -> View:
+    async def listing(
+        self, v: View, *, invoices: bool, other_orders: bool = False
+    ) -> View:
         d, app = self.d, self.app
         source = self.runtime.receiver.id if invoices else self.runtime.sales.wallet
         entries, more = await ton_history.history(
             self.a, source, invoices=invoices, page=d.ton_page
         )
-        if not entries:
+        if not entries and not other_orders:
             line(v, app, "ton_empty_invoices" if invoices else "ton_empty")
         link = "ton_open_invoice" if invoices else "ton_open_order"
         b = app.buttons[link]
@@ -596,8 +598,9 @@ class _Flow:
         d.ton_id = sale.order.id
         v = heading(app, "ton_in_queue" if stage == "sending" else "ton_" + stage)
         ref = str(info.order)
-        _copies(v, app, ton_copy_order=ref)
-        table(v, app, ("ton_order_id", ref), ("ton_receive", self.coins(info.nano)))
+        if info.state != Stage.DELIVERED:
+            _copies(v, app, ton_copy_order=ref)
+            table(v, app, ("ton_order_id", ref), ("ton_receive", self.coins(info.nano)))
         if info.state in {Stage.RESERVED, Stage.UNKNOWN}:
             table(v, app, ("ton_hold", money(info.total, app)))
             if stage == "sending":
@@ -618,23 +621,24 @@ class _Flow:
             table(v, app, ("ton_available", money(self.funds, app)))
         else:
             if (
-                not info.receipt
-                or info.balance_after is None
+                not isinstance(info.receipt, bytes)
+                or len(info.receipt) != 32
+                or not any(info.receipt)
+                or type(info.balance_after) is not int
                 or info.paid != info.total
             ):
                 raise ConflictError
-            tx = info.receipt.hex()
-            _copies(v, app, ton_copy_tx=tx)
-            line(v, app, "ton_delivered", amount=self.coins(info.nano))
+            table(v, app, ("ton_receive", self.coins(info.nano)))
+            self._destination(v, sale)
             table(
                 v,
                 app,
-                ("ton_paid", str(info.total)),
-                ("ton_tx_id", tx),
+                ("ton_paid", f"{info.total:,}".translate(DIGITS)),
                 ("ton_after", money(info.balance_after, app)),
+                ("ton_delivered_at", _time(info.at)),
+                ("ton_order_id", ref),
             )
-            line(v, app, "ton_fee_note")
-            self._destination(v, sale)
+            _copies(v, app, ton_copy_order=ref, ton_copy_amount=str(info.total))
             table(
                 v,
                 app,
@@ -642,7 +646,6 @@ class _Flow:
                     "ton_unit_price",
                     self.rate(sale.price.rates.selling_price(sale.price.policy)),
                 ),
-                ("ton_delivered_at", _time(info.at)),
                 details="ton_details",
             )
         return self.buttons(v, "orders", "services")
@@ -826,6 +829,7 @@ async def process(
     runtime: TonRuntime | None,
     cmd: str,
     msg: Message | None,
+    other_orders: bool = False,
 ) -> View:
     app = snap.appearance
     if d.page == "services":
@@ -837,7 +841,10 @@ async def process(
         )
     if not a.profile.trial or runtime is None:
         if d.page == "orders":
-            return _buttons(heading(app, "ton_off"), app, "services", "home")
+            body = (
+                _menu(snap, name, d.page) if other_orders else heading(app, "ton_off")
+            )
+            return _buttons(body, app, "services", "home")
         d.start(
             "topup" if d.ton_step in _INVOICE | {"deposit", "invoices"} else "services"
         )
@@ -850,7 +857,9 @@ async def process(
             return _buttons(heading(app, "pay_mismatch", "pay_later"), app, "home")
         flow = _Flow(a, d, app, runtime, balance.available)
         if d.page == "orders":
-            return await flow.listing(_menu(snap, name, d.page), invoices=False)
+            return await flow.listing(
+                _menu(snap, name, d.page), invoices=False, other_orders=other_orders
+            )
         raw = (
             None if msg is None else (msg.text or "") if not msg.forward_origin else ""
         )

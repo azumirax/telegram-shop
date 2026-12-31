@@ -1,5 +1,6 @@
 """درگاه وب. کنترل مجوز تغییر در تراکنش سرویس مشترک انجام می‌شود."""
 
+import hmac
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -7,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from app.access import Permission, Role
 from app.auth import Auth, Session
+from app.owner_proof import OwnerProof
 from app.shop import DEFAULT_NAME, Shop, Snapshot
 
 router = APIRouter(prefix="/api")
@@ -36,8 +38,20 @@ class GrantsChange(Change):
 
 
 def _auth(request: Request) -> Auth:
+    if devices := getattr(request.app.state, "devices", None):
+        settings = devices.current()
+        return Auth(request.app.state.cache, settings.accounts(), settings.panel_origin)
     auth: Auth = request.app.state.auth
     return auth
+
+
+def _proof(request: Request) -> OwnerProof:
+    if devices := getattr(request.app.state, "devices", None):
+        return OwnerProof(request.app.state.cache, devices.current())
+    proof: OwnerProof | None = getattr(request.app.state, "owner_proof", None)
+    if proof is None:
+        raise HTTPException(503, "proof_unavailable")
+    return proof
 
 
 def _shop(request: Request) -> Shop:
@@ -65,9 +79,25 @@ def _state(request: Request, user: Session, snapshot: Snapshot) -> dict[str, obj
     manager = None
     if owner and policy.manager_id is not None:
         manager = {"name": snapshot.manager_name, "grants": sorted(policy.grants)}
+    trial = owner and _shop(request).trial_owner_id == user.actor_id
+    scope = None
+    if (
+        owner
+        and (key := getattr(request.app.state, "data_key", None))
+        and key.get_secret_value()
+    ):
+        # فقط مرز حافظه موقت فرم پس از ورود دوباره. هیچ مجوزی از این مقدار گرفته نمی‌شود.
+        scope = hmac.digest(
+            key.get_secret_value().encode(),
+            f"sales-draft:{user.actor_id}".encode(),
+            "sha256",
+        ).hex()
     return {
         "csrf": user.csrf,
         "role": role.value,
+        "services_trial": trial,
+        "sales_admin": owner,
+        "sales_scope": scope,
         "name": snapshot.owner_name if owner else snapshot.manager_name,
         "permissions": permissions,
         "manager": manager,

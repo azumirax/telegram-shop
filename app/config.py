@@ -1,6 +1,8 @@
+import hashlib
+import json
 from typing import Literal, Self
 
-from pydantic import Field, SecretStr, model_validator
+from pydantic import Field, PrivateAttr, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import URL
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
@@ -21,11 +23,16 @@ class Settings(BaseSettings):
     trial_owner_id: int = Field(default=0, ge=0, lt=2**52, repr=False)
     ton_trial_receiver: str = Field(default="", repr=False)
     production_allowed: bool = False
+    market_setup: bool = False
     manager_id: int = Field(default=0, ge=0, lt=2**52, repr=False)
     owner_name: str = Field(default="مالک", min_length=1, max_length=64)
     manager_name: str = Field(default="مدیر", min_length=1, max_length=64)
     owner_username: str = Field(default="", max_length=64, repr=False)
     manager_username: str = Field(default="", max_length=64, repr=False)
+    device_store: bool = False
+    _device_generation: str = PrivateAttr("")
+    owner_passkeys: SecretStr = Field(default=SecretStr(""), repr=False)
+    owner_totp: SecretStr = Field(default=SecretStr(""), repr=False)
     owner_hash: SecretStr = SecretStr("")
     manager_hash: SecretStr = SecretStr("")
     panel_origin: str = "http://127.0.0.1:8765"
@@ -52,6 +59,8 @@ class Settings(BaseSettings):
             self.manager_id or None,
             self.owner_name,
             self.manager_name,
+            production_allowed=self.production_allowed,
+            market_setup=self.market_setup and self.environment == "staging",
             trial_owner_id=self.trial_owner_id
             if self.environment == "staging" and not self.production_allowed
             else 0,
@@ -64,8 +73,18 @@ class Settings(BaseSettings):
             or not self.owner_hash.get_secret_value()
         ):
             return ()
+        factors = (
+            self.owner_passkeys.get_secret_value(),
+            self.owner_totp.get_secret_value(),
+            self._device_generation,
+        )
         owner = Account(
-            self.owner_id, self.owner_username, self.owner_hash.get_secret_value()
+            self.owner_id,
+            self.owner_username,
+            self.owner_hash.get_secret_value(),
+            factor_digest=hashlib.sha256(json.dumps(factors).encode()).hexdigest()
+            if any(factors)
+            else "",
         )
         if (
             self.manager_id

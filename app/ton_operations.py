@@ -9,6 +9,7 @@ from pydantic import Field, model_validator
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from app import ton_proof
 from app.finance_api import Confirmed
 from app.panel import Current, _shop
 from app.rules import owner_only
@@ -23,6 +24,8 @@ _HASH = r"^[A-Fa-f0-9]{64}$"
 
 
 class Supply(Confirmed):
+    method: Literal["ton", "usdt"] = "usdt"
+    other_toman: Amount = "0"
     source: Ref
     nano: Amount
     usdt_micro: Amount
@@ -42,24 +45,37 @@ class Supply(Confirmed):
                     self.trade_toman,
                     self.withdrawal_toman,
                     self.conversion_toman,
+                    self.other_toman,
                 ),
             )
         )
 
     @model_validator(mode="after")
     def bounded(self) -> "Supply":
+        if self.method == "ton":
+            if any(
+                int(v)
+                for v in (self.usdt_micro, self.reference_toman, self.conversion_toman)
+            ):
+                raise ValueError("Unexpected conversion")
+        elif not all(
+            0 < int(v) < 2**63 for v in (self.usdt_micro, self.reference_toman)
+        ):
+            raise ValueError("Missing conversion")
         if not all(
             0 < int(v) < 2**63
             for v in (
                 self.nano,
-                self.usdt_micro,
                 self.purchase_toman,
-                self.reference_toman,
                 self.cost,
             )
         ):
             raise ValueError("Invalid purchase")
         return self
+
+
+class VerifiedSupply(Supply, ton_proof.Secured):
+    pass
 
 
 class Review(Confirmed):
@@ -167,12 +183,22 @@ async def list_supply(request: Request, user: Current) -> dict[str, object]:
     return await supplies(_shop(request), user.actor_id)
 
 
-@router.post("/supply")
-async def new_supply(
+@router.post("/supply/challenge")
+async def supply_challenge(
     request: Request, user: Current, body: Supply
 ) -> dict[str, object]:
+    return await ton_proof.begin(request, user, body)
+
+
+@router.post("/supply")
+async def new_supply(
+    request: Request, user: Current, body: VerifiedSupply
+) -> dict[str, object]:
     shop = _shop(request)
-    await register(shop, user.actor_id, body)
+    await ton_proof.verify(request, user, body)
+    # فقط سند تامین به ثبت موجودی می‌رسد. اطلاعات احراز وارد terms نمی‌شود.
+    document = Supply.model_validate(body.model_dump(exclude={"proof"}))
+    await register(shop, user.actor_id, document)
     return await supplies(shop, user.actor_id)
 
 

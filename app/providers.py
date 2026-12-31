@@ -474,11 +474,35 @@ class Providers:
         reason: str,
         *,
         enabled: bool,
+        sms: SmsPolicy | None,
+        gateway: GatewayConfig | None,
+    ) -> dict[str, Any]:
+        return await self._save(
+            actor,
+            name,
+            revision,
+            reason,
+            enabled=enabled,
+            api_key=_EMPTY,
+            sms=sms,
+            gateway=gateway,
+        )
+
+    async def _save(
+        self,
+        actor: int,
+        name: Service,
+        revision: int,
+        reason: str,
+        *,
+        enabled: bool,
         api_key: SecretStr,
         sms: SmsPolicy | None,
         gateway: GatewayConfig | None,
         return_secret: SecretStr = _EMPTY,
         webhook_secret: SecretStr = _EMPTY,
+        revoke: Literal["api_key", "return_secret", "webhook_secret"] | None = None,
+        credentials_only: bool = False,
     ) -> dict[str, Any]:
         async with self.shop.engine.begin() as db:
             await owner_only(self.shop, db, actor)
@@ -494,7 +518,19 @@ class Providers:
                 raise ValueError("Wrong provider settings")
             selected = row
             switching = False
-            if gateway:
+            if credentials_only:
+                # Rotation may need to disable an account after its HTTPS origin disappeared.
+                # Do not switch profiles or write another origin, merchant or SMS policy.
+                if (
+                    enabled
+                    or (sms and sms != policy.rules.sms)
+                    or (
+                        gateway
+                        and gateway != GatewayConfig.model_validate(row["gateway"])
+                    )
+                ):
+                    raise ConflictError
+            elif gateway:
                 gateway = endpoints(gateway, self.panel_origin)
                 switching = gateway.environment != row["gateway"].get(
                     "environment", "sandbox"
@@ -515,6 +551,15 @@ class Providers:
                 raw = ""
             key_id = row["key_id"]
             previous_gateway = GatewayConfig.model_validate(row["gateway"])
+            if (
+                gateway
+                and not credentials_only
+                and not previous_gateway.return_url
+                and not previous_gateway.callback_url
+            ):
+                # Initial private provisioning has no web form to save the two
+                # server-defined endpoints. Compare with the same validated defaults.
+                previous_gateway = endpoints(previous_gateway, self.panel_origin)
             rid = await _signing(
                 db, self.cipher, actor, row, "return", return_secret, reason
             )
@@ -532,10 +577,16 @@ class Providers:
                     raw,
                     gateway.environment if gateway else "sandbox",
                 )
+            if revoke == "api_key":
+                key_id = None
+            elif revoke == "return_secret":
+                rid = None
+            elif revoke == "webhook_secret":
+                wid = None
             old_sms = policy.rules.sms
             new_sms = sms or old_sms
             changed = bool(
-                raw
+                key_id != row["key_id"]
                 or rid != row["return_id"]
                 or wid != row["webhook_id"]
                 or (gateway and gateway != previous_gateway)
@@ -607,7 +658,7 @@ class Providers:
             await _audit_change(
                 db, selected, actor, reason, old_sms, new_sms, profile=row
             )
-            if raw and row["key_id"]:
+            if key_id != row["key_id"] and row["key_id"]:
                 await db.execute(
                     text("""
                     DELETE FROM shop.provider_keys k WHERE id=:id
@@ -690,14 +741,35 @@ class Providers:
             return await self._state(db, name, templates)
 
 
+def connection_issues(row: RowMapping) -> list[str]:
+    # The operator's switch can stay on after a later account/template check fails.
+    issues = []
+    if not row["enabled"]:
+        issues.append("disabled")
+    if not row["key_id"]:
+        issues.append("api_key")
+    if row["last_test_result"] != "ok":
+        issues.append("test")
+    if row["throttled"]:
+        issues.append("throttled")
+    return issues
+
+
 async def sms_enabled(db: AsyncConnection) -> bool:
-    return bool(
-        await db.scalar(
-            text("""
-        SELECT enabled AND key_id IS NOT NULL FROM shop.providers WHERE name='sms'
+    row = (
+        (
+            await db.execute(
+                text("""
+        SELECT enabled, key_id, last_test_result,
+               coalesce(retry_at>clock_timestamp(),false) AS throttled
+        FROM shop.providers WHERE name='sms'
     """)
+            )
         )
+        .mappings()
+        .one()
     )
+    return not connection_issues(row)
 
 
 async def operation(
@@ -728,10 +800,13 @@ class PanelSms:
     ) -> Sender | PhoneResult:
         current = await load_policy(db)
         row = await _load(db, "sms")
-        if not row["enabled"] or current.rules.sms != policy:
+        if current.rules.sms != policy or not policy.template_id:
             return PhoneResult.DISABLED
-        if row["throttled"]:
-            return PhoneResult.LIMITED
+        issues = connection_issues(row)
+        if issues:
+            return (
+                PhoneResult.LIMITED if issues == ["throttled"] else PhoneResult.DISABLED
+            )
         key = decrypt_key(
             self.cipher, "sms", row["key_id"], row["owner_id"], row["encrypted"]
         )

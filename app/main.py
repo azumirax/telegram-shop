@@ -20,11 +20,17 @@ from app.auth import Auth
 from app.bezanbecard import Contract
 from app.config import Settings
 from app.finance_api import router as finance_router
+from app.fragment_api import router as sales_router
 from app.gateway import BezanCard
 from app.identity_api import router as identity_router
+from app.owner_device import DeviceStore
+from app.owner_device import router as device_router
+from app.owner_proof import OwnerProof
 from app.panel import router
 from app.payment_api import router as payment_router
 from app.provider_api import router as provider_router
+from app.service_api import router as service_router
+from app.service_reports import router as service_reports_router
 from app.shop import ConflictError
 from app.swapwallet import SwapObserver
 from app.ton_api import router as ton_router
@@ -56,15 +62,23 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             app.state.cache = cache
             app.state.timeout = settings.timeout
             app.state.shop = settings.shop(engine)
+            if app.state.shop:
+                from app.sales_mode import require_running
+
+                await require_running(app.state.shop)
             app.state.production_allowed = settings.production_allowed
+            app.state.devices = DeviceStore(settings) if settings.device_store else None
+            if app.state.devices:
+                app.state.devices.current()
             app.state.auth = Auth(cache, settings.accounts(), settings.panel_origin)
+            app.state.owner_proof = OwnerProof(cache, settings)
             app.state.bot_url = (
                 f"https://t.me/{settings.bot_username}?start=appearance"
                 if settings.bot_username
                 else ""
             )
             logger.info("startup environment=%s", settings.environment)
-            if not settings.data_key.get_secret_value():
+            if not app.state.shop or not settings.data_key.get_secret_value():
                 yield
             else:
                 async with (
@@ -79,6 +93,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                         settings.panel_origin,
                         Contract(client),
                         owner_id=settings.owner_id,
+                        shop=app.state.shop,
                         trial_owner_id=app.state.shop.trial_owner_id
                         if app.state.shop
                         else 0,
@@ -102,9 +117,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(lifespan=lifespan, openapi_url=None)
 app.include_router(router)
+app.include_router(device_router)
 app.include_router(finance_router)
 app.include_router(identity_router)
 app.include_router(provider_router)
+app.include_router(sales_router)
+app.include_router(service_router)
+app.include_router(service_reports_router)
 app.include_router(payment_router)
 app.include_router(ton_router)
 app.include_router(risk_router)
@@ -170,7 +189,7 @@ async def live() -> dict[str, str]:
 async def check_database(engine: AsyncEngine) -> bool:
     async with engine.connect() as conn:
         return bool(
-            await conn.scalar(text("SELECT version_num FROM alembic_version")) == "0016"
+            await conn.scalar(text("SELECT version_num FROM alembic_version")) == "0022"
         )
 
 

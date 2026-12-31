@@ -94,7 +94,7 @@ export function changes(previous: Terms, current: Terms) {
   const labels = { ...fields, ...options }
   const display = (v: string | boolean) => typeof v === 'boolean' ? (v ? 'روشن' : 'خاموش') : (v || 'خالی')
   return (Object.keys(labels) as (keyof Draft)[]).filter(k => a[k] !== b[k])
-    .map(k => ({ label: labels[k], before: display(a[k]), after: display(b[k]) }))
+    .map(k => ({ key: k, label: labels[k], before: display(a[k]), after: display(b[k]) }))
 }
 
 export function validate(form: Draft, fixed: boolean): { value?: Terms; error?: string } {

@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from fractions import Fraction
 from math import ceil
-from typing import Annotated, Any, Literal, Self
+from typing import Annotated, Any, Literal, Protocol, Self
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
@@ -133,7 +133,28 @@ def _amount(value: int, minimum: int = 0) -> None:
         raise ValueError("Invalid amount")
 
 
-def check_cost(total: int, cost: int, fee: int, policy: Pricing) -> int:
+class Margin(Protocol):
+    @property
+    def markup_bps(self) -> int: ...
+
+    @property
+    def markup_toman(self) -> int: ...
+
+    @property
+    def max_fee_toman(self) -> int: ...
+
+    @property
+    def min_profit_toman(self) -> int: ...
+
+
+def charge(base: Fraction, policy: Margin) -> int:
+    """سود روی هزینه کل، با یک گرد کردن به نفع پوشش هزینه."""
+    total = ceil(base * (10_000 + policy.markup_bps) / 10_000) + policy.markup_toman
+    _amount(total, 1)
+    return total
+
+
+def check_cost(total: int, cost: int, fee: int, policy: Margin) -> int:
     """کنترل برآورد اولیه یا به‌روز در برابر مبلغ قفل شده، پیش از ارسال."""
     _amount(total, 1)
     _amount(cost, 1)
@@ -195,8 +216,7 @@ class Quote(_Snapshot):
 
 
 def _charge(rates: Rates, policy: Pricing, nano: int) -> int:
-    price = rates.selling_price(policy)
-    return ceil(price * nano / NANO) + policy.markup_toman
+    return charge(rates.base * nano / NANO, policy)
 
 
 def quote(

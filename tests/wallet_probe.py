@@ -80,7 +80,11 @@ class FakeGateway:
 
 
 async def exercise(engine: AsyncEngine) -> None:
-    shop = Shop(engine, OWNER, MANAGER, "مالک", "مدیر")
+    async with engine.begin() as db:
+        await db.execute(
+            text("UPDATE shop.sales_control SET mode='public',revision=revision+1")
+        )
+    shop = Shop(engine, OWNER, MANAGER, "مالک", "مدیر", production_allowed=True)
     bot = AsyncMock(spec=Bot)
     api = Customers(shop, bot)
     rules = Rules(
@@ -367,6 +371,11 @@ async def exercise(engine: AsyncEngine) -> None:
         with fails(IntegrityError):
             async with engine.begin() as db:
                 await db.execute(text(sql))
+
+    async with engine.begin() as db:
+        await db.execute(
+            text("UPDATE shop.sales_control SET mode='test',revision=revision+1")
+        )
 
 
 async def provider_checks(engine: AsyncEngine, api: Customers) -> None:

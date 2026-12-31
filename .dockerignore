@@ -1,6 +1,9 @@
 *
 !app/
 !app/*.py
+!app/fragment_source/
+!app/fragment_source/*.py
+!app/fragment_source/LICENSE
 !app/bot/
 !app/bot/*.py
 !frontend/

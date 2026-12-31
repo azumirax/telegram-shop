@@ -11,8 +11,8 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.access import Role
-from app.phone import SmsPolicy
 from app.shop import ConflictError, Shop, _clean
+from app.sms_ir import SmsPolicy
 
 
 class Method(StrEnum):

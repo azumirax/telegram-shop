@@ -463,6 +463,7 @@ def _management(shop: "Snapshot", actor: int, page: str, panel_url: str) -> View
                 "manual_credit": shop.policy.allows(actor, Permission.MANUAL_CREDIT),
                 "settings": editor or web,
                 "ton_admin": actor == shop.policy.owner_id,
+                "service_admin": actor == shop.policy.owner_id == shop.trial_owner_id,
                 "panel": web,
             }
             ids = [k for k in group_keys(app, "admin") if allowed.get(k, k in CUSTOMER)]

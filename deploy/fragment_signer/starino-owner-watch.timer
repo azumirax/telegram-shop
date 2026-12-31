@@ -1,0 +1,10 @@
+[Unit]
+Description=Check unresolved owner transfer after startup and lost replies
+
+[Timer]
+OnBootSec=90s
+OnCalendar=*-*-* *:0/3:00
+AccuracySec=15s
+
+[Install]
+WantedBy=timers.target

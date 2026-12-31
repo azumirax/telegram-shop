@@ -115,7 +115,9 @@ function check() {
       </details>
     </section>
     <Confirmation ref="modal" title="تغییر حدها رو تایید می‌کنین؟" :reason="reviewed?.reason || ''"
-      action="تایید و ذخیره" :pending="pending" @confirm="save">
+      action="تایید و ذخیره" :pending="pending"
+      :authorization="reviewed ? { csrf, path: 'ton/risk', body: { ...reviewed, confirmed: true }, submit: save } : undefined"
+      @reload="load" @unauthorized="emit('unauthorized')">
       <template v-if="reviewed">
         <div v-for="key in differences" :key="key" class="detail flex-wrap">
           <span>{{ limits[key].name }} ({{ limits[key].unit }})</span>

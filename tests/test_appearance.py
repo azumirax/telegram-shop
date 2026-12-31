@@ -256,3 +256,20 @@ def test_upgrade_packed_label_columns_preserves_previous_layout() -> None:
             assert updated.buttons[key].model_dump() == spec
     assert "label_ton_timeout" in updated.buttons
     assert Appearance.model_validate_json(updated.model_dump_json()) == updated
+
+
+@pytest.mark.parametrize("original", ["✅ تحویل انجام شد", "سفارش شما انجام شد"])
+def test_direct_completion_migrates_only_original_catalog_text(original: str) -> None:
+    from app.appearance import Message
+
+    old = Appearance().model_dump()
+    old["messages"]["fg_live_receipt"] = Message(
+        html=original, plain=original
+    ).model_dump()
+    assert (
+        Appearance.model_validate(old).messages["fg_live_receipt"].plain
+        == "سفارش انجام شد"
+    )
+    saved = "سفارش تکمیل شده"
+    old["messages"]["fg_live_receipt"] = Message(html=saved, plain=saved).model_dump()
+    assert Appearance.model_validate(old).messages["fg_live_receipt"].plain == saved

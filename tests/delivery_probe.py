@@ -30,7 +30,11 @@ _AMOUNT = 10_000
 
 
 async def exercise(engine: AsyncEngine) -> None:
-    shop = Shop(engine, _OWNER, _MANAGER, "مالک", "مدیر")
+    async with engine.begin() as db:
+        await db.execute(
+            text("UPDATE shop.sales_control SET mode='public',revision=revision+1")
+        )
+    shop = Shop(engine, _OWNER, _MANAGER, "مالک", "مدیر", production_allowed=True)
     bot = AsyncMock(spec=Bot)
     users = Customers(shop, bot)
     serial = count(1000)
@@ -301,3 +305,8 @@ async def exercise(engine: AsyncEngine) -> None:
     finally:
         await grants(original)
         await change_policy(shop, _OWNER, changed.revision, previous.rules, "restore")
+
+    async with engine.begin() as db:
+        await db.execute(
+            text("UPDATE shop.sales_control SET mode='test',revision=revision+1")
+        )

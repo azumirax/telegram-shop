@@ -205,7 +205,7 @@ class Identity:
         """),
             {
                 "uid": uid,
-                "phone": action.profile.verified_at,
+                "phone": None if action.profile.trial else action.profile.verified_at,
                 "policy": policy.model_dump_json(),
                 "pledge": pledge.model_dump_json(),
                 "ttl": timedelta(hours=policy.draft_hours),

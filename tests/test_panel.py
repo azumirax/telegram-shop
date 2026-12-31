@@ -3,6 +3,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import SecretStr
 
 from app.access import AccessPolicy, Permission
 from app.appearance import Appearance
@@ -33,6 +34,7 @@ def browser(
         "MANAGER_HASH": "",
     }.items():
         monkeypatch.setenv("SHOP_" + key, value)
+    monkeypatch.setattr("app.sales_mode.require_running", AsyncMock())
     with TestClient(app) as client:
         monkeypatch.setattr(
             app.state.shop, "snapshot", AsyncMock(return_value=snapshot)
@@ -125,3 +127,20 @@ def test_appearance_revalidated_and_audited(snapshot: Snapshot) -> None:
     assert kind == "appearance" and "پیش‌فرض" in before and "آبی" in after
     assert "راهنمای فروشگاه" in after
     assert new.revision == snapshot.revision + 1
+
+
+def test_sales_scope_only_for_same_owner(
+    browser: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session = AsyncMock(return_value=Session(101, "first"))
+    monkeypatch.setattr(app.state.auth, "session", session)
+    monkeypatch.setattr(app.state, "data_key", SecretStr("d" * 64))
+    first = browser.get("/api/session").json()
+    assert first["sales_admin"] and not first["services_trial"]
+    monkeypatch.setattr(app.state.shop, "trial_owner_id", 101)
+    scope = browser.get("/api/session").json()["sales_scope"]
+    assert scope and scope != "d" * 64 and scope == first["sales_scope"]
+    session.return_value = Session(101, "second")
+    assert browser.get("/api/session").json()["sales_scope"] == scope
+    session.return_value = Session(202, "second")
+    assert browser.get("/api/session").json()["sales_scope"] is None

@@ -19,7 +19,8 @@ from app.private_data import PrivateData
 from app.providers import GatewayConfig, check_account, decrypt_key, operation
 from app.providers import _load as provider
 from app.rules import Method, load_policy
-from app.shop import ConflictError
+from app.sales_mode import control
+from app.shop import ConflictError, Shop
 from app.wallet import (
     Deposit,
     DuplicateTransfer,
@@ -230,7 +231,9 @@ class BezanCard:
         owner_id: int = 0,
         trial_owner_id: int = 0,
         production_allowed: bool = False,
+        shop: Shop | None = None,
     ):
+        self.shop = shop
         self.engine = engine
         self.data = PrivateData(key)
         self.origin = origin
@@ -252,7 +255,11 @@ class BezanCard:
         ):
             return None
         env = row["gateway"].get("environment")
-        if env == "sandbox" and a.profile.user_id == self.owner_id:
+        if a.scope and (not a.scope.enabled or a.scope.sandbox != (env == "sandbox")):
+            return None
+        if env == "sandbox" and (
+            a.profile.trial if a.scope else a.profile.user_id == self.owner_id
+        ):
             return "sandbox"
         if env == "production" and self.production_allowed and not a.profile.trial:
             return "production"
@@ -286,8 +293,8 @@ class BezanCard:
         await a.db.execute(
             text("""
             INSERT INTO shop.payments(operation,key_id,return_id,webhook_id,revision,merchant,environment,
-                    path,api_version,request,idempotency_key)
-            VALUES (:id,:key,:rid,:wid,:rev,:merchant,:environment,'/v1/payments',:version,:body,:dedupe)
+                    path,api_version,request,idempotency_key,sales_revision)
+            VALUES (:id,:key,:rid,:wid,:rev,:merchant,:environment,'/v1/payments',:version,:body,:dedupe,:sales_revision)
             ON CONFLICT(operation) DO NOTHING
         """),
             {
@@ -303,6 +310,7 @@ class BezanCard:
                     body, purpose=f"order:{key}", user_id=record.user_id
                 ),
                 "dedupe": uuid4(),
+                "sales_revision": a.scope.revision if a.scope else None,
             },
         )
         return record
@@ -318,6 +326,7 @@ class BezanCard:
         url = ""
         if (
             row["checkout"]
+            and (not a.scope or a.scope.revision == row["sales_revision"])
             and row["result"] == "requires_payment"
             and not row["busy"]
             and not row["received_rial"]
@@ -351,9 +360,10 @@ class BezanCard:
     ) -> State:
         claim = uuid4()
         async with self.engine.begin() as db:
-            a, record = await _load(
-                db, key, bound=True, trial_owner_id=self.trial_owner_id
-            )
+            state = await control(db)
+            if state.quarantine:
+                raise PermissionError
+            a, record = await _load(db, key, bound=True)
             row = await _details(db, key)
             if row is None:
                 return record.state
@@ -391,6 +401,25 @@ class BezanCard:
                 )
                 return record.state
             if create:
+                if self.shop:
+                    scope = state.scope(self.shop, record.user_id)
+                    if (
+                        row["sales_revision"] != scope.revision
+                        or not scope.enabled
+                        or record.sandbox != scope.sandbox
+                    ):
+                        await _save(db, row, "canceled")
+                        return await _move(db, key, State.REJECTED)
+                    a = CustomerAction(
+                        db,
+                        await locked_profile(
+                            db,
+                            record.user_id,
+                            trial_owner_id=record.user_id if scope.sandbox else 0,
+                        ),
+                        a.policy,
+                        scope,
+                    )
                 if (
                     self._mode(a, current) != row["environment"]
                     or current["key_id"] != row["key_id"]
@@ -447,9 +476,7 @@ class BezanCard:
                     retry_after=retry,
                 )
         async with self.engine.begin() as db:
-            a, record = await _load(
-                db, key, bound=True, trial_owner_id=self.trial_owner_id
-            )
+            a, record = await _load(db, key, bound=True)
             row = await _details(db, key)
             if row is None or row["checking"] != claim:
                 return record.state

@@ -10,6 +10,7 @@ from pydantic import Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from app import ton_proof
 from app.finance_api import Confirmed
 from app.omniston import Omniston
 from app.panel import Current, _shop
@@ -54,6 +55,10 @@ class RiskUpdate(Confirmed):
         if not all(re.fullmatch(r"[1-9][0-9]{0,3}", v) for v in self.value.values()):
             raise ValueError("invalid_limit")
         return Risk.model_validate({k: int(v) for k, v in self.value.items()})
+
+
+class VerifiedRisk(RiskUpdate, ton_proof.Secured):
+    pass
 
 
 @dataclass(frozen=True)
@@ -147,15 +152,29 @@ async def risk(request: Request, user: Current) -> dict[str, object]:
         return _wire(await _read(db, shop, user.actor_id))
 
 
+@router.post("/risk/challenge")
+async def risk_challenge(
+    request: Request, user: Current, body: RiskUpdate
+) -> dict[str, object]:
+    body.validated()
+    shop = _shop(request)
+    async with shop.engine.begin() as db:
+        rows = await _read(db, shop, user.actor_id)
+        if int(body.revision) != (rows[0].revision if rows else 0):
+            raise ConflictError
+    return await ton_proof.begin(request, user, body)
+
+
 @router.post("/risk")
 async def update_risk(
-    request: Request, user: Current, body: RiskUpdate
+    request: Request, user: Current, body: VerifiedRisk
 ) -> dict[str, object]:
     shop = _shop(request)
     actor = user.actor_id
+    value = body.validated()
+    await ton_proof.verify(request, user, body)
     async with shop.engine.begin() as db:
         rows = await _read(db, shop, actor, write=True)
-        value = body.validated()
         reason = _clean(body.reason, 1, 160)
         revision = int(body.revision)
         if revision != (rows[0].revision if rows else 0):

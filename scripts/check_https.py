@@ -69,6 +69,20 @@ def check_panel(
         request(path, 404)
     request("/api/session", 401)
     if test_ca:
+        request("/api/sales", 401)
+        for path in ("challenge", "change", "stop", "status"):
+            request("/api/sales/" + path, 401, {})
+        for path in ("settings", "supply", "risk", "wallets/confirm"):
+            request("/api/ton/" + path + "/challenge", 401, {})
+        services = "/api/services/stars/"
+        for endpoint in ("settings", "history", "status", "orders"):
+            request(services + endpoint, 401)
+        request(services + "settings", 401, {})
+        request(services + "settings/challenge", 401, {})
+        request("/api/owner/device", 401, {"action": "status"})
+        request("/api/owner/device", 404)
+        request(services + "orders", 404, {})
+        request(services + "unknown", 404)
         wallets = "/api/ton/wallets"
         uid = "00000000-0000-0000-0000-000000000001"
         for suffix in ("", "/proposal/" + uid, "/" + uid + "/invoices?page=1"):

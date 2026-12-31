@@ -1,0 +1,18 @@
+[Unit]
+Description=Reconcile the existing owner order
+After=starino-fragment.service docker.service
+ConditionPathExists=/var/lib/starino-fragment/awaiting-proof
+
+[Service]
+Type=oneshot
+ExecStart=/opt/starino-fragment-vault/env/bin/python -I -B -m deploy.fragment_signer.terminal watch
+TimeoutStartSec=180
+UMask=0077
+LimitCORE=0
+MemoryMax=180M
+CPUQuota=50%
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+StandardOutput=null
+StandardError=null
